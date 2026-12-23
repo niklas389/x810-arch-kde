@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT
+# Repacks the signed RPMs of kat1ewolf/fedora-galaxy-tab-s9-plus; hashes were
+# taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
+pkgname=gts9p-camera
+pkgver=0.7.2.53
+pkgrel=1
+pkgdesc="libcamera with the SM-X810 sensors and tuning, its PipeWire plugin and v4l2-relayd"
+arch=('aarch64')
+url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
+license=('custom')
+depends=('gnutls' 'libelf' 'libyaml' 'libevent' 'libtiff' 'libglvnd' 'systemd-libs' 'pipewire>=1:1.6.12' 'pipewire<1:1.7' 'gst-plugins-base' 'gst-plugins-good' 'gst-plugin-pipewire')
+provides=('libcamera=0.7.2' 'libcamera-ipa=0.7.2' 'libcamera-tools=0.7.2' 'pipewire-libcamera=1:1.6.12' 'libcamera.so=0.7-64' 'libcamera-base.so=0.7-64')
+conflicts=('libcamera' 'libcamera-ipa' 'libcamera-tools' 'pipewire-libcamera')
+options=('!strip' '!debug' '!zipman')
+_base=https://github.com/kat1ewolf/gts9p-fedora-packages/releases/download/fedora-45-aarch64
+source=("$_base/libcamera-0.7.2.53.g62d4bfc-1.gts9p6.fc45.aarch64.rpm"
+        "$_base/libcamera-ipa-0.7.2.53.g62d4bfc-1.gts9p6.fc45.aarch64.rpm"
+        "$_base/libcamera-tools-0.7.2.53.g62d4bfc-1.gts9p6.fc45.aarch64.rpm"
+        "$_base/pipewire-plugin-libcamera-1.6.12-1.gts9p1.fc45.aarch64.rpm"
+        "$_base/v4l2-relayd-0.1.2-1.gts9p1.fc45.aarch64.rpm")
+noextract=('libcamera-0.7.2.53.g62d4bfc-1.gts9p6.fc45.aarch64.rpm' 'libcamera-ipa-0.7.2.53.g62d4bfc-1.gts9p6.fc45.aarch64.rpm' 'libcamera-tools-0.7.2.53.g62d4bfc-1.gts9p6.fc45.aarch64.rpm' 'pipewire-plugin-libcamera-1.6.12-1.gts9p1.fc45.aarch64.rpm' 'v4l2-relayd-0.1.2-1.gts9p1.fc45.aarch64.rpm')
+sha256sums=('45b807c046e66eff23ca92e6e315a11bfaf896230aaf86c65ea18028ac7200df'
+            'f08bb2a8a2ca8a7319e828ebb5667d85c8476b045e1309894e44faf16814f8bc'
+            '1f977e1902cf700796a98d381b5bb0427c52ced767188a2a1ade90e1746f8861'
+            'a01ab92c773d030c0a1a3aba860800ba95fba65f97173ec1c7bf4ef7c4083e45'
+            '4a0e5a60886cace123c2d21e228a4f6102f4deb97f07e5e427d00ade4e3060f3')
+
+package() {
+  local r
+  for r in "${noextract[@]}"; do bsdtar -xf "$srcdir/$r" -C "$pkgdir"; done
+  # Fedora is lib64; Arch has /usr/lib64 -> lib
+  if [ -d "$pkgdir/usr/lib64" ]; then cp -a "$pkgdir/usr/lib64/." "$pkgdir/usr/lib/"; rm -r "$pkgdir/usr/lib64"; fi
+  rm -rf "$pkgdir/usr/lib/.build-id"
+  find "$pkgdir" -name __pycache__ -type d -prune -exec rm -rf {} +
+}

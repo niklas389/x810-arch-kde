@@ -1,0 +1,16 @@
+[Unit]
+Description=Install this tablet's own firmware
+ConditionPathExists=!/var/lib/gts9p-arch/firmware-done
+RequiresMountsFor=/usr/lib/firmware /var/lib
+Wants=systemd-udev-settle.service
+After=systemd-udev-settle.service
+Before=display-manager.service ubuntu-gts9u-adsp-boot.service gts9p-sensor-registry-provision.service ubuntu-gts9u-fingerprint-provision.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/gts9p-arch-firstboot
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

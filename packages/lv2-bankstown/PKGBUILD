@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+pkgname=lv2-bankstown
+pkgver=1.1.0
+pkgrel=1
+pkgdesc="Psychoacoustic bass enhancement LV2 plugin (used by the speaker tuning)"
+arch=('aarch64')
+url="https://github.com/chadmed/bankstown"
+license=('MIT')
+depends=('glibc' 'libgcc')
+makedepends=('git' 'cargo')
+source=("git+$url.git#commit=e9829c9bccf5ed73768135c0ddd506f5a6690f9e")
+sha256sums=('SKIP')
+build() { cd bankstown; cargo build --release; }
+package() { cd bankstown; make DESTDIR="$pkgdir" LIBDIR=/usr/lib install; }

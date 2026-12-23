@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT
+# Repacks the signed RPMs of kat1ewolf/fedora-galaxy-tab-s9-plus; hashes were
+# taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
+pkgname=gts9p-sensors
+pkgver=0.4.4
+pkgrel=2
+pkgdesc="Sensor DSP stack for SM-X810: hexagonrpc, libssc, pd-mapper and a libssc-enabled iio-sensor-proxy"
+arch=('aarch64')
+url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
+license=('custom')
+depends=('glib2' 'libgudev' 'polkit' 'libqmi' 'libqrtr-glib' 'protobuf-c' 'qrtr' 'xz')
+provides=('iio-sensor-proxy=3.9' 'libssc=0.4.4' 'libssc.so=2-64' 'hexagonrpc' 'pd-mapper')
+conflicts=('iio-sensor-proxy' 'libssc' 'hexagonrpc' 'pd-mapper')
+options=('!strip' '!debug' '!zipman')
+_base=https://github.com/kat1ewolf/gts9p-fedora-packages/releases/download/fedora-45-aarch64
+source=("$_base/hexagonrpc-0.4.0-1.gts9p.fc45.aarch64.rpm"
+        "$_base/hexagonrpc-libs-0.4.0-1.gts9p.fc45.aarch64.rpm"
+        "$_base/libssc-0.4.4-1.gts9p.fc45.aarch64.rpm"
+        "$_base/pd-mapper-1.1-1.gts9p.fc45.aarch64.rpm"
+        "$_base/iio-sensor-proxy-3.9-3.gts9p1.fc45.aarch64.rpm")
+noextract=('hexagonrpc-0.4.0-1.gts9p.fc45.aarch64.rpm' 'hexagonrpc-libs-0.4.0-1.gts9p.fc45.aarch64.rpm' 'libssc-0.4.4-1.gts9p.fc45.aarch64.rpm' 'pd-mapper-1.1-1.gts9p.fc45.aarch64.rpm' 'iio-sensor-proxy-3.9-3.gts9p1.fc45.aarch64.rpm')
+sha256sums=('ef053122071b5dd9085fdf9762ffb1b3fc13090e3dd60520293fea0871d8ce53'
+            '8aa0f9a641dc2f7ea9eb29df5cf260a24e04aa59940dd84336cee3e13c0c2161'
+            'd31f5379de703ecbda3b877c26d0103a5f37feb32ac90b6cdf9193d495bc5de2'
+            '2a504a4fadcea4ffd75fc48dd4f91cfaca085e006e9a687b3a03083fe489ee97'
+            '48519a7e1b55c40b00813a66af8c83229f349391ce90eee93a1ca165b9db4360')
+
+package() {
+  local r
+  for r in "${noextract[@]}"; do bsdtar -xf "$srcdir/$r" -C "$pkgdir"; done
+  # Fedora is lib64; Arch has /usr/lib64 -> lib
+  if [ -d "$pkgdir/usr/lib64" ]; then cp -a "$pkgdir/usr/lib64/." "$pkgdir/usr/lib/"; rm -r "$pkgdir/usr/lib64"; fi
+  rm -rf "$pkgdir/usr/lib/.build-id"
+  find "$pkgdir" -name __pycache__ -type d -prune -exec rm -rf {} +
+}

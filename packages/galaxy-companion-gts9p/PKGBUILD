@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT
+# Repacks the signed RPMs of kat1ewolf/fedora-galaxy-tab-s9-plus; hashes were
+# taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
+pkgname=galaxy-companion-gts9p
+pkgver=1.0.1.151
+pkgrel=1
+pkgdesc="Galaxy Companion: S Pen, battery, dual boot and fingerprint settings for Galaxy tablets"
+arch=('any')
+url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
+license=('custom')
+depends=('python' 'python-gobject' 'python-dbus' 'python-cairo' 'python-markdown-it-py' 'gtk4' 'gtk4-layer-shell' 'libadwaita' 'polkit' 'util-linux' 'dconf')
+provides=('galaxy-companion')
+conflicts=('galaxy-companion')
+options=('!strip' '!debug' '!zipman')
+_base=https://github.com/kat1ewolf/gts9p-fedora-packages/releases/download/fedora-45-aarch64
+source=("$_base/galaxy-companion-1.0.1-151.git63fb2a0.fc45.noarch.rpm")
+noextract=('galaxy-companion-1.0.1-151.git63fb2a0.fc45.noarch.rpm')
+sha256sums=('c8a5ff60baaa82429e2af962f5dd019225a4eb66c9fb809b21e558860a3bff64')
+
+package() {
+  local r
+  for r in "${noextract[@]}"; do bsdtar -xf "$srcdir/$r" -C "$pkgdir"; done
+  # Fedora is lib64; Arch has /usr/lib64 -> lib
+  if [ -d "$pkgdir/usr/lib64" ]; then cp -a "$pkgdir/usr/lib64/." "$pkgdir/usr/lib/"; rm -r "$pkgdir/usr/lib64"; fi
+  rm -rf "$pkgdir/usr/lib/.build-id"
+  find "$pkgdir" -name __pycache__ -type d -prune -exec rm -rf {} +
+  # Fedora/Debian updaters do not apply; gnome-mimeapps is GNOME's.
+  rm -rf "$pkgdir"/etc/xdg/gnome-mimeapps.list "$pkgdir"/usr/lib/systemd/user/galaxy-companion-update-check.*
+}

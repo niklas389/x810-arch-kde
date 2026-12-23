@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: MIT
+# Repacks the signed RPMs of kat1ewolf/fedora-galaxy-tab-s9-plus; hashes were
+# taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
+pkgname=gts9p-fingerprint
+pkgver=1.94.100.931
+pkgrel=1
+pkgdesc="libfprint/fprintd with the EL721 under-display reader of the Tab S9 family"
+arch=('aarch64')
+url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
+license=('custom')
+depends=('glib2' 'libgudev' 'libgusb' 'pixman' 'openssl>=4' 'polkit' 'pam' 'systemd-libs')
+provides=('libfprint=1.94.100' 'libfprint-2.so=2-64' 'fprintd=1.94.5')
+conflicts=('libfprint' 'fprintd')
+backup=('etc/fprintd.conf')
+options=('!strip' '!debug' '!zipman')
+_base=https://github.com/kat1ewolf/gts9p-fedora-packages/releases/download/fedora-45-aarch64
+source=("$_base/libfprint-1.94.100-1.gts9p1.fc45.aarch64.rpm"
+        "$_base/fprintd-1.94.5-6.gts9p2.fc45.aarch64.rpm"
+        "$_base/fprintd-pam-1.94.5-6.gts9p2.fc45.aarch64.rpm"
+        "$_base/gts9p-fingerprint-1.0-931.gitaee26e6.fc45.aarch64.rpm")
+noextract=('libfprint-1.94.100-1.gts9p1.fc45.aarch64.rpm' 'fprintd-1.94.5-6.gts9p2.fc45.aarch64.rpm' 'fprintd-pam-1.94.5-6.gts9p2.fc45.aarch64.rpm' 'gts9p-fingerprint-1.0-931.gitaee26e6.fc45.aarch64.rpm')
+sha256sums=('5ed0692e5f200b959c07a0d04a29ed65e552087f1b49f764ddcb97fa953cddcc'
+            '40d2ad627d27831b3d528d382b2b39162c698ce5058a451a320ca7196b326c48'
+            '02c86467224379eda483271100ec3ee268c69f7515b17539d9bded3788da64e1'
+            '000bf28cb39d83bfed59deb2987c7f774294c8b077d4c732cfa31bbca41f2894')
+
+package() {
+  local r
+  for r in "${noextract[@]}"; do bsdtar -xf "$srcdir/$r" -C "$pkgdir"; done
+  # Fedora is lib64; Arch has /usr/lib64 -> lib
+  if [ -d "$pkgdir/usr/lib64" ]; then cp -a "$pkgdir/usr/lib64/." "$pkgdir/usr/lib/"; rm -r "$pkgdir/usr/lib64"; fi
+  rm -rf "$pkgdir/usr/lib/.build-id"
+  find "$pkgdir" -name __pycache__ -type d -prune -exec rm -rf {} +
+}

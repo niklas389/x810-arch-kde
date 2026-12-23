@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MIT
+# The "nfa765" WCN6855 build (WLAN.HSP.1.1-04866.5) is the one that accepts
+# Samsung's front-end calibration.  It goes to /usr/lib/firmware/updates, which
+# the kernel searches first, so linux-firmware stays untouched.
+# The pristine board-2.bin is the reference gts9p-firmware-provision needs.
+pkgname=gts9p-wifi-firmware
+pkgver=04866.5
+pkgrel=1
+pkgdesc="WCN6855 nfa765 Wi-Fi firmware as the default for the SM-X810"
+arch=('any')
+url="https://gitlab.com/kernel-firmware/linux-firmware"
+license=('custom')
+makedepends=('linux-firmware-atheros' 'zstd')
+_get() { # Arch ships .zst, Arch Linux ARM plain files
+  if [ -f "$1" ]; then cat "$1"; else zstd -dc "$1.zst"; fi
+}
+package() {
+  local s=/usr/lib/firmware/ath11k/WCN6855/hw2.0 hw f
+  for hw in hw2.0 hw2.1; do
+    install -d "$pkgdir/usr/lib/firmware/updates/ath11k/WCN6855/$hw"
+    for f in amss.bin m3.bin; do
+      _get "$s/nfa765/$f" > "$pkgdir/usr/lib/firmware/updates/ath11k/WCN6855/$hw/$f"
+    done
+    _get "$s/regdb.bin" > "$pkgdir/usr/lib/firmware/updates/ath11k/WCN6855/$hw/regdb.bin"
+  done
+  install -d "$pkgdir/usr/share/gts9p-firmware"
+  _get "$s/board-2.bin" > "$pkgdir/usr/share/gts9p-firmware/ath11k-WCN6855-board-2.bin"
+  cd "$pkgdir/usr/lib/firmware/updates/ath11k/WCN6855/hw2.0"
+  sha256sum -c <<EOF
+8cb5e63877c7cfdc5002a7d28bc5d7f7d20368183e6f93b12c977bfd0351c7b7  amss.bin
+d20460e104b85a7be9cdb5199c4d8b94a9787912e3f920acd845694d4d71f730  m3.bin
+EOF
+}

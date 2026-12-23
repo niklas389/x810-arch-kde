@@ -1,0 +1,10 @@
+# Build output and anything read from a tablet stays out of git.
+/out/
+/work/
+/device/
+*.rpm
+*.img
+*.pkg.tar.*
+*.tar.zst
+packages/*/src/
+packages/*/pkg/

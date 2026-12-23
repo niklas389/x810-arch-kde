@@ -1,0 +1,30 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# First boot: copy the Samsung/Qualcomm firmware from this tablet's own
+# partitions (read-only), then restart once so every driver starts with it.
+# Failure is logged and boot continues; `gts9p-arch-firstboot --retry` repeats.
+set -u
+state=/var/lib/gts9p-arch
+[ "${1:-}" = --retry ] && rm -f "$state/firmware-done"
+[ -e "$state/firmware-done" ] && exit 0
+mkdir -p "$state"
+# Staged first: files a package owns (linux-firmware) go to updates/, which the
+# kernel searches first, so pacman upgrades neither lose nor clash with them.
+# Everything else goes where the port's services look for it.
+stage=$(mktemp -d /var/lib/gts9p-arch/stage.XXXXXX); trap 'rm -rf "$stage"' EXIT
+/usr/libexec/gts9p-firmware-provision --force --root "$stage" || {
+  echo "firmware provisioning failed; see above" >&2; exit 1; }
+set -e
+(cd "$stage/usr/lib/firmware" && find . -type f -printf '%P\0') |
+while IFS= read -r -d '' f; do
+  dest=/usr/lib/firmware/$f
+  pacman -Qqo "$dest" >/dev/null 2>&1 && dest=/usr/lib/firmware/updates/$f
+  install -Dm644 "$stage/usr/lib/firmware/$f" "$dest"
+done
+cp -a "$stage/usr/share/." /usr/share/
+mkdir -p /var/lib/gts9p-firmware
+cp -a "$stage/var/lib/gts9p-firmware/." /var/lib/gts9p-firmware/
+: > "$state/firmware-done"
+sync
+# Never more than one automatic restart, whatever happens.
+[ -e "$state/rebooted" ] || { : > "$state/rebooted"; sync; systemctl --no-block reboot; }

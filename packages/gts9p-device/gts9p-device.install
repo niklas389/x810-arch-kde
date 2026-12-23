@@ -1,0 +1,10 @@
+post_install() {
+  # The same presets the Fedora port applies, minus GNOME/SELinux.  Upgrades
+  # leave the user's choices alone.
+  cat /usr/lib/systemd/system-preset/80-gts9p*.preset | sed -n 's/^enable //p' | while read -r u; do
+    [ -e "/usr/lib/systemd/system/$u" ] && systemctl enable "$u" 2>/dev/null || :
+  done
+  sed -n 's/^enable //p' /usr/lib/systemd/user-preset/80-gts9p.preset | while read -r u; do
+    [ -e "/usr/lib/systemd/user/$u" ] && systemctl --global enable "$u" 2>/dev/null || :
+  done
+}

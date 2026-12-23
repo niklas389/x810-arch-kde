@@ -1,0 +1,12 @@
+# Arch base
+base archlinuxarm-keyring sudo openssh networkmanager wireless-regdb zram-generator nano less man-db python-pip git
+linux-firmware-qcom linux-firmware-atheros
+# Graphics and audio
+mesa vulkan-freedreno pipewire-pulse pipewire-alsa rtkit noto-fonts noto-fonts-emoji
+# KDE Plasma
+plasma-desktop plasma-workspace kwin plasma-nm plasma-pa powerdevil bluedevil kscreen kscreenlocker
+plasma-keyboard qt6-virtualkeyboard sddm sddm-kcm systemsettings kinfocenter plasma-systemmonitor
+polkit-kde-agent xdg-desktop-portal-kde kde-gtk-config breeze-gtk tuned-ppd
+konsole dolphin ark spectacle firefox
+# This project
+linux-gts9p gts9p-device galaxy-companion-gts9p

@@ -1,0 +1,9 @@
+# gts9p-kernel-install checks model, sizes, magic and hashes, saves the old
+# images, writes, reads back, and does nothing off the tablet or in a chroot.
+post_install() {
+  for d in /usr/lib/modules/*/android; do
+    [ -f "$d/SHA256SUMS" ] || continue
+    k=${d%/android}; /usr/libexec/gts9p-kernel-install "${k##*/}" || echo "boot partitions NOT updated"
+  done
+}
+post_upgrade() { post_install; }

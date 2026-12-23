@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: MIT
+# Repacks the signed RPMs of kat1ewolf/fedora-galaxy-tab-s9-plus; hashes were
+# taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
+pkgname=gts9p-device
+pkgver=1.0.935
+pkgrel=3
+pkgdesc="Services, audio, power, GPS and firmware provisioning for the Galaxy Tab S9+ Wi-Fi on Arch"
+arch=('aarch64')
+url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
+license=('custom')
+depends=('linux-gts9p' 'gts9p-sensors' 'gts9p-fingerprint' 'gts9p-camera' 'gts9p-wifi-firmware' 'qrtr' 'rmtfs' 'tqftpserv' 'lv2-bankstown' 'lsp-plugins-lv2' 'pipewire-audio' 'wireplumber' 'alsa-ucm-conf' 'alsa-utils' 'bluez' 'bluez-utils' 'bluez-deprecated-tools' 'colord' 'device-mapper' 'e2fsprogs' 'geoclue' 'iw' 'kbd' 'libcbor' 'libdrm' 'cairo' 'python' 'python-gobject' 'tuned' 'zstd')
+optdepends=('galaxy-companion-gts9p: S Pen, charge limit and dual-boot UI')
+backup=('etc/gts9p/charger.conf')
+options=('!strip' '!debug' '!zipman')
+install=gts9p-device.install
+_base=https://github.com/kat1ewolf/gts9p-fedora-packages/releases/download/fedora-45-aarch64
+source=("$_base/gts9p-device-1.0-935.gita7ea24f.fc45.noarch.rpm"
+        "$_base/gts9p-charger-1.0-892.git88c4548.fc45.aarch64.rpm"
+        "$_base/gts9p-gnss-1.0-893.git0e7514b.fc45.aarch64.rpm"
+        "$_base/umtprd-1.8.1-2.gts9p.fc45.aarch64.rpm"
+        'gts9p-arch-firstboot'
+        'gts9p-arch-firstboot.service')
+noextract=('gts9p-device-1.0-935.gita7ea24f.fc45.noarch.rpm' 'gts9p-charger-1.0-892.git88c4548.fc45.aarch64.rpm' 'gts9p-gnss-1.0-893.git0e7514b.fc45.aarch64.rpm' 'umtprd-1.8.1-2.gts9p.fc45.aarch64.rpm')
+sha256sums=('981909e65c9be5e0eb2deb656c4774b93b19b8f2106db9a49f9b538c7cae93e2'
+            '62b95cf93b035b55a09476bbc894b59dc69fd8d4ad030b43f87fc304b0b22c2a'
+            'e7381b4a3ac8f55b4c29ee5bd83d8085ed7678e68963c9a06517f47044fec595'
+            '4f568c1c6c01f741c82d086ed636be01e52bd17f78ad2e4dba11dc84d857fbd0'
+            'SKIP'
+            'SKIP')
+
+package() {
+  local r
+  for r in "${noextract[@]}"; do bsdtar -xf "$srcdir/$r" -C "$pkgdir"; done
+  # Fedora is lib64; Arch has /usr/lib64 -> lib
+  if [ -d "$pkgdir/usr/lib64" ]; then cp -a "$pkgdir/usr/lib64/." "$pkgdir/usr/lib/"; rm -r "$pkgdir/usr/lib64"; fi
+  rm -rf "$pkgdir/usr/lib/.build-id"
+  find "$pkgdir" -name __pycache__ -type d -prune -exec rm -rf {} +
+  # GNOME, Fedora and Ubuntu parts that do not apply here.
+  cd "$pkgdir"
+  rm -rf etc/yum.repos.d etc/dconf usr/share/dnf5 usr/share/gnome-shell \
+    usr/lib/systemd/user/org.gnome.Shell* usr/share/gts9p/RPM-GPG-KEY-gts9p \
+    usr/bin/gts9u-upgrade usr/share/plymouth/themes/spinner etc/fastfetch \
+    usr/lib/systemd/system/ubuntu-gts9u-root-{accept,maintenance}.{service,timer} \
+    usr/lib/systemd/system/ubuntu-gts9u-root-health-boot.service \
+    usr/lib/systemd/system/ubuntu-gts9u-chromium-desktops.{service,path} \
+    usr/libexec/ubuntu-gts9u-root-{accept,maintenance} \
+    usr/libexec/ubuntu-gts9u-{enable-extension,extension-failure,chromium-launchers,chromium-desktops}
+  # The power key daemon only talks to Mutter/gnome-session: leave the key to
+  # PowerDevil and logind.
+  rm -f usr/lib/systemd/logind.conf.d/10-gts9u-powerkey.conf \
+    usr/lib/systemd/system/ubuntu-gts9u-powerkey.service usr/libexec/ubuntu-gts9u-powerkey
+  # logind acts on the key only if PowerDevil is not running.
+  install -Dm644 /dev/stdin usr/lib/systemd/logind.conf.d/10-gts9p-arch.conf <<'EOF'
+[Login]
+HandlePowerKey=suspend
+HandlePowerKeyLongPress=poweroff
+EOF
+  sed -i -E '/(powerkey|selinux|sshd\.service)/d' usr/lib/systemd/system-preset/80-gts9p.preset
+  sed -i -E '/haptics-enable|update-check/d' usr/lib/systemd/user-preset/80-gts9p.preset
+  install -Dm755 "$srcdir/gts9p-arch-firstboot" usr/libexec/gts9p-arch-firstboot
+  install -Dm644 "$srcdir/gts9p-arch-firstboot.service" usr/lib/systemd/system/gts9p-arch-firstboot.service
+  echo 'enable gts9p-arch-firstboot.service' >> usr/lib/systemd/system-preset/80-gts9p.preset
+}
