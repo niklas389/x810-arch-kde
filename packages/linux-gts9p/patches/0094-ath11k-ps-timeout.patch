@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ath11k-ps-timeout
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus 200e349 kernel/patches/ath11k-ps-timeout.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/net/wireless/ath/ath11k/mac.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath11k/mac.c b/drivers/net/wireless/ath/ath11k/mac.c
+index e8845442fecba0689043cee5810e01e0b82b1f46..e20c8757605d020c5c4edf5fb6deb79c094d2c76 100644
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -1230,6 +1230,19 @@ static int ath11k_mac_monitor_stop(struct ath11k *ar)
+ 	return 0;
+ }
+ 
++/*
++ * How long the radio stays awake after traffic in power save.  0 keeps one
++ * beacon interval (~100 ms): a reply later than that waits for the next
++ * beacon, 100-300 ms of latency on the S9+ (pings averaged 104-124 ms, with
++ * power save off 14 ms, which cost ~350 mW).  A longer time keeps request /
++ * reply traffic (ssh, pages) on an awake radio; an idle link sleeps as
++ * before.  Applied when power save is set again.
++ */
++static unsigned int ps_timeout_ms;
++module_param(ps_timeout_ms, uint, 0644);
++MODULE_PARM_DESC(ps_timeout_ms,
++		 "Power save: awake time after traffic in ms (0: one beacon interval)");
++
+ static int ath11k_mac_vif_setup_ps(struct ath11k_vif *arvif)
+ {
+ 	struct ath11k *ar = arvif->ar;
+@@ -1253,6 +1266,8 @@ static int ath11k_mac_vif_setup_ps(struct ath11k_vif *arvif)
+ 		param = WMI_STA_PS_PARAM_INACTIVITY_TIME;
+ 
+ 		timeout = conf->dynamic_ps_timeout;
++		if (timeout == 0)
++			timeout = READ_ONCE(ps_timeout_ms);
+ 		if (timeout == 0) {
+ 			/* firmware doesn't like 0 */
+ 			timeout = ieee80211_tu_to_usec(vif->bss_conf.beacon_int) / 1000;

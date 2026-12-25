@@ -25,5 +25,20 @@ while IFS= read -r f; do
   i=$(head -1 "$new$f" | sed -n 's/^#! *\([^ ]*\).*/\1/p'); [ -z "$i" ] || [ -e "$new$i" ] || err "$f needs $i"
 done < <(inroot pacman -Qlq gts9p-device galaxy-companion-gts9p linux-gts9p | grep -E '^/usr/(libexec|bin)/.+[^/]$')
 inroot systemd-analyze verify $(cd "$new/usr/lib/systemd/system" && ls | grep -E 'gts9|galaxy-companion|hexagon|pd-mapper|rmtfs|tqftp' | grep -vE '@|\.d$') 2>&1 | grep -vE 'Failed to (check|open)|man page|Unit .* not found|^$' | head -20
+for u in galaxy-companion-boot-capture galaxy-companion-charge-limit galaxy-companion-spen-pairing; do
+  [ -L "$new/etc/systemd/system/multi-user.target.wants/$u.service" ] || err "$u.service is not enabled"
+done
+# Ours: the panel recovery waits for Bluetooth, Bluetooth stops after the
+# sessions, and the screen corners start with every graphical session.
+[ -x "$new/usr/libexec/gts9p-wait-bluetooth" ] && [ -f "$new/usr/lib/systemd/system/ubuntu-gts9u-panel-coldboot-recover.service.d/20-gts9p-bluetooth.conf" ] || err "the panel recovery does not wait for Bluetooth"
+[ -f "$new/usr/lib/systemd/system/bluetooth.service.d/20-gts9p-stop-order.conf" ] || err "bluetooth.service stop order drop-in is missing"
+[ -L "$new/usr/lib/systemd/user/graphical-session.target.wants/gts9p-screen-corners.service" ] && [ -x "$new/usr/bin/qml6" ] && [ -d "$new/usr/lib/qt6/qml/org/kde/layershell" ] || err "screen corners are not set up"
+[ ! -e "$new/usr/bin/tuned-gui" ] && [ ! -e "$new/usr/share/applications/tuned-gui.desktop" ] || err "tuned-gui is in the image"
+[ -x "$new/usr/bin/tuned-ppd" ] || [ -x "$new/usr/sbin/tuned-ppd" ] || err "tuned-ppd is missing"
+# Wi-Fi kept in sleep: the wake helper turns the display off through KWin, and
+# NetworkManager is this repository's build (the connection stays up at wake).
+grep -q 'kscreen-doctor --dpms off' "$new/usr/libexec/gts9p-wifi-wake" && [ -x "$new/usr/bin/kscreen-doctor" ] || err "gts9p-wifi-wake cannot turn the display off on Plasma"
+grep -q 'kept its connection through sleep' "$new/usr/bin/NetworkManager" || err "NetworkManager is not the patched build (packages/networkmanager)"
+[ ! -e "$new/usr/lib/systemd/user/galaxy-companion-idle-refresh.service" ] || err "the Mutter-only idle refresh service is in the image"
 inroot pacman -Dk || err "pacman dependency check"
 [ $bad = 0 ] && echo "rootfs checks passed"; exit $bad

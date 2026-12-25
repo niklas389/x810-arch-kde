@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] usb: typec: sm5714_usbpd: resync TCPM when it toggles while
+ the chip is attached
+
+The attach watchdog resyncs TCPM once per attachment that came without an
+interrupt.  With a cable that is in at boot that one resync is not enough:
+TCPM attaches as a sink, VBUS goes away and comes back for the first 20
+seconds, TCPM drops the partner and goes back to TOGGLING, while the
+chip's autonomous state machine stays attached and raises nothing:
+
+  CC status 0x11 with no attach interrupt; resyncing TCPM
+  USB-PD contract: 5000 mV, 3000 mA
+  USB-PD contract: 0 mV, 0 mA
+  ...
+  CC1: 5 -> 0, CC2: 0 -> 0 [state TOGGLING, polarity 0, disconnected]
+
+TCPM then knows neither the attach nor the later detach, no role change
+reaches the USB controller, the gadget stays "configured" after the cable
+is pulled and the controller can never runtime suspend.
+
+Resync also when the chip reports an attachment and TCPM has been toggling
+for two polls in a row.
+---
+ drivers/usb/typec/tcpm/sm5714_usbpd.c | 29 +++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/drivers/usb/typec/tcpm/sm5714_usbpd.c b/drivers/usb/typec/tcpm/sm5714_usbpd.c
+index d662fecefa6b49e42404efdccf7f6eaf5373fd97..59b416251a6912b32cf7196aff46f72b1b793a2c 100644
+--- a/drivers/usb/typec/tcpm/sm5714_usbpd.c
++++ b/drivers/usb/typec/tcpm/sm5714_usbpd.c
+@@ -120,6 +120,8 @@ struct sm5714_usbpd {
+ 	bool retained_dock_reset;
+ 	bool irq_saw_attach;
+ 	bool watch_saw_attach;
++	bool watch_saw_stuck;
++	bool watch_stuck_logged;
+ 	bool irq_wake_enabled;
+ 	bool suspended;
+ 	unsigned int negotiated_mv;
+@@ -186,6 +188,7 @@ static void sm5714_usbpd_cc_watch_work(struct work_struct *work)
+ 			     cc_watch_work);
+ 	unsigned int cc;
+ 	bool attached;
++	bool stuck;
+ 
+ 	if (READ_ONCE(sm->suspended))
+ 		return;
+@@ -198,14 +201,40 @@ static void sm5714_usbpd_cc_watch_work(struct work_struct *work)
+ 
+ 	attached = cc & SM5714_CC_ATTACH_MASK;
+ 
++	/*
++	 * The second way to lose an attachment: TCPM did attach, dropped the
++	 * partner again (seen with a cable that was in at boot, while VBUS
++	 * went on and off for the first 20 seconds) and went back to
++	 * toggling.  The chip's own state machine never left "attached", so
++	 * there is no new edge and no interrupt, and the check below has
++	 * already spent its one resync on this attachment.  TCPM then never
++	 * sees the detach either and the USB controller keeps its session.
++	 *
++	 * "Attached" in the chip and "toggling" in TCPM on two polls in a row
++	 * is not a state a working attach passes through for that long, so it
++	 * does not poke an idle port.
++	 */
++	stuck = attached && tcpm_port_is_toggling(sm->port);
++
+ 	if (attached && !sm->irq_saw_attach && !sm->watch_saw_attach) {
+ 		dev_info(sm->dev,
+ 			 "CC status 0x%02x with no attach interrupt; resyncing TCPM\n",
+ 			 cc);
+ 		tcpm_cc_change(sm->port);
+ 		tcpm_vbus_change(sm->port);
++	} else if (stuck && sm->watch_saw_stuck) {
++		if (!sm->watch_stuck_logged)
++			dev_info(sm->dev,
++				 "CC status 0x%02x but TCPM is toggling; resyncing TCPM\n",
++				 cc);
++		sm->watch_stuck_logged = true;
++		tcpm_cc_change(sm->port);
++		tcpm_vbus_change(sm->port);
+ 	}
+ 	sm->watch_saw_attach = attached;
++	sm->watch_saw_stuck = stuck;
++	if (!attached)
++		sm->watch_stuck_logged = false;
+ 
+ again:
+ 	if (!READ_ONCE(sm->suspended))

@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Hold the boot-time panel recovery (ubuntu-gts9u-panel-coldboot-recover, a
+# platform suspend test) until Bluetooth has finished starting.
+#
+# ubuntu-gts9u-bluetooth-address gives the controller its address about 6 s
+# into the boot; the kernel then loads the controller's firmware once more.
+# A suspend that begins during a firmware load waits for it in qca_suspend and
+# is refused after 3 s with -110, which fails the recovery unit (seen on the
+# tablet, 2026-12-24: one boot in six; the others lost up to 3 s in the wait).
+# The address unit ends only once the controller is up with its address.
+#
+# The wait is bounded: the screen stays black until the cycle has run, and
+# trouble with Bluetooth must not hold it back.
+#   gts9p-wait-bluetooth [SECONDS]
+unit=ubuntu-gts9u-bluetooth-address.service
+limit=$(( ${1:-10} * 5 ))
+
+# Starting, or still queued behind bluetooth.service.
+pending() {
+	[ "$(systemctl show -P ActiveState "$unit" 2>/dev/null)" = activating ] ||
+		[ -n "$(systemctl show -P Job "$unit" 2>/dev/null)" ]
+}
+
+n=0
+while pending; do
+	if [ "$n" -ge "$limit" ]; then
+		echo "gts9p-wait-bluetooth: $unit still running after ${1:-10} s; not waiting longer"
+		exit 0
+	fi
+	sleep 0.2
+	n=$((n + 1))
+done
+[ "$n" -eq 0 ] || echo "gts9p-wait-bluetooth: waited $((n * 2 / 10)).$((n * 2 % 10)) s for $unit"
+exit 0

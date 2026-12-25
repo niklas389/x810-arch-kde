@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] qcom-pas-opt-out-auto-boot
+
+Description in the patch file:
+
+    remoteproc: qcom: allow firmware nodes to opt out of auto boot
+
+    Some systems expose a remote processor dynamically after userspace has
+    installed its firmware and runtime dependencies.  Starting it asynchronously
+    from rproc_add() races those dependencies and can leave an extra power
+    reference when userspace also requests a start.
+
+    Honor an opt-in qcom,no-auto-boot property while keeping every existing
+    platform descriptor unchanged by default.
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/qcom-pas-opt-out-auto-boot.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/remoteproc/qcom_q6v5_pas.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pas.c
+index e7dfad27e526331f1fb9debe9ef3294ed723b8fd..c201d95a672dc61f5e2f5f9be9a71402f7ebd7eb 100644
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -946,6 +946,8 @@ static int qcom_pas_probe(struct platform_device *pdev)
+ 
+ 	rproc->has_iommu = of_property_present(pdev->dev.of_node, "iommus");
+ 	rproc->auto_boot = desc->auto_boot;
++	if (of_property_read_bool(pdev->dev.of_node, "qcom,no-auto-boot"))
++		rproc->auto_boot = false;
+ 	rproc_coredump_set_elf_info(rproc, ELFCLASS32, EM_NONE);
+ 
+ 	pas = rproc->priv;

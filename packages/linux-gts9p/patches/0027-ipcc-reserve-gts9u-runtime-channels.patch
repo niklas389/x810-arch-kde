@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ipcc-reserve-gts9u-runtime-channels
+
+Description in the patch file:
+
+    mailbox: qcom-ipcc: reserve channels for SM-X910 runtime DSPs
+
+    The SM-X910 port creates some DSP endpoints after IPCC has probed, because
+    changing the boot DTB layout breaks Samsung ABL. Counting only clients
+    present at probe reserves seven channels; ADSP, CDSP, SPSS and MPSS need
+    eight when combined with SMP2P and AOSS. MPSS plus CDSP then fails with
+    -EBUSY even though the requested client/signal pair is unused.
+
+    On this board reserve at least the 48 channels used by Samsung's downstream
+    IPCC driver. This changes allocation capacity only, not interrupt routing.
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/ipcc-reserve-gts9u-runtime-channels.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/mailbox/qcom-ipcc.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/mailbox/qcom-ipcc.c b/drivers/mailbox/qcom-ipcc.c
+index d986d4500026e7b5254b754c1f1df10dee108a34..3823d249fcc16543ee03650976620625006945a6 100644
+--- a/drivers/mailbox/qcom-ipcc.c
++++ b/drivers/mailbox/qcom-ipcc.c
+@@ -245,6 +245,10 @@ static int qcom_ipcc_setup_mbox(struct qcom_ipcc *ipcc,
+ 		}
+ 	}
+ 
++	/* Late-created SM-X910 DSP endpoints are absent from the initial DT. */
++	if (of_machine_is_compatible("samsung,gts9uwifi"))
++		ipcc->num_chans = max(ipcc->num_chans, 48);
++
+ 	/* If no clients are found, skip registering as a mbox controller */
+ 	if (!ipcc->num_chans)
+ 		return 0;

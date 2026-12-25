@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] cpufreq-recompute-software-boost-limit
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/cpufreq-recompute-software-boost-limit.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/cpufreq/cpufreq.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/cpufreq/cpufreq.c b/drivers/cpufreq/cpufreq.c
+index 4332cb1140701d5aa36c41f826e0e663d3f462b4..900047dd9bf916773fad84b726a5f71911dc215f 100644
+--- a/drivers/cpufreq/cpufreq.c
++++ b/drivers/cpufreq/cpufreq.c
+@@ -2867,14 +2867,24 @@ EXPORT_SYMBOL_GPL(cpufreq_update_limits);
+  *********************************************************************/
+ int cpufreq_boost_set_sw(struct cpufreq_policy *policy, int state)
+ {
++	unsigned int old_max = policy->cpuinfo.max_freq;
+ 	int ret;
+ 
+ 	if (!policy->freq_table)
+ 		return -ENXIO;
+ 
++	/*
++	 * Recompute the software boost limit from the enabled table entries.
++	 * The table helper preserves a pre-existing higher cpuinfo.max_freq;
++	 * retaining the previous boost maximum here would therefore leave
++	 * boost_freq_req uncapped when software boost is disabled again.
++	 */
++	policy->cpuinfo.max_freq = 0;
+ 	ret = cpufreq_frequency_table_cpuinfo(policy);
+-	if (ret)
++	if (ret) {
++		policy->cpuinfo.max_freq = old_max;
+ 		pr_err("%s: Policy frequency update failed\n", __func__);
++	}
+ 
+ 	return ret;
+ }

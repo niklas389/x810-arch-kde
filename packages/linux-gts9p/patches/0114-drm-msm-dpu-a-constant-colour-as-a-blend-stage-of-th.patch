@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm/dpu: a constant colour as a blend stage of the layer
+ mixer
+
+The layer mixers can blend a constant colour instead of a pipe in a
+stage, in a rectangle or everywhere but in it.  The registers are
+defined here but nothing wrote them.  Add the operation, with the
+values Qualcomm's display driver for these mixers programs for its
+"dim layer" (sde_hw_lm_setup_dim_layer): bit 16 of the stage's blend
+operation selects the fill, bit 17 inverts the rectangle, and the alpha
+goes into the colour and, as constant foreground alpha with its
+complement for the background, into the stage's blend configuration.
+
+Only for the register layout of DPU 4 to 11; nothing calls it yet.
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_hw_lm.c | 50 +++++++++++++++++++++++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_hw_lm.h | 28 +++++++++++++
+ 2 files changed, 78 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_lm.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_lm.c
+index b7779726bf106d6f7f4700319c58292729dc8676..0620e394faf5bc723c6cec4eb5b9b1fda32ca787 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_lm.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_lm.c
+@@ -44,6 +44,11 @@
+ #define LM_BLEND0_FG_ALPHA               0x04
+ #define LM_BLEND0_BG_ALPHA               0x08
+ 
++/* LM_BLEND0_OP: the stage's foreground is a constant colour, not a pipe */
++#define LM_BLEND0_OP_COLOR_FILL          BIT(16)
++/* ... everywhere but in the rectangle of LM_FG_COLOR_FILL_SIZE/_XY */
++#define LM_BLEND0_OP_COLOR_FILL_OUTSIDE  BIT(17)
++
+ #define LM_MISR_CTRL                     0x310
+ #define LM_MISR_SIGNATURE                0x314
+ 
+@@ -228,6 +233,48 @@ static void dpu_hw_lm_setup_color3_v12(struct dpu_hw_mixer *ctx,
+ 	}
+ }
+ 
++/*
++ * A blend stage without a pipe: a constant colour over the stages below, in
++ * a rectangle or everywhere but in it.  Registers and values as in Qualcomm's
++ * display driver for these mixers (sde_hw_lm_setup_dim_layer): 8-bit colour
++ * components in 12-bit fields, the alpha both in the colour and, as the
++ * constant foreground alpha with its complement for the background, in the
++ * stage's blend configuration.
++ */
++static void dpu_hw_lm_setup_color_fill(struct dpu_hw_mixer *ctx, u32 stage,
++				       const struct dpu_hw_lm_color_fill *fill)
++{
++	struct dpu_hw_blk_reg_map *c = &ctx->hw;
++	int stage_off;
++	u32 alpha;
++
++	stage_off = _stage_offset(ctx, stage);
++	if (WARN_ON(stage_off < 0))
++		return;
++
++	ctx->color_fill_stage = fill ? stage : 0;
++	if (!fill) {
++		DPU_REG_WRITE(c, LM_BLEND0_OP + stage_off, 0);
++		return;
++	}
++
++	alpha = fill->alpha;
++	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_COLOR_0 + stage_off,
++		      (fill->green << 2) << 16 | fill->red << 2);
++	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_COLOR_1 + stage_off,
++		      (alpha << 4) << 16 | fill->blue << 2);
++	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_SIZE + stage_off,
++		      fill->h << 16 | fill->w);
++	DPU_REG_WRITE(c, LM_FG_COLOR_FILL_XY + stage_off,
++		      fill->y << 16 | fill->x);
++	DPU_REG_WRITE(c, LM_BLEND0_OP + stage_off,
++		      LM_BLEND0_OP_COLOR_FILL |
++		      (fill->outside ? LM_BLEND0_OP_COLOR_FILL_OUTSIDE : 0) |
++		      DPU_BLEND_FG_ALPHA_FG_CONST | DPU_BLEND_BG_ALPHA_BG_CONST);
++	DPU_REG_WRITE(c, LM_BLEND0_CONST_ALPHA + stage_off,
++		      alpha << 16 | (0xff - alpha));
++}
++
+ static int _set_staged_sspp(u32 stage, struct dpu_hw_stage_cfg *stage_cfg,
+ 			    int pipes_per_stage, u32 *value)
+ {
+@@ -381,6 +428,9 @@ struct dpu_hw_mixer *dpu_hw_lm_init(struct drm_device *dev,
+ 		c->ops.setup_blend_config = dpu_hw_lm_setup_blend_config_combined_alpha;
+ 	else
+ 		c->ops.setup_blend_config = dpu_hw_lm_setup_blend_config;
++	/* the register layout of these versions only; 12 and later moved it */
++	if (mdss_ver->core_major_ver >= 4 && mdss_ver->core_major_ver < 12)
++		c->ops.setup_color_fill = dpu_hw_lm_setup_color_fill;
+ 	if (mdss_ver->core_major_ver < 12) {
+ 		c->ops.setup_alpha_out = dpu_hw_lm_setup_color3;
+ 		c->ops.setup_border_color = dpu_hw_lm_setup_border_color;
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_lm.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_lm.h
+index 380ca673f6de4a21f45f5b53db25505c39c41639..918f0aee69c5114d2aaed90c329acc75a6453a0f 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_lm.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_lm.h
+@@ -24,6 +24,24 @@ struct dpu_hw_color3_cfg {
+ 	u8 keep_fg[DPU_STAGE_MAX];
+ };
+ 
++/**
++ * struct dpu_hw_lm_color_fill - a constant colour in a blend stage
++ * @red: colour, 8 bits a component
++ * @green: colour
++ * @blue: colour
++ * @alpha: 0 leaves the stages below as they are, 255 covers them
++ * @outside: fill everywhere but in the rectangle
++ * @x: rectangle, in the mixer's coordinates
++ * @y: rectangle
++ * @w: rectangle
++ * @h: rectangle
++ */
++struct dpu_hw_lm_color_fill {
++	u8 red, green, blue, alpha;
++	bool outside;
++	u16 x, y, w, h;
++};
++
+ /**
+  * struct dpu_hw_lm_ops : Interface to the mixer Hw driver functions
+  *  Assumption is these functions will be called after clocks are enabled
+@@ -43,6 +61,13 @@ struct dpu_hw_lm_ops {
+ 	void (*setup_blend_config)(struct dpu_hw_mixer *ctx, uint32_t stage,
+ 		u16 fg_alpha, u16 bg_alpha, uint32_t blend_op);
+ 
++	/**
++	 * @setup_color_fill: A constant colour as the foreground of a blend
++	 * stage that has no pipe; NULL takes it away again.  Optional.
++	 */
++	void (*setup_color_fill)(struct dpu_hw_mixer *ctx, uint32_t stage,
++				 const struct dpu_hw_lm_color_fill *fill);
++
+ 	/**
+ 	 * @setup_alpha_out: Alpha color component selection from either fg or bg
+ 	 */
+@@ -98,6 +123,9 @@ struct dpu_hw_mixer {
+ 
+ 	/* store mixer info specific to display */
+ 	struct dpu_hw_mixer_cfg cfg;
++
++	/* the blend stage of this mixer that holds a colour fill, 0: none */
++	u32 color_fill_stage;
+ };
+ 
+ /**

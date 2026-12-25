@@ -1,0 +1,86 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Fail unless the given C sources can only send read-only HwVault commands.
+
+The HwVault trusted app takes commands 0x27xx. Some write or delete
+credentials, write the lock-screen store, update or reset the secure element,
+or lock its key material irreversibly (docs/FINGERPRINT-TODO.md). This checks,
+before anything is compiled:
+
+  * no number in the command range appears in the code except the allowlist;
+  * el721-qtee.c refuses other commands in hwvault_send();
+  * hwvault_send() is the only place that sends a request to the HwVault app.
+
+usage: check-hwvault-commands FILE.c|FILE.h ...   (el721-qtee.c must be one)
+"""
+import re
+import sys
+from pathlib import Path
+
+ALLOWED = {
+    0x2714: 'SIGN_GET',
+    0x2715: 'VERIFY_GET',
+    0x2760: 'KV1_GET_RAMDON',
+    0x2762: 'KV1_GET_CRED',
+    0x2774: 'KV2_TEST_I2C',
+    0x2775: 'KV2_GET_INFO',
+    0x2778: 'KV2_GET_APP_INFO',
+    0x277b: 'KV2_INIT',
+    0x277c: 'KV2_DEINIT',
+    0x277d: 'KV2_GET_SAKM_PROVISION_STATUS',
+}
+RANGE = range(0x2700, 0x2800)
+NUMBER = re.compile(r'\b(0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*\b')
+COMMENT = re.compile(r'/\*.*?\*/|//[^\n]*', re.S)
+STRING = re.compile(r'"(?:\\.|[^"\\])*"')
+GUARD = re.compile(r'hwvault_send \([^{]*\{.*?hwvault_command_allowed \(get_u32 \(request, 0\)\).*?'
+                   r'return FALSE;.*?qcomtee_object_invoke', re.S)
+
+
+def code(text):
+    """The text without comments and string literals, line numbers kept."""
+    def blank(match):
+        return re.sub(r'[^\n]', ' ', match.group())
+    return STRING.sub(blank, COMMENT.sub(blank, text))
+
+
+def main(paths):
+    errors, driver = [], None
+    for path in map(Path, paths):
+        text = code(path.read_text())
+        if path.name == 'el721-qtee.c':
+            driver = text
+        for number, line in ((m.group(1), text.count('\n', 0, m.start()) + 1)
+                             for m in NUMBER.finditer(text)):
+            value = int(number, 0) if number[:2].lower() == '0x' else int(number.lstrip('0') or '0')
+            if value in RANGE and value not in ALLOWED:
+                errors.append(f'{path.name}:{line}: {number} is in the HwVault command '
+                              'range and not on the read-only allowlist')
+    if driver is None:
+        errors.append('el721-qtee.c was not given')
+    else:
+        if not GUARD.search(driver):
+            errors.append('el721-qtee.c: hwvault_send() does not check the allowlist '
+                          'before it invokes the trusted app')
+        table = re.search(r'hwvault_command_allowed \(guint32 command\)\s*\{(.*?)\n\}', driver, re.S)
+        cases = {int(c, 16) for c in re.findall(r'case (0x[0-9a-fA-F]+)U?:', table.group(1))} if table else set()
+        if cases != set(ALLOWED):
+            errors.append('el721-qtee.c: the allowlist in hwvault_command_allowed() '
+                          'differs from this check')
+        sends = len(re.findall(r'QSEECOM_SEND_REQUEST_OP', driver))
+        vault_sends = len(re.findall(r'qcomtee_object_invoke \(vault, QSEECOM_SEND_REQUEST_OP', driver))
+        if vault_sends != 1 or re.search(r'hwvault\s*,\s*QSEECOM_SEND_REQUEST_OP', driver):
+            errors.append('el721-qtee.c: a request reaches the HwVault app outside hwvault_send() '
+                          f'({vault_sends} direct send(s) of {sends})')
+    for error in errors:
+        print(f'check-hwvault-commands: {error}', file=sys.stderr)
+    if not errors:
+        print(f'check-hwvault-commands: {len(paths)} files, only allowlisted HwVault commands')
+    return 1 if errors else 0
+
+
+if __name__ == '__main__':
+    if len(sys.argv) < 2:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    sys.exit(main(sys.argv[1:]))

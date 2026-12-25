@@ -8,3 +8,7 @@
 *.tar.zst
 packages/*/src/
 packages/*/pkg/
+__pycache__/
+# Editor files and photos of the tablet dropped into the project.
+/.idea/
+/IMG*.jpg

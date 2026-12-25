@@ -1,0 +1,709 @@
+--- a/usr/libexec/galaxy-companion-fingerprint-overlay
++++ b/usr/libexec/galaxy-companion-fingerprint-overlay
+@@ -15,6 +15,8 @@
+ the darkening compensates.  It exits a few seconds after the reader goes idle.
+ """
+ import os
++import threading
++import time
+ import sys
+ from pathlib import Path
+ 
+@@ -26,6 +28,7 @@
+ 
+ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib" / "galaxy-companion"))
+ 
++import cairo  # noqa: E402
+ import gi  # noqa: E402
+ gi.require_version("Gtk", "4.0")
+ gi.require_version("Gdk", "4.0")
+@@ -34,13 +37,158 @@
+ from gi.repository import Gtk4LayerShell as LayerShell  # noqa: E402
+ 
+ from galaxy_companion import device  # noqa: E402
++from galaxy_companion import gts9p_lottie  # noqa: E402
+ from galaxy_companion.fingerprint_overlay import (  # noqa: E402
+     Shade, compositor_transform, guess_transform, logical_rect)
+ 
+ BUS = "io.github.agcarbajo.GalaxyCompanion.Hardware"
+ PATH = "/io/github/agcarbajo/GalaxyCompanion/Hardware"
+ TARGET = "io.github.agcarbajo.GalaxyCompanion.FingerprintTarget1"
+-IDLE_EXIT_S = 5
++# x810: an hour, not five seconds.  The service starts a new overlay at most
++# every ten seconds, so one that had just left made the target late.
++IDLE_EXIT_S = 3600
++
++# x810: the reader's light is the panel's global high brightness.  Upstream
++# hides it by painting everything but the sensor black; One UI instead lays a
++# dark layer over the rest that cancels the boost, so the picture seems to
++# stay as it was and only the spot under the finger gets brighter.  Same here.
++# Luminance figures are the panel driver's (panel-samsung-ana38407.c): the
++# normal range ends at 420 cd/m2, the fingerprint mode gives 634 cd/m2.
++BACKLIGHT = "/sys/class/backlight/ae94000.dsi.0"
++NORMAL_PEAK_NITS = 420.0
++FOD_NITS = 557.0
++GAMMA = 2.2
++# KWin animates a window that appears (it grows and fades in).  The surface
++# is therefore mapped empty and drawn on only after that time.
++MAP_SETTLE_MS = 400
++# A number in this file scales the layer's strength (1.0 as computed, more is
++# darker, 0 switches back to upstream's black screen).
++DIM_TUNING = "/etc/gts9p-fingerprint-dim"
++# x810: the darkening is timed to the panel.  The driver raises the panel's
++# brightness only after Presented, a few frames after the request; darkening
++# at the request showed as a dark flash, darkening only once the panel
++# reported its boost as a bright one (a frame takes about as long to reach
++# the screen as Presented takes to reach the panel).  So: the lit sensor
++# first, the darkening together with Presented, and the panel driver's own
++# state for the end and for a boost that never comes.
++FOD_MODE = BACKLIGHT + "/fod_mode"
++FOD_POLL_MS = 2
++FOD_WAIT_MS = 600
++# Timing, as measured on the tablet.  The panel driver reports its boost 45
++# to 63 ms after Presented, 35 ms of that being its settle time after the
++# switch: the glass gets brighter roughly 12 ms after Presented, give or take
++# a frame, and a frame painted now is on the screen 8 to 16 ms later.  The
++# two paths cannot be made to meet exactly from here.  At a low desktop
++# brightness the boost is ten times brighter than the desktop, so one frame of
++# it shows as a flash, while a frame darkened too early or too long hardly
++# shows.  So the darkening leads: it is in the frame that is reported as
++# Presented, and at the end it stays UNDIM_DELAY_MS after the driver began to
++# switch back (second number in the tuning file, if given).
++# The attribute is read in a thread of its own: a read waits while the driver
++# switches, which is also how the beginning of the switch back is noticed.
++FOD_BLOCKED_MS = 6
++UNDIM_DELAY_MS = 20.0
++
++
++def undim_delay_ms():
++    try:
++        with open(DIM_TUNING, encoding="ascii") as handle:
++            return max(0.0, float(handle.read().split()[1]))
++    except (OSError, ValueError, IndexError):
++        return UNDIM_DELAY_MS
++
++
++# An optional picture for the target (SVG, drawn white on transparent), for
++# example the fingerprint symbol; without it a plain ring is drawn.
++TARGET_ICON = "/etc/gts9p-fingerprint-target.svg"
++# Optional animations (Lottie files) for what a read came to; without them
++# the target just stays as it is.
++ANIMATIONS = "/etc/gts9p-fingerprint-animations"
++ERROR_HOLD_S = 0.6
++ANIMATION_SIZE = 1.78       # the file's width in radii of the reader
++FPRINT = "net.reactivated.Fprint"
++
++
++# A kernel with the panel's fod_dim darkens the picture itself, in the frame
++# of the boost, and leaves a square around the reader bright.  Then only the
++# corners of that square outside the white disc are darkened here.
++KERNEL_DIM = BACKLIGHT + "/fod_kernel_dim"
++KERNEL_DIM_ALPHA = BACKLIGHT + "/fod_dim_alpha"
++KERNEL_DIM_RECT = BACKLIGHT + "/fod_dim_rect"
++# 1: the kernel darkens the corners too, the light is round without help.
++KERNEL_DIM_ROUND = BACKLIGHT + "/fod_dim_round"
++
++
++def kernel_dim():
++    """None, or (alpha 0..1, the bright square's width and height in panel
++    pixels) when the kernel darkens."""
++    try:
++        with open(KERNEL_DIM, encoding="ascii") as handle:
++            if handle.read().strip() != "1":
++                return None
++        with open(KERNEL_DIM_ALPHA, encoding="ascii") as handle:
++            alpha = min(max(int(handle.read()) / 255.0, 0.0), 1.0)
++        with open(KERNEL_DIM_RECT, encoding="ascii") as handle:
++            _x, _y, wide, high = (int(part) for part in handle.read().split())
++        return alpha, wide, high
++    except (OSError, ValueError):
++        return None
++
++
++def kernel_dim_round():
++    try:
++        with open(KERNEL_DIM_ROUND, encoding="ascii") as handle:
++            return handle.read().strip() == "1"
++    except OSError:
++        return False
++
++
++def panel_boosted():
++    try:
++        with open(FOD_MODE, encoding="ascii") as handle:
++            return handle.read().strip() == "1"
++    except OSError:
++        return None
++
++
++Rsvg = None
++
++
++def load_target_icon():
++    global Rsvg
++    if not os.path.exists(TARGET_ICON):
++        return None
++    try:
++        gi.require_version("Rsvg", "2.0")
++        from gi.repository import Rsvg as module
++        Rsvg = module
++        return Rsvg.Handle.new_from_file(TARGET_ICON)
++    except (GLib.Error, ValueError, ImportError) as error:
++        log(f"target picture: {error}")
++        return None
++
++
++def dim_alpha():
++    """Opacity of the black layer that cancels the brightness boost."""
++    try:
++        with open(DIM_TUNING, encoding="ascii") as handle:
++            gain = float(handle.read().split()[0])
++    except (OSError, ValueError, IndexError):
++        gain = 1.0
++    if gain <= 0:
++        return 1.0
++    try:
++        with open(BACKLIGHT + "/brightness", encoding="ascii") as handle:
++            level = int(handle.read())
++        with open(BACKLIGHT + "/max_brightness", encoding="ascii") as handle:
++            top = int(handle.read())
++    except (OSError, ValueError):
++        return 1.0
++    if top <= 0:
++        return 1.0
++    wanted = NORMAL_PEAK_NITS * max(level, 0) / top
++    keep = min(1.0, wanted / FOD_NITS) ** (1 / GAMMA)   # the compositor blends encoded values
++    return min(1.0, max(0.0, (1.0 - keep) * gain))
+ INTERNAL_CONNECTORS = ("DSI-1", "DSI-2", "eDP-1")
+ 
+ 
+@@ -48,6 +196,89 @@
+     print(f"galaxy-companion-fingerprint-overlay: {message}", flush=True)
+ 
+ 
++# x810: KWin shows nothing but its greeter while the screen is locked, so the
++# target and the darkening were missing there and every read on the lock
++# screen failed ("compositor did not present the compensation frame").  KDE's
++# protocol kde_lockscreen_overlay_v1 (plasma-wayland-protocols; one request,
++# allow(surface), to be sent before the surface is mapped but after it got its
++# role: KWin looks the window up and ignores a bare surface) asks KWin to show a
++# surface above the lock screen.  GTK has no binding for it; this speaks it
++# through libwayland-client.  The surface takes no input and shows only the
++# target, so nothing of the session becomes visible or reachable.
++_lock_overlay = {}
++
++
++def allow_over_lock_screen(gdk_display, gdk_surface):
++    import ctypes
++    from ctypes import (CFUNCTYPE, POINTER, Structure, c_char, c_char_p, c_int,
++                        c_uint32, c_void_p)
++
++    class Message(Structure):
++        _fields_ = [("name", c_char_p), ("signature", c_char_p), ("types", POINTER(c_void_p))]
++
++    class Interface(Structure):
++        _fields_ = [("name", c_char_p), ("version", c_int),
++                    ("method_count", c_int), ("methods", POINTER(Message)),
++                    ("event_count", c_int), ("events", POINTER(Message))]
++
++    name = b"kde_lockscreen_overlay_v1"
++    wl = ctypes.CDLL("libwayland-client.so.0")
++    gtk = ctypes.CDLL("libgtk-4.so.1")
++    for function in (gtk.gdk_wayland_display_get_wl_display, gtk.gdk_wayland_surface_get_wl_surface,
++                     wl.wl_display_create_queue, wl.wl_proxy_create_wrapper):
++        function.restype, function.argtypes = c_void_p, [c_void_p]
++    wl.wl_proxy_set_queue.argtypes = [c_void_p, c_void_p]
++    wl.wl_proxy_wrapper_destroy.argtypes = [c_void_p]
++    wl.wl_proxy_get_version.restype, wl.wl_proxy_get_version.argtypes = c_uint32, [c_void_p]
++    wl.wl_proxy_add_listener.argtypes = [c_void_p, c_void_p, c_void_p]
++    wl.wl_display_roundtrip_queue.argtypes = [c_void_p, c_void_p]
++    marshal = wl.wl_proxy_marshal_flags
++    marshal.restype = c_void_p
++
++    display = gtk.gdk_wayland_display_get_wl_display(hash(gdk_display))
++    surface = gtk.gdk_wayland_surface_get_wl_surface(hash(gdk_surface))
++    if not display or not surface:
++        raise RuntimeError("no Wayland display or surface")
++
++    surface_interface = ctypes.addressof(c_char.in_dll(wl, "wl_surface_interface"))
++    registry_interface = ctypes.addressof(c_char.in_dll(wl, "wl_registry_interface"))
++    allow_types = (c_void_p * 1)(surface_interface)
++    no_types = (c_void_p * 1)(None)
++    methods = (Message * 2)(Message(b"allow", b"o", allow_types), Message(b"destroy", b"", no_types))
++    interface = Interface(name, 1, 2, methods, 0, None)
++
++    found = []
++    on_global = CFUNCTYPE(None, c_void_p, c_void_p, c_uint32, c_char_p, c_uint32)(
++        lambda _data, _registry, number, offered, _version: found.append(number) if offered == name else None)
++    on_remove = CFUNCTYPE(None, c_void_p, c_void_p, c_uint32)(lambda *_a: None)
++    listener = (c_void_p * 2)(ctypes.cast(on_global, c_void_p), ctypes.cast(on_remove, c_void_p))
++
++    # A queue of its own: GTK's events stay where they are.
++    queue = wl.wl_display_create_queue(display)
++    wrapper = wl.wl_proxy_create_wrapper(display)
++    wl.wl_proxy_set_queue(wrapper, queue)
++    registry = marshal(c_void_p(wrapper), c_uint32(1), c_void_p(registry_interface),
++                       c_uint32(wl.wl_proxy_get_version(wrapper)), c_uint32(0), c_void_p(None))
++    wl.wl_proxy_wrapper_destroy(wrapper)
++    if not registry:
++        raise RuntimeError("no registry")
++    wl.wl_proxy_add_listener(registry, listener, None)
++    if wl.wl_display_roundtrip_queue(display, queue) < 0:
++        raise RuntimeError("the registry did not answer")
++    # Everything the proxies point to has to outlive this function.
++    _lock_overlay.update(keep=(wl, gtk, allow_types, no_types, methods, interface,
++                               on_global, on_remove, listener, queue, registry))
++    if not found:
++        return False
++    manager = marshal(c_void_p(registry), c_uint32(0), ctypes.byref(interface), c_uint32(1), c_uint32(0),
++                      c_uint32(found[0]), c_char_p(name), c_uint32(1), c_void_p(None))
++    if not manager:
++        raise RuntimeError("bind failed")
++    marshal(c_void_p(manager), c_uint32(0), c_void_p(None), c_uint32(1), c_uint32(0), c_void_p(surface))
++    _lock_overlay["manager"] = manager
++    return True
++
++
+ class Overlay(Gtk.Application):
+     def __init__(self):
+         super().__init__(application_id="io.github.agcarbajo.GalaxyCompanion.FingerprintOverlay",
+@@ -60,9 +291,33 @@
+         self.shade = Shade()
+         self.idle_id = 0
+         self.visible = False
++        self.alpha = 1.0
++        self.dark = False
++        self.kernel_dim = None
++        self.kernel_round = False
++        self.placing = None
++        self.panel_side = 156
++        self.follow_run = None
++        self.read_since = 0
++        self.panel_on = False
++        self.early_off = False
++        self.locked = False
++        self.follow_since = 0
++        self.presented_at = 0
++        self.released_at = 0
++        self.boost_seen = False
++        self.leaving = False
++        self.icon = load_target_icon()
++        self.shown = False
++        self.settled = False
++        self.animations = {name: gts9p_lottie.load(f"{ANIMATIONS}/{name}.json")
++                           for name in ("to-unlock", "to-success", "to-error", "from-error")}
++        self.playing = []           # (animation, seconds it stays), the first one running
++        self.playing_since = 0
+         config = device.current().fingerprint
+         self.sensor = tuple(config.get("sensor_rect", (0, 0, 0, 0)))
+         self.panel = tuple(config.get("panel", (0, 0)))
++        self.panel_side = max(self.sensor[2:4] or (0,)) or 156
+ 
+     # -- D-Bus --------------------------------------------------------------
+ 
+@@ -106,8 +361,96 @@
+             self.release()
+             return
+         self._build()
++        self._watch_lock()
++        self._watch_results()
+         self._sync()
+ 
++    def _watch_lock(self):
++        """Know when the session is locked: the target shows there at once,
++        faint until the reader is armed."""
++        try:
++            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
++            user = bus.call_sync("org.freedesktop.login1", "/org/freedesktop/login1",
++                                 "org.freedesktop.login1.Manager", "GetUser",
++                                 GLib.Variant("(u)", (os.getuid(),)), None,
++                                 Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
++            path = bus.call_sync("org.freedesktop.login1", user, "org.freedesktop.DBus.Properties",
++                                 "Get", GLib.Variant("(ss)", ("org.freedesktop.login1.User", "Display")),
++                                 None, Gio.DBusCallFlags.NONE, 1000, None).unpack()[0][1]
++            self.session = Gio.DBusProxy.new_sync(
++                bus, Gio.DBusProxyFlags.NONE, None, "org.freedesktop.login1", path,
++                "org.freedesktop.login1.Session", None)
++        except GLib.Error as error:
++            log(f"lock state: {error.message}")
++            return
++        self.session.connect("g-properties-changed", lambda *_a: self._lock_changed())
++        self._lock_changed()
++
++    def _watch_results(self):
++        if not any(self.animations.values()):
++            return
++        try:
++            self.system = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
++        except GLib.Error as error:
++            log(f"results: {error.message}")
++            return
++        self.system.signal_subscribe(FPRINT, FPRINT + ".Device", "VerifyStatus", None, None,
++                                     Gio.DBusSignalFlags.NONE, self._result)
++
++    def _result(self, _bus, _sender, _path, _interface, _signal, params):
++        result = params.unpack()[0]
++        if result == "verify-match":
++            self._play([("to-unlock" if self.locked else "to-success", 0.25)])
++        elif result == "verify-no-match" or result.startswith(("verify-retry", "verify-finger")):
++            self._play([("to-error", ERROR_HOLD_S), ("from-error", 0.0)])
++
++    def _play(self, names):
++        playing = [(self.animations[name], hold) for name, hold in names if self.animations[name]]
++        if len(playing) != len(names) or not self.shown:
++            return
++        idle = not self.playing
++        self.playing, self.playing_since = playing, 0
++        if idle:
++            self.area.add_tick_callback(self._tick)
++
++    def _tick(self, _area, clock):
++        """Advances the animation; the light comes first."""
++        if self.playing and not self.shade.dim:
++            when = clock.get_frame_time()
++            if not self.playing_since:
++                self.playing_since = when
++            animation, hold = self.playing[0]
++            if (when - self.playing_since) / 1e6 >= animation.seconds + hold:
++                self.playing.pop(0)
++                self.playing_since = when
++            self.area.queue_draw()
++        if self.playing:
++            return GLib.SOURCE_CONTINUE
++        self._sync()
++        return GLib.SOURCE_REMOVE
++
++    def _draw_animation(self, cr, animation, seconds, cx, cy, radius, alpha):
++        """The fingerprint as tall as in the still picture; the ring fits the
++        reader."""
++        scale = ANIMATION_SIZE * radius / animation.width
++        cr.save()
++        cr.translate(cx, cy)
++        cr.scale(scale, scale)
++        cr.translate(-animation.width / 2, -animation.height / 2)
++        cr.push_group()
++        # Android's backdrop is left out, its accent colour is white here.
++        animation.draw(cr, seconds, {"primary": None, "onPrimary": (1, 1, 1)})
++        cr.pop_group_to_source()
++        cr.paint_with_alpha(alpha)
++        cr.restore()
++
++    def _lock_changed(self):
++        value = self.session.get_cached_property("LockedHint")
++        locked = bool(value.unpack()) if value is not None else False
++        if locked != self.locked:
++            self.locked = locked
++            self._sync()
++
+     def _prop(self, name, default):
+         value = self.proxy.get_cached_property(name)
+         return value.unpack() if value is not None else default
+@@ -117,6 +460,7 @@
+             token = params.unpack()[0]
+             self._dim(token)
+         elif name == "LightReleased":
++            self.released_at = GLib.get_monotonic_time()
+             self.shade.release()
+             self.area.queue_draw()
+ 
+@@ -156,9 +500,14 @@
+     def _realized(self, window):
+         surface = window.get_surface()
+         # Touches pass through: the reader gets the finger, the desktop the rest.
+-        import cairo
+         surface.set_input_region(cairo.Region())
+         surface.get_frame_clock().connect("after-paint", self._after_paint)
++        GLib.timeout_add(MAP_SETTLE_MS, self._settle)
++
++    def _settle(self):
++        self.settled = True
++        self.area.queue_draw()
++        return GLib.SOURCE_REMOVE
+ 
+     def _place(self):
+         geometry = self.monitor.get_geometry() if self.monitor else None
+@@ -169,28 +518,91 @@
+         if transform is None:
+             transform = guess_transform(self.panel, size)
+         self.rect = logical_rect(self.sensor, self.panel, transform, size)
++        self.placing = (transform, size)
++
++    def _kernel_square(self):
++        """The square the kernel leaves bright, in this window's units: the
++        reader's rectangle grown by the kernel's margin, through the same
++        mapping, so that its edges fall on the kernel's pixels."""
++        _alpha, wide, high = self.kernel_dim
++        x, y, w, h = self.sensor
++        margin = (max(wide, high) - max(w, h)) / 2
++        grown = (x - margin, y - margin, w + 2 * margin, h + 2 * margin)
++        return logical_rect(grown, self.panel, *self.placing)
+ 
+     def _draw(self, _area, cr, width, height):
++        if not self.settled or not (self.shown or self.dark):   # an empty, transparent surface
++            return
+         if self.rect is None:
+             self._place()
+         if self.rect is None:
+             return
+         x, y, w, h = self.rect
+         cx, cy, radius = x + w / 2, y + h / 2, max(w, h) / 2
+-        if self.shade.dim:
+-            # Everything black but the sensor, which the finger covers and the
+-            # high-brightness panel lights.
+-            cr.set_source_rgb(0, 0, 0)
++        if self.dark and not self.kernel_dim:
++            # Everything but the sensor darkened by as much as the panel got
++            # brighter, from the moment it is brighter until it no longer is.
++            cr.set_source_rgba(0, 0, 0, self.alpha)
+             cr.rectangle(0, 0, width, height)
+             # Opposite winding: the circle is a hole in the black.
+             cr.new_sub_path()
+             cr.arc_negative(cx, cy, radius, 0, -6.2832)
+             cr.fill()
++        if not self.shown:
++            return
++        if self.shade.dim:
++            # The sensor, which the finger covers, is white and gets the full
++            # light.
+             cr.set_source_rgb(1, 1, 1)
+             cr.arc(cx, cy, radius, 0, 6.2832)
+             cr.fill()
++            if self.kernel_dim and self.dark and not self.kernel_round:
++                # The kernel leaves a square bright, the reader's rectangle
++                # and a margin.  Its corners outside the disc are darkened
++                # here by the kernel's amount, from the frame of the disc
++                # until the kernel switches back: a few frames more than
++                # the kernel darkens the rest, which is dark and small,
++                # never a frame less, which is bright.
++                kx, ky, kw, kh = self._kernel_square()
++                cr.set_source_rgba(0, 0, 0, self.kernel_dim[0])
++                cr.rectangle(kx, ky, kw, kh)
++                cr.new_sub_path()
++                cr.arc_negative(cx, cy, radius, 0, -6.2832)
++                cr.fill()
++                # Its outer edge once more without smoothing: a half-covered
++                # pixel there is a line around the square.
++                cr.set_antialias(cairo.ANTIALIAS_NONE)
++                cr.set_source_rgba(0, 0, 0, self.kernel_dim[0])
++                cr.set_operator(cairo.OPERATOR_SOURCE)
++                edge = 1.0
++                for ex, ey, ew, eh in ((kx, ky, kw, edge), (kx, ky + kh - edge, kw, edge),
++                                       (kx, ky, edge, kh), (kx + kw - edge, ky, edge, kh)):
++                    cr.rectangle(ex, ey, ew, eh)
++                cr.fill()
++                cr.set_operator(cairo.OPERATOR_OVER)
++                cr.set_antialias(cairo.ANTIALIAS_DEFAULT)
++        elif self.playing:
++            seconds = 0.0
++            if self.playing_since:
++                now = self.area.get_frame_clock().get_frame_time()
++                seconds = (now - self.playing_since) / 1e6
++            self._draw_animation(cr, self.playing[0][0], seconds, cx, cy, radius, 0.85)
++        elif self.animations["to-unlock"]:
++            self._draw_animation(cr, self.animations["to-unlock"], 0.0, cx, cy, radius,
++                                 0.85 if self.visible else 0.3)
++        elif self.icon is not None:
++            size = self.icon.get_intrinsic_size_in_pixels()
++            ratio = size[1] / size[2] if size[0] and size[2] else 1.0
++            tall = 2 * radius * 0.72
++            box = Rsvg.Rectangle()
++            box.width, box.height = tall * ratio, tall
++            box.x, box.y = cx - box.width / 2, cy - box.height / 2
++            cr.push_group()
++            self.icon.render_document(cr, box)
++            cr.pop_group_to_source()
++            cr.paint_with_alpha(0.85 if self.visible else 0.3)
+         else:
+-            cr.set_source_rgba(1, 1, 1, 0.9)
++            cr.set_source_rgba(1, 1, 1, 0.9 if self.visible else 0.3)
+             cr.set_line_width(4)
+             cr.arc(cx, cy, radius - 2, 0, 6.2832)
+             cr.stroke()
+@@ -201,13 +613,119 @@
+     # -- the handshake --------------------------------------------------------
+ 
+     def _dim(self, token):
+-        if self.window is None or not self.window.get_mapped():
++        if self.window is None or not self.window.get_mapped() or not self.settled:
+             return
++        self.playing = []
+         clock = self.window.get_surface().get_frame_clock()
+-        # The dimmed frame is the next one painted.
++        # The brightness the desktop has now, before the boost.
++        self.alpha = dim_alpha()
++        self.presented_at = 0
++        self.released_at = 0
++        self.boost_seen = False
++        self.early_off = False
++        self.kernel_dim = kernel_dim()
++        self.kernel_round = kernel_dim_round()
++        self._follow_panel()
++        # With the kernel's darkening this is only the corners of its bright
++        # square.  They go dark in the frame of the white disc: the compositor
++        # gets no frame out while the kernel switches, so a later one would
++        # come after the boost and show the square bright.
++        self._set_dark(True)
++        # The frame with the lit sensor is the next one painted.
+         self.shade.request(token, clock.get_frame_counter() + 1, GLib.get_monotonic_time())
+         self.area.queue_draw()
+ 
++    def _follow_panel(self):
++        self.follow_since = GLib.get_monotonic_time()
++        if self.follow_run is not None:
++            return
++        run = self.follow_run = threading.Event()
++
++        def watch():
++            last = object()
++            while not run.is_set():
++                self.read_since = GLib.get_monotonic_time()
++                state = panel_boosted()
++                self.read_since = 0
++                if state != last:
++                    last = state
++                    GLib.idle_add(self._panel_state, state, run, GLib.get_monotonic_time())
++                if state is None:
++                    return
++                time.sleep(FOD_POLL_MS / 1000)
++
++        threading.Thread(target=watch, daemon=True).start()
++        GLib.timeout_add(3, self._panel_switching, run)
++        GLib.timeout_add(FOD_WAIT_MS + 1500, self._panel_overdue, run)
++
++    def _panel_switching(self, run):
++        if run is not self.follow_run:
++            return GLib.SOURCE_REMOVE
++        since = self.read_since
++        if (self.boost_seen and self.dark and since
++                and (GLib.get_monotonic_time() - since) / 1000 > FOD_BLOCKED_MS):
++            self.early_off = True
++            GLib.timeout_add(round(undim_delay_ms()), self._undim, run)
++            return GLib.SOURCE_REMOVE
++        return GLib.SOURCE_CONTINUE
++
++    def _undim(self, run):
++        if run is self.follow_run and not self.read_since and self.panel_on:
++            # The read came back and the boost is still on: something else
++            # held the driver for a moment.  Keep the darkening.
++            self.early_off = False
++            GLib.timeout_add(3, self._panel_switching, run)
++        elif run is self.follow_run or self.follow_run is None:
++            self._set_dark(False)
++        return GLib.SOURCE_REMOVE
++
++    def _unfollow(self):
++        if self.follow_run is not None:
++            self.follow_run.set()
++            self.follow_run = None
++
++    def _set_dark(self, dark):
++        if dark != self.dark:
++            self.dark = dark
++            self.area.queue_draw()
++
++    def _panel_state(self, boosted, run, when):
++        if run is not self.follow_run:
++            return GLib.SOURCE_REMOVE
++        self.panel_on = bool(boosted)
++        if boosted is None:
++            # No such attribute: darken with the request, as upstream does.
++            self._set_dark(self.shade.dim)
++            self._unfollow()
++        elif boosted:
++            if not self.boost_seen:
++                self.boost_seen = True
++                if self.presented_at:
++                    took = (when - self.presented_at) / 1000
++                    log(f"panel boost reported {took:.0f} ms after Presented")
++            self._set_dark(True)
++        elif self.boost_seen:
++            if not self.early_off:
++                self._set_dark(False)           # the boost is over
++            log("undimmed %s" % ("while the driver switched" if self.early_off else "after the driver's report"))
++            if self.released_at:
++                log(f"panel boost ended {(when - self.released_at) / 1000:.0f} ms after LightReleased")
++            else:
++                log("panel boost ended before LightReleased")
++            self._unfollow()
++        return GLib.SOURCE_REMOVE
++
++    def _panel_overdue(self, run):
++        # A boost that never came, or a request that was dropped.
++        if run is self.follow_run and not self.boost_seen:
++            if (GLib.get_monotonic_time() - self.follow_since) / 1000 < FOD_WAIT_MS:
++                return GLib.SOURCE_CONTINUE
++            self._set_dark(False)
++            self.shade.release()                # and no white disc without it
++            self.area.queue_draw()
++            self._unfollow()
++        return GLib.SOURCE_REMOVE
++
+     def _after_paint(self, clock):
+         if self.shade.expired(GLib.get_monotonic_time()):
+             log("the dimmed frame was not presented within a second")
+@@ -225,24 +743,37 @@
+         token = self.shade.take()
+         if token:
+             self.call("Presented", GLib.Variant("(t)", (token,)))
++            self.presented_at = GLib.get_monotonic_time()
++            self.boost_seen = False
+         elif self.shade.token:
+             self.area.queue_draw()   # keep frames coming until one is reported
+ 
+     # -- state ----------------------------------------------------------------
+ 
+     def _sync(self):
+-        if self.window is None:
++        if self.window is None or self.leaving:
+             return
+         active = self._prop("Active", False)
+         if not self._prop("Illuminated", False) and self.shade.dim and not self.shade.token:
+             self.shade.release()
+-        if active:
++        if active or self.locked:
+             if self.idle_id:
+                 GLib.source_remove(self.idle_id)
+                 self.idle_id = 0
+             if not self.window.get_visible():
+                 self.rect = None
+                 self.window.present()
++                # Now the surface has its layer-shell role, so KWin knows it
++                # as a window, and no buffer yet: the moment for the request.
++                try:
++                    if allow_over_lock_screen(Gdk.Display.get_default(), self.window.get_surface()):
++                        log("asked the compositor to show the target above the lock screen")
++                    else:
++                        log("this compositor does not show surfaces above its lock screen")
++                except Exception as error:   # never lose the target in the session over this
++                    log(f"lock screen: {error}")
++            self.shown = True
++        if active:
+             if not self.visible:
+                 self.visible = True
+                 self.call("SetTargetVisible", GLib.Variant("(b)", (True,)))
+@@ -251,14 +782,23 @@
+                 self.visible = False
+                 self.call("SetTargetVisible", GLib.Variant("(b)", (False,)))
+             self.shade.release()
+-            self.window.set_visible(False)
++        if not active and not self.locked:
++            # x810: do not unmap.  KWin animates a closing window (it shrinks
++            # and fades); an empty surface that goes away later shows nothing.
++            # What the read came to is still shown to its end.
++            self.shown = bool(self.playing)
+             if not self.idle_id:
+                 self.idle_id = GLib.timeout_add_seconds(IDLE_EXIT_S, self._idle_exit)
+         self.area.queue_draw()
+ 
+     def _idle_exit(self):
+         self.idle_id = 0
+-        self.call("ReleaseTarget", None, lambda _ok: self.release())
++        # x810: really leave.  The surface is never unmapped here, so giving
++        # up the application's hold did not end it: it stayed without its
++        # claim, could show nothing when the reader was armed again, and kept
++        # the service from starting a fresh one.
++        self.leaving = True
++        self.call("ReleaseTarget", None, lambda _ok: self.quit())
+         return GLib.SOURCE_REMOVE
+ 
+ 

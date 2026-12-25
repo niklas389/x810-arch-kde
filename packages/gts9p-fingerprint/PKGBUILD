@@ -1,34 +1,176 @@
 # SPDX-License-Identifier: MIT
-# Repacks the signed RPMs of kat1ewolf/fedora-galaxy-tab-s9-plus; hashes were
-# taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
+# The fingerprint stack of kat1ewolf/fedora-galaxy-tab-s9-plus. libfprint with
+# the EL721 driver and the secure owner are built from source, with the One UI 9
+# change (patches/, docs/FINGERPRINT-TODO.md): the K250A secure element is
+# reached through the HwVault trusted app instead of /dev/k250a. fprintd is
+# upstream's signed RPM, repacked (hashes taken after verifying signature
+# DAC2AEFA5D1814BE, tools/verify-upstream.sh).
 pkgname=gts9p-fingerprint
-pkgver=1.94.100.931
-pkgrel=1
+pkgver=1.94.100.935
+pkgrel=5
+_upstream=3ce9561441099a2a8a8ea21470a8262756c8adfe
+# libfprint tag v1.94.100; pinned by commit because the archive of a tag is
+# not byte-stable on gitlab.freedesktop.org.
+_libfprint=80a4b5ec612892c5c056c48dddaa561452cf37ec
+_teec=736419e25a2036aac3292a10a93e394a90750ca3
+_qcbor=4ace4620d549f22c1163c5b00d3ae0c0dae1d207
 pkgdesc="libfprint/fprintd with the EL721 under-display reader of the Tab S9 family"
 arch=('aarch64')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
-license=('custom')
+license=('LGPL-2.1-or-later' 'GPL-2.0-or-later' 'MIT' 'BSD-3-Clause-Clear' 'BSD-3-Clause')
 depends=('glib2' 'libgudev' 'libgusb' 'pixman' 'openssl>=4' 'polkit' 'pam' 'systemd-libs')
+makedepends=('meson' 'ninja' 'cmake' 'pkgconf' 'glib2-devel' 'systemd' 'linux-api-headers' 'python' 'gettext')
 provides=('libfprint=1.94.100' 'libfprint-2.so=2-64' 'fprintd=1.94.5')
 conflicts=('libfprint' 'fprintd')
 backup=('etc/fprintd.conf')
-options=('!strip' '!debug' '!zipman')
+options=('!debug' '!zipman' '!lto')
 _base=https://github.com/kat1ewolf/gts9p-fedora-packages/releases/download/fedora-45-aarch64
-source=("$_base/libfprint-1.94.100-1.gts9p1.fc45.aarch64.rpm"
-        "$_base/fprintd-1.94.5-6.gts9p2.fc45.aarch64.rpm"
+source=("$_base/fprintd-1.94.5-6.gts9p2.fc45.aarch64.rpm"
         "$_base/fprintd-pam-1.94.5-6.gts9p2.fc45.aarch64.rpm"
-        "$_base/gts9p-fingerprint-1.0-931.gitaee26e6.fc45.aarch64.rpm")
-noextract=('libfprint-1.94.100-1.gts9p1.fc45.aarch64.rpm' 'fprintd-1.94.5-6.gts9p2.fc45.aarch64.rpm' 'fprintd-pam-1.94.5-6.gts9p2.fc45.aarch64.rpm' 'gts9p-fingerprint-1.0-931.gitaee26e6.fc45.aarch64.rpm')
-sha256sums=('5ed0692e5f200b959c07a0d04a29ed65e552087f1b49f764ddcb97fa953cddcc'
-            '40d2ad627d27831b3d528d382b2b39162c698ce5058a451a320ca7196b326c48'
+        "https://gitlab.freedesktop.org/libfprint/libfprint/-/archive/$_libfprint/libfprint-$_libfprint.tar.gz"
+        "upstream-$_upstream.tar.gz::https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus/archive/$_upstream.tar.gz"
+        "quic-teec-$_teec.tar.gz::https://github.com/qualcomm/quic-teec/archive/$_teec.tar.gz"
+        "QCBOR-$_qcbor.tar.gz::https://github.com/laurencelundblade/QCBOR/archive/$_qcbor.tar.gz"
+        '0001-el721-qtee-oneui9-k250a-in-trustzone.patch'
+        '0002-el721-qtee-hwvault-command-allowlist.patch'
+        '0003-el721-qtee-kv1-nonce-reply-tag.patch'
+        '0004-el721-light-off-when-finger-lifted.patch'
+        'check-hwvault-commands'
+        'generic-finger-prompt')
+noextract=('fprintd-1.94.5-6.gts9p2.fc45.aarch64.rpm' 'fprintd-pam-1.94.5-6.gts9p2.fc45.aarch64.rpm')
+sha256sums=('40d2ad627d27831b3d528d382b2b39162c698ce5058a451a320ca7196b326c48'
             '02c86467224379eda483271100ec3ee268c69f7515b17539d9bded3788da64e1'
-            '000bf28cb39d83bfed59deb2987c7f774294c8b077d4c732cfa31bbca41f2894')
+            '94ff7f3689d14da28389a4d9cad5fb523065bbed3e6c8e3694522fde1316e780'
+            '993f2205013ee049229b5b4239b6e55543fb2fe5035914637aa081258371cad1'
+            '887ace80e98c0dc67163a44fdd280c9a9cf0e46a9671ebf33643def261fc405a'
+            '4f3f2a2b3fd132f348df8cb4b632bd046fa8f58c789a973c4c0d037fc6660fb1'
+            '7ea7d7135d9567eddc65569016e6d5a4bc1003b8ba853c9744d06f5df7b77613'
+            '034a7f3f0447a3a0612c8d9b9a2c75fdcfcda013fd36bf4c315bf97a2ded4af9'
+            '91fe08abfe2263b3ef40a1f24e8ee3095941bac1f7bb51c8ca3d120cdef958ea'
+            '462875fb6425380400fe8dd302e304c6c13f70e8aa0cdcba935c656b323ca46f'
+            '9e4628820eda7b694446a4ec683d2c19207cad89c8501f7872570c7de2dc849d'
+            'cb7824ebf6087e3f78076b19392a7a348921cbeb40f4f22c70813cefd6f7da52')
+
+prepare() {
+  local up="$srcdir/fedora-galaxy-tab-s9-plus-$_upstream" drv
+  drv="$up/packaging/libfprint"
+  # One copy of the driver's TrustZone code, patched once, for both builds.
+  patch -d "$up" -p1 < "$srcdir/0001-el721-qtee-oneui9-k250a-in-trustzone.patch"
+  patch -d "$up" -p1 < "$srcdir/0002-el721-qtee-hwvault-command-allowlist.patch"
+  patch -d "$up" -p1 < "$srcdir/0003-el721-qtee-kv1-nonce-reply-tag.patch"
+  # The light goes off with the finger, not only after the comparison.
+  patch -d "$up" -p1 < "$srcdir/0004-el721-light-off-when-finger-lifted.patch"
+  if grep -q '"/dev/k250a' "$drv/el721-qtee.c"; then
+    echo "el721-qtee.c still opens the secure element" >&2; return 1
+  fi
+  # HwVault also has destructive, partly irreversible commands
+  # (docs/FINGERPRINT-TODO.md): nothing is built unless the sources can only
+  # send the read-only ones.
+  "$srcdir/check-hwvault-commands" $(ls "$drv"/el721*.c "$drv"/el721*.h | grep -v -e '-test\.c$')
+
+  cd "$srcdir/quic-teec-$_teec"
+  patch -p1 < "$drv/patches/0002-qcomtee-expose-memory-fd.patch"
+  patch -p1 < "$drv/patches/0003-qcomtee-register-dmabuf.patch"
+
+  cd "$srcdir/libfprint-$_libfprint-$_libfprint"
+  patch -p1 < "$drv/patches/0001-el721-platform-driver-fedora.patch"
+  # Without introspection libfprint registers its driver tests as skipped, and
+  # that loop iterates a dict the way current meson no longer accepts.
+  sed -i 's/^    foreach driver_test: drivers_tests$/    foreach driver_test, _ : drivers_tests/' tests/meson.build
+  grep -q 'foreach driver_test, _ : drivers_tests' tests/meson.build
+  local f
+  for f in "$drv"/el721*.c "$drv"/el721*.h; do
+    case $f in *selftest*|*secure-owner*) ;; *) cp "$f" libfprint/drivers/ ;; esac
+  done
+}
+
+build() {
+  local up="$srcdir/fedora-galaxy-tab-s9-plus-$_upstream" qtee="$srcdir/qtee"
+  cd "$srcdir"
+  # Static QTEE client and QCBOR: linked into the driver and the secure owner.
+  cmake -S "QCBOR-$_qcbor" -B build-qcbor -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DCMAKE_INSTALL_PREFIX="$qtee" -DCMAKE_INSTALL_LIBDIR=lib
+  cmake --build build-qcbor
+  cmake --install build-qcbor
+  cmake -S "quic-teec-$_teec" -B build-qcomtee -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DCMAKE_INSTALL_PREFIX="$qtee" -DCMAKE_INSTALL_LIBDIR=lib -DQCBOR_DIR_HINT="$qtee"
+  cmake --build build-qcomtee
+  cmake --install build-qcomtee
+
+  cd "$srcdir/libfprint-$_libfprint-$_libfprint"
+  mkdir -p el721-qtee-deps/lib
+  cp -a "$qtee/include" el721-qtee-deps/
+  cp "$qtee/lib/libqcomtee.a" "$qtee/lib/libqcbor.a" el721-qtee-deps/lib/
+  arch-meson build -Ddrivers=default -Dinstalled-tests=false -Ddoc=false \
+    -Dintrospection=false -Dgtk-examples=false
+  meson compile -C build
+
+  # The secure owner and the three shims its Bionic daemons load, as
+  # upstream's gts9p-fingerprint.spec builds them.
+  local fp="$srcdir/fp" pair
+  rm -rf "$fp"; mkdir -p "$fp/include/uapi/linux"
+  cp "$up"/packaging/fingerprint-shim/*.c "$up"/packaging/libfprint/el721-secure-owner.c \
+     "$up"/packaging/libfprint/el721-qtee.[ch] "$up"/packaging/libfprint/el721-*.h "$fp/"
+  cp "$up/kernel/include/uapi/linux/spcom.h" "$fp/include/uapi/linux/"
+  cd "$fp"
+  for pair in android-log-capture.c:liblog_capture.so vmmem-compat.c:libvmmem.so \
+      hardware-legacy-compat.c:libhardware_legacy.so; do
+    gcc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -shared -nostdlib \
+      -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
+      -Wl,-soname,"${pair#*:}" -Wl,--hash-style=both -Wl,-z,relro,-z,now \
+      "${pair%%:*}" -o "${pair#*:}"
+    strip --strip-unneeded "${pair#*:}"
+  done
+  gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -O2 \
+    el721-secure-owner.c -Iinclude -I"$qtee/include" \
+    $(pkg-config --cflags --libs glib-2.0) \
+    "$qtee/lib/libqcomtee.a" "$qtee/lib/libqcbor.a" \
+    -lpthread -o ubuntu-gts9u-fingerprint-secure-owner
+}
+
+check() {
+  # The driver's offline protocol tests (no hardware), as upstream runs them.
+  local t
+  cd "$srcdir/libfprint-$_libfprint-$_libfprint/libfprint/drivers"
+  for t in el721-*-test.c; do
+    gcc -std=c11 -Wall -Wextra -Werror $(pkg-config --cflags glib-2.0) \
+      -I"$srcdir/qtee/include" "$t" -o "$srcdir/${t%.c}" $(pkg-config --libs glib-2.0)
+    "$srcdir/${t%.c}"
+  done
+}
+
+# What upstream's hand-validated shims export and import.
+_shim() {
+  ! readelf -d "$1" | grep -q NEEDED
+  test "$(readelf --dyn-syms -W "$1" | awk '$7 != "UND" && $4 == "FUNC" {print $8}' | sort | tr '\n' ' ')" = "$2"
+  test "$(readelf --dyn-syms -W "$1" | awk '$7 == "UND" && $8 != "" {print $8}' | sort | tr '\n' ' ')" = "$3"
+}
 
 package() {
-  local r
+  local up="$srcdir/fedora-galaxy-tab-s9-plus-$_upstream" fp="$srcdir/fp" r
   for r in "${noextract[@]}"; do bsdtar -xf "$srcdir/$r" -C "$pkgdir"; done
-  # Fedora is lib64; Arch has /usr/lib64 -> lib
+  # Fedora is lib64; Arch Linux ARM has only /usr/lib
   if [ -d "$pkgdir/usr/lib64" ]; then cp -a "$pkgdir/usr/lib64/." "$pkgdir/usr/lib/"; rm -r "$pkgdir/usr/lib64"; fi
   rm -rf "$pkgdir/usr/lib/.build-id"
+
+  meson install -C "$srcdir/libfprint-$_libfprint-$_libfprint/build" --destdir "$pkgdir"
+  strings "$pkgdir"/usr/lib/libfprint-2.so.2.* | grep -q el721
+  ! strings "$pkgdir"/usr/lib/libfprint-2.so.2.* | grep -q '/dev/k250a'
+
+  _shim "$fp/liblog_capture.so" '__android_log_buf_print __android_log_print ' 'vsnprintf write '
+  _shim "$fp/libvmmem.so" 'CreateVmMem FindVmByName FreeVmMem ShareDmabuf ' 'write '
+  _shim "$fp/libhardware_legacy.so" 'acquire_wake_lock release_wake_lock ' ''
+  install -Dm755 "$fp/ubuntu-gts9u-fingerprint-secure-owner" \
+    "$pkgdir/usr/libexec/ubuntu-gts9u-fingerprint-secure-owner"
+  install -Dm644 -t "$pkgdir/usr/lib/ubuntu-gts9u/fingerprint" \
+    "$fp/liblog_capture.so" "$fp/libvmmem.so" "$fp/libhardware_legacy.so"
+  (cd "$up/packaging/fingerprint-data" && sha256sum -c SHA256SUMS)
+  install -Dm644 "$up/packaging/fingerprint-data/egoptbds.dat" \
+    "$pkgdir/usr/lib/firmware/gts9u/fingerprint/egoptbds.dat"
+  install -Dm644 "$srcdir/quic-teec-$_teec/LICENSE.txt" "$pkgdir/usr/share/licenses/$pkgname/quic-teec-LICENSE.txt"
+  # The prompt asks for "your finger", not for a named one.
+  "$srcdir/generic-finger-prompt" "$pkgdir/usr/share/locale"
   find "$pkgdir" -name __pycache__ -type d -prune -exec rm -rf {} +
 }

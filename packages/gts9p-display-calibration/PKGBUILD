@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+# Colour profile for the Galaxy Tab S9+ panel, built on the tablet from the
+# tables of Samsung's display driver in the saved Android boot set.  Samsung's
+# data is read there and never packaged.
+pkgname=gts9p-display-calibration
+pkgver=0.1.0
+pkgrel=2
+pkgdesc="Colour profile of the Galaxy Tab S9+ panel from Samsung's own tuning, for KWin"
+arch=('any')
+license=('MIT')
+depends=('python' 'lz4' 'gzip' 'libkscreen')
+install=gts9p-display-calibration.install
+source=('gts9p-display-calibration-build' 'gts9p-display-calibration'
+        'gts9p-display-calibration.service')
+sha256sums=('SKIP' 'SKIP' 'SKIP')
+
+package() {
+  install -Dm755 "$srcdir/gts9p-display-calibration-build" "$pkgdir/usr/libexec/gts9p-display-calibration-build"
+  install -Dm755 "$srcdir/gts9p-display-calibration" "$pkgdir/usr/bin/gts9p-display-calibration"
+  install -Dm644 "$srcdir/gts9p-display-calibration.service" "$pkgdir/usr/lib/systemd/system/gts9p-display-calibration.service"
+}

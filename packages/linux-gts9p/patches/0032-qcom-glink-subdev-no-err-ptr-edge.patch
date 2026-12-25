@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] qcom-glink-subdev-no-err-ptr-edge
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/qcom-glink-subdev-no-err-ptr-edge.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/remoteproc/qcom_common.c | 21 ++++++++++++++++++---
+ 1 file changed, 18 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/remoteproc/qcom_common.c b/drivers/remoteproc/qcom_common.c
+index 6d313619352df3554036bcf25ee815816e5272c7..50be7767abb4a2a213dfa865bcaf9b3573cd2982 100644
+--- a/drivers/remoteproc/qcom_common.c
++++ b/drivers/remoteproc/qcom_common.c
+@@ -213,6 +213,20 @@ void qcom_minidump(struct rproc *rproc, unsigned int minidump_id,
+ }
+ EXPORT_SYMBOL_GPL(qcom_minidump);
+ 
++/*
++ * Never leave an ERR_PTR in glink->edge: stop and unprepare treat any
++ * non-NULL edge as registered, and a failed start (e.g. -EBUSY from the
++ * mailbox) then oopsed in qcom_glink_smem_unregister().
++ */
++static int glink_subdev_check_edge(struct qcom_rproc_glink *glink)
++{
++	int ret = PTR_ERR_OR_ZERO(glink->edge);
++
++	if (ret)
++		glink->edge = NULL;
++	return ret;
++}
++
+ static int glink_subdev_prepare(struct rproc_subdev *subdev)
+ {
+ 	struct qcom_rproc_glink *glink = to_glink_subdev(subdev);
+@@ -222,7 +236,7 @@ static int glink_subdev_prepare(struct rproc_subdev *subdev)
+ 
+ 	glink->edge = qcom_glink_smem_register(glink->dev, glink->node, true);
+ 
+-	return PTR_ERR_OR_ZERO(glink->edge);
++	return glink_subdev_check_edge(glink);
+ }
+ 
+ static int glink_subdev_start(struct rproc_subdev *subdev)
+@@ -234,14 +248,15 @@ static int glink_subdev_start(struct rproc_subdev *subdev)
+ 
+ 	glink->edge = qcom_glink_smem_register(glink->dev, glink->node, false);
+ 
+-	return PTR_ERR_OR_ZERO(glink->edge);
++	return glink_subdev_check_edge(glink);
+ }
+ 
+ static void glink_subdev_stop(struct rproc_subdev *subdev, bool crashed)
+ {
+ 	struct qcom_rproc_glink *glink = to_glink_subdev(subdev);
+ 
+-	qcom_glink_smem_unregister(glink->edge);
++	if (glink->edge)
++		qcom_glink_smem_unregister(glink->edge);
+ 	glink->edge = NULL;
+ }
+ 

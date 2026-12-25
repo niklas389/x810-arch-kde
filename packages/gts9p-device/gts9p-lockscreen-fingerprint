@@ -1,0 +1,66 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Plasma's lock screen and the fingerprint reader.
+
+- Plasma stops every authenticator when its login mask fades out, so the
+  target vanished while only the clock showed and the first press only woke
+  the mask.  Keep listening.
+- It asks once a second whether the authenticators can start; after a wake
+  that second passes before the reader is asked at all.  Ask more often:
+  while an authenticator runs, asking does nothing.
+- pam_fprintd gives up after 30 s without a finger, and PAM's delay for a
+  failure follows, about 3 s without the reader.  Wait for 85 s, just below
+  the driver's own limit of 90.
+
+Edits the files of plasma-desktop and kscreenlocker in place; run again by a
+pacman hook after these are installed or upgraded.  A file that no longer has
+the expected lines is left alone and this says so."""
+import os
+import sys
+
+QML = "/usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/LockScreenUi.qml"
+PAM = "/usr/lib/pam.d/kde-fingerprint"
+EDITS = (
+    (QML, "keeps listening for the finger", (
+        ("""            if (uiVisible) {
+                authenticator.startAuthenticating();
+            } else {
+                authenticator.stopAuthenticating();
+            }
+""", """            // gts9p: keep listening for the finger
+            authenticator.startAuthenticating();
+"""),
+        ("            running: !authenticator.unlocked && parent.uiVisible\n",
+         "            running: !authenticator.unlocked\n"))),
+    (QML, "starts the reader sooner", (
+        ("            interval: 1000\n", "            interval: 200 // gts9p: 1000\n"),)),
+    (PAM, "waits longer for the finger", (
+        ("pam_fprintd.so\n", "pam_fprintd.so timeout=85\n"),)),
+)
+
+
+def edit(path, what, edits):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except FileNotFoundError:
+        return
+    if all(new in text for _old, new in edits):
+        return
+    for old, new in edits:
+        if text.count(old) != 1:
+            print("gts9p-lockscreen-fingerprint: %s has changed; left as it is" % path, file=sys.stderr)
+            return
+        text = text.replace(old, new)
+    # In one step: PAM must never see half a file.
+    with open(path + ".gts9p-new", "w", encoding="utf-8") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(path + ".gts9p-new", os.stat(path).st_mode & 0o7777)
+    os.replace(path + ".gts9p-new", path)
+    print("gts9p-lockscreen-fingerprint: lock screen %s" % what)
+
+
+for entry in EDITS:
+    edit(*entry)

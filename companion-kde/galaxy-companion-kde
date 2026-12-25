@@ -1,0 +1,15 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Galaxy Companion for KDE Plasma.  Runs installed or from a checkout."""
+from pathlib import Path
+import sys
+
+# Installed, the package is in /usr/lib/galaxy-companion-kde; in a checkout
+# it sits beside this file.
+here = Path(__file__).resolve().parent
+sys.path.insert(0, str(here if (here / "galaxy_companion_kde").is_dir()
+                       else Path("/usr/lib/galaxy-companion-kde")))
+
+from galaxy_companion_kde.main import main  # noqa: E402
+
+raise SystemExit(main(sys.argv))

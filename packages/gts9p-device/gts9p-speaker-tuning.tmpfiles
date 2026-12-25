@@ -1,0 +1,4 @@
+# The "Speakers" graph WirePlumber loads: upstream's measured one until
+# gts9p-speaker-tuning.service has built one from Samsung's table.
+d /etc/gts9p-audio 0755 root root -
+L /etc/gts9p-audio/speakers.conf - - - - /usr/share/gts9p-audio/speakers.conf

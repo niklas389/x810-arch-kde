@@ -1,0 +1,571 @@
+# SPDX-License-Identifier: MIT
+"""The window's own parts: pages, translations, the helper runner, and the
+QML itself loaded without a screen."""
+import ast
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+import unittest
+from unittest import mock
+
+from PySide6.QtCore import QEvent, QPointF, Qt, QtMsgType, QUrl, qInstallMessageHandler
+from PySide6.QtGui import QIcon, QPointingDevice, QTabletEvent
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from tests.fake_tablet import (FakeBoot, FakeFingerprintManager, FakeHardwareClient, FakeLight,
+                               FakeTablet, application, pause, sensor_stream, settle, wait_for,
+                               wait_until)
+from tests import upstream_source
+from tests.test_hardware import DOCKED
+
+from galaxy_companion import device
+from galaxy_companion import i18n as upstream_i18n
+from galaxy_companion.hardware import HardwareState
+
+from galaxy_companion_kde import hardware_service, helper, i18n, main, pages
+from galaxy_companion_kde.actions_bridge import BREEZE_ICONS, ActionsBridge
+from galaxy_companion_kde.app_bridge import AppBridge
+from galaxy_companion_kde.battery_bridge import BatteryBridge
+from galaxy_companion_kde.developer_bridge import DeveloperBridge
+from galaxy_companion_kde.dualboot_bridge import DualbootBridge
+from galaxy_companion_kde.fingerprint_bridge import FingerprintBridge
+from galaxy_companion_kde.hardware_service import HardwareService
+from galaxy_companion_kde.home_bridge import HomeBridge
+from galaxy_companion_kde.keyboard_bridge import KeyboardBridge
+from galaxy_companion_kde.pen_bridge import PenBridge
+from galaxy_companion_kde.sensors_bridge import SensorsBridge
+from galaxy_companion_kde.settings_bridge import SettingsBridge, targets
+from galaxy_companion_kde.sound_bridge import SoundBridge
+from galaxy_companion_kde.speaker_protection_bridge import SpeakerProtectionBridge
+from galaxy_companion_kde.system_bridge import SystemBridge
+
+QML = Path(__file__).resolve().parent.parent / "qml"
+# Warnings that come from the libraries, not from this application.
+# Kirigami's PageRow creates every pushed page under a non-visual parent
+# before it inserts it, and Qt warns about that each time.
+PAGE_ROW_WARNING = "Created graphical object was not placed in the graphics scene"
+# Loading kirigami-addons' About page under PySide6 gives these two, whatever
+# data the page is given.
+ABOUT_PAGE_WARNINGS = (
+    "QObject::installEventFilter(): Cannot filter events for objects in a different thread.",
+    '""',
+)
+
+
+class Pages(unittest.TestCase):
+    def test_tab_s9_plus_pages_in_upstream_order(self):
+        with FakeTablet():
+            names = [page.name for page in pages.available(device.current())]
+        self.assertEqual(names, ["home", "pen", "keyboard", "sound", "system", "dualboot",
+                                 "fingerprint", "battery", "sensors", "developer"])
+
+    def test_every_page_of_the_tab_s9_plus_has_its_qml(self):
+        with FakeTablet():
+            for page in pages.available(device.current()):
+                self.assertTrue(page.component, page.name)
+                self.assertTrue((QML / page.component).is_file(), page.component)
+
+    def test_every_icon_is_in_breeze_or_upstream_s_package(self):
+        application()
+        with FakeTablet() as tablet:
+            names = {page.icon for page in pages.available(device.current())}
+            actions = ActionsBridge(tablet.settings)
+            for setting in ("button-power-hold", "key-dex", "gesture-swipe-up"):
+                names.update(choice["icon"] for choice in actions.choices(setting))
+        literal = re.compile(r'(?:icon\.name|source|iconName): "([a-z0-9-]+)"')
+        for path in sorted(QML.glob("*.qml")):
+            names.update(literal.findall(path.read_text()))
+        for source in sorted((QML.parent / "galaxy_companion_kde").glob("*_bridge.py")):
+            names.update(re.findall(r'"([a-z-]+-symbolic|dialog-warning)"', source.read_text()))
+        names -= set(BREEZE_ICONS)  # upstream's names for them
+        self.assertGreater(len(names), 50)
+        missing = sorted(name for name in names if QIcon.fromTheme(name).isNull())
+        self.assertEqual(missing, [])
+
+
+class EventLoop(unittest.TestCase):
+    def test_qt_runs_glib_s_loop(self):
+        application()
+        self.assertTrue(main.runs_glib_loop())
+
+
+class Translations(unittest.TestCase):
+    def test_language_follows_the_locale(self):
+        self.assertEqual(i18n.language_for(["de-DE", "en-US"]), "de")
+        self.assertEqual(i18n.language_for(["pt_BR"]), "pt")
+        self.assertEqual(i18n.language_for(["en-GB", "de"]), "en")
+        self.assertEqual(i18n.language_for(["ja-JP"]), "en")
+        self.assertEqual(i18n.language_for([]), "en")
+
+    def test_every_translated_string_is_upstream_s(self):
+        """App.tr() and _() only help for a text upstream has, letter for
+        letter."""
+        known = upstream_source.texts()
+        in_qml = re.compile(r'App\.tr\(("(?:[^"\\]|\\.)*")\)')
+        for path in sorted(QML.glob("*.qml")):
+            for quoted in in_qml.findall(path.read_text()):
+                # The escapes QML and JSON share.
+                self.assertIn(json.loads(quoted), known, path.name)
+        for path in sorted((QML.parent / "galaxy_companion_kde").glob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_":
+                    for text in ([node.args[0].value] if isinstance(node.args[0], ast.Constant)
+                                 else []):
+                        self.assertIn(text, known, path.name)
+
+    def test_a_table_s_language_is_used(self):
+        with mock.patch.object(upstream_i18n, "_language", "de"):
+            self.assertEqual(i18n._("Battery"), "Akku")
+
+    def test_no_translated_string_is_built_from_parts(self):
+        """App.tr("a" + "b") would look up nothing."""
+        for path in sorted(QML.glob("*.qml")):
+            self.assertIsNone(re.search(r'App\.tr\((?!"(?:[^"\\]|\\.)*"\))', path.read_text()),
+                              path.name)
+
+
+class Helper(unittest.TestCase):
+    def test_failure_reasons(self):
+        self.assertIsNone(helper.failure(0, False, ""))
+        self.assertEqual(helper.failure(1, False, "this device has no charge limit"),
+                         "this device has no charge limit")
+        self.assertEqual(helper.failure(3, False, ""), "the helper exited with 3")
+        self.assertEqual(helper.failure(126, False, ""), "not authorized")
+        self.assertEqual(helper.failure(0, True, ""), "the helper crashed")
+
+    def run_with_fake_pkexec(self, argv):
+        """pkexec replaced by a script that just runs the command."""
+        application()
+        with tempfile.TemporaryDirectory() as directory:
+            pkexec = Path(directory) / "pkexec"
+            pkexec.write_text('#!/bin/sh\nexec "$@"\n')
+            pkexec.chmod(pkexec.stat().st_mode | stat.S_IXUSR)
+            results = []
+            with mock.patch.dict("os.environ", {"PATH": f"{directory}:{os.environ['PATH']}"}):
+                helper.run_privileged(application(), argv, results.append)
+                wait_until(lambda: results)
+        return results
+
+    def test_success(self):
+        self.assertEqual(self.run_with_fake_pkexec(["true"]), [None])
+
+    def test_stderr_is_the_reason(self):
+        self.assertEqual(
+            self.run_with_fake_pkexec(["sh", "-c", "echo this device has no charge limit >&2; exit 1"]),
+            ["this device has no charge limit"])
+
+    def test_missing_pkexec(self):
+        application()
+        results = []
+        with mock.patch.dict("os.environ", {"PATH": "/nonexistent"}):
+            helper.run_privileged(application(), ["true"], results.append)
+            wait_until(lambda: results)
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0])
+
+
+class Window(unittest.TestCase):
+    """Main.qml with the real bridges on the fake tablet.
+    COMPANION_KDE_SCREENSHOTS=<dir> also saves a picture of each page."""
+
+    COVER = dict(keyboard_present=True, keyboard_model="EF-DX825",
+                 keyboard_name="Galaxy Tab S10+ | S9+ Book Cover Keyboard (AI Key)")
+
+    @classmethod
+    def setUpClass(cls):
+        # One window for the class: the bridges are registered with QML once.
+        app = application()
+        cls.messages = []
+
+        def handler(kind, _context, message):
+            library = PAGE_ROW_WARNING in message or message in ABOUT_PAGE_WARNINGS
+            if kind != QtMsgType.QtDebugMsg and not library:
+                cls.messages.append(f"{kind.name}: {message}")
+
+        cls.tablet = FakeTablet()
+        cls.tablet.__enter__()
+        cls.addClassCleanup(cls.tablet.__exit__, None, None, None)
+        settings = cls.settings = cls.tablet.settings
+        cls.client = FakeHardwareClient()
+        cls.boot = FakeBoot()
+        with mock.patch.object(hardware_service, "START_MS", 0):
+            hardware = HardwareService(app, client=cls.client)
+        cls.app_bridge = AppBridge(app)
+        cls.battery = BatteryBridge(app, privileged=cls.tablet.privileged)
+        cls.speakers = SpeakerProtectionBridge(app)
+        cls.developer = DeveloperBridge(app, privileged=cls.tablet.privileged)
+        cls.dualboot = DualbootBridge(app, boot=cls.boot, privileged=cls.tablet.privileged)
+        cls.fingerprint = FingerprintBridge(app, manager=FakeFingerprintManager)
+        cls.sensors = SensorsBridge(app, stream=sensor_stream, light=FakeLight)
+        cls.pen = PenBridge(hardware, settings, app)
+        main.register({
+            "App": cls.app_bridge,
+            "Preferences": SettingsBridge(settings, app),
+            "Hardware": hardware,
+            "Actions": ActionsBridge(settings, app, applications=lambda: [
+                {"id": "org.kde.dolphin.desktop", "name": "Dolphin",
+                 "icon": "system-file-manager"},
+                {"id": "org.kde.konsole.desktop", "name": "Konsole",
+                 "icon": "utilities-terminal"}]),
+            "Home": HomeBridge(len(cls.app_bridge.pages), app),
+            "Pen": cls.pen,
+            "CoverKeyboard": KeyboardBridge(hardware, settings, app),
+            "Sound": SoundBridge(app, applier=lambda gains: True),
+            "SpeakerProtection": cls.speakers,
+            "System": SystemBridge(app, privileged=cls.tablet.privileged),
+            "Dualboot": cls.dualboot,
+            "Fingerprint": cls.fingerprint,
+            "Battery": cls.battery,
+            "Sensors": cls.sensors,
+            "Developer": cls.developer,
+        })
+        cls.addClassCleanup(qInstallMessageHandler, qInstallMessageHandler(handler))
+        cls.engine = QQmlApplicationEngine()
+        cls.engine.load(QUrl.fromLocalFile(str(QML / "Main.qml")))
+        assert len(cls.engine.rootObjects()) == 1, cls.messages
+        cls.window = cls.engine.rootObjects()[0]
+        cls.pen.watch(cls.window)
+        cls.addClassCleanup(cls.close)
+
+    @classmethod
+    def close(cls):
+        for polled in (cls.battery, cls.speakers, cls.developer, cls.sensors, cls.pen):
+            polled.active = False
+        cls.window.close()
+        settle()
+        del cls.engine
+
+    def setUp(self):
+        self.window.setWidth(1400)
+        # Tall enough for every row of the longest page to be tapped.
+        self.window.setHeight(2600)
+        self.window.showPage("home")
+        self.messages.clear()
+        self.tablet.helper_runs.clear()
+        self.tablet.helper_failure = None
+        self.boot.calls.clear()
+        self.dualboot._set_busy(False)
+        if self.fingerprint._manager.running:
+            self.fingerprint._manager.finish("cancelled")
+        self.client.change(**DOCKED, **self.COVER)
+
+    def show(self, name, prints=("left-thumb",)):
+        self.window.showPage(name)
+        if name == "battery":
+            wait_for(self.battery.readingsChanged)
+        if name == "sound":
+            wait_for(self.speakers.reportChanged)
+        if name == "developer":
+            wait_for(self.developer.stateChanged)
+        if name == "fingerprint":
+            manager = self.fingerprint._manager
+            if prints is None:
+                manager.finish("failed", "NoSuchDevice")
+            else:
+                manager.event(event="prints", prints=list(prints))
+                manager.finish("listed")
+        pause(300)
+
+    def items(self):
+        def below(item):
+            for child in item.childItems():
+                yield child
+                yield from below(child)
+
+        return [item for item in below(self.window.contentItem()) if item.isVisible()]
+
+    def control(self, text, kind="checked"):
+        """The visible control labelled `text`: the one with a `kind` property."""
+        label = "placeholderText" if kind == "placeholderText" else "text"
+        found = [item for item in self.items()
+                 if item.property(label) == text and item.property(kind) is not None]
+        self.assertEqual(len(found), 1, text)
+        return found[0]
+
+    def shown(self, text):
+        """Whether a visible label, row or message says `text`."""
+        return any(text in (item.property("text"), item.property("title"))
+                   for item in self.items())
+
+    def tap(self, item):
+        centre = item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint()
+        QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         centre)
+        pause(400)  # a dialog opens or closes
+
+    def assert_no_messages(self):
+        self.assertEqual(self.messages, [], "\n".join(self.messages))
+
+    def test_every_page_loads_without_warnings(self):
+        shots = os.environ.get("COMPANION_KDE_SCREENSHOTS")
+        # The tablet's screen at 200 %, both ways up, and a narrow split; the
+        # last without the session service and without a fingerprint reader.
+        for width, height, service in ((1400, 876, True), (876, 1400, True), (420, 760, False)):
+            self.window.setWidth(width)
+            self.window.setHeight(height)
+            if not service:
+                self.client.change(**{name: getattr(HardwareState(), name)
+                                      for name in (*DOCKED, *self.COVER)})
+                self.client.stop()
+            for page in self.app_bridge.pages:
+                self.show(page["name"], prints=("left-thumb",) if service else None)
+                self.assertEqual(self.window.property("currentPage"), page["name"])
+                if shots:
+                    self.window.grabWindow().save(str(Path(shots) / f"{width}-{page['name']}.png"))
+            self.window.showAbout()
+            pause(300)
+            if shots:
+                self.window.grabWindow().save(str(Path(shots) / f"{width}-about.png"))
+        self.assert_no_messages()
+
+    def test_tapping_a_preset_saves_it(self):
+        self.show("sound")
+        self.tap(self.control("Bass boost"))
+        self.assertEqual(json.loads(self.tablet.equalizer_file.read_text())["preset"],
+                         "bass-boost")
+        self.assertTrue(self.control("Bass boost").property("checked"))
+        self.assertFalse(self.control("Balanced").property("checked"))
+        self.assert_no_messages()
+
+    def test_tapping_a_switch_runs_the_helper(self):
+        self.show("battery")
+        self.tap(self.control("Limit charging"))
+        self.assertEqual(self.tablet.helper_runs, [["charge-limit", "set", "on", "80"]])
+        self.assertTrue(self.control("Limit charging").property("checked"))
+        self.assertEqual(self.control("Charge up to", "currentIndex").property("currentIndex"), 6)
+
+    def test_a_refused_change_puts_the_switch_back(self):
+        self.show("battery")
+        self.tablet.helper_failure = "not authorized"
+        failures = []
+        self.battery.changeFailed.connect(failures.append)
+        self.assertTrue(self.control("Fast charging").property("checked"))
+        self.tap(self.control("Fast charging"))
+        self.assertEqual(self.tablet.helper_runs, [["charge-limit", "fast-charge", "off"]])
+        self.assertEqual(failures, ["Couldn't change it: not authorized"])
+        self.assertTrue(self.control("Fast charging").property("checked"))
+        self.assert_no_messages()
+
+    def test_the_vibration_switch_writes_the_setting(self):
+        self.show("sound")
+        self.assertTrue(self.control("Vibrate for notifications").property("checked"))
+        self.tap(self.control("Vibrate for notifications"))
+        self.assertFalse(self.settings.get_boolean("notification-haptics-enabled"))
+        self.settings.reset("notification-haptics-enabled")
+        self.assertTrue(self.control("Vibrate for notifications").property("checked"))
+        self.assert_no_messages()
+
+    def test_usb_debugging_asks_first(self):
+        self.show("developer")
+        self.tap(self.control("USB debugging"))
+        self.assertTrue(self.shown("Allow USB debugging?"))
+        self.tap(self.control("Cancel"))
+        self.assertEqual(self.tablet.helper_runs, [])
+        self.assertFalse(self.control("USB debugging").property("checked"))
+        self.tap(self.control("USB debugging"))
+        self.tap(self.control("OK"))
+        self.assertEqual(self.tablet.helper_runs, [["adb", "set", "1", "0"]])
+        self.assertTrue(wait_until(lambda: self.developer.state["usb"]))
+        self.assertTrue(self.control("USB debugging").property("checked"))
+        self.assertEqual(self.control("adb daemon", "value").property("value"), "Running")
+        # Turning it off asks nothing.
+        self.tap(self.control("USB debugging"))
+        self.assertEqual(self.tablet.helper_runs[-1], ["adb", "set", "0", "0"])
+        self.assertTrue(wait_until(lambda: not self.developer.state["usb"]))
+        self.assert_no_messages()
+
+    def test_deep_sleep_asks_first(self):
+        self.show("developer")
+        self.tap(self.control("Deep sleep"))
+        self.assertTrue(self.shown("Use deep sleep?"))
+        self.tap(self.control("Cancel"))
+        self.assertEqual(self.tablet.helper_runs, [])
+        self.assertFalse(self.control("Deep sleep").property("checked"))
+        self.assert_no_messages()
+
+    def test_choosing_an_action_for_a_button(self):
+        self.show("system")
+        self.tap(self.control("Volume up: press and hold"))
+        self.assertTrue(self.shown("Action for Volume up: press and hold"))
+        self.tap(self.control("Take a screenshot"))
+        self.assertEqual(self.settings.get_string("button-volume-up-hold"), "screenshot")
+        self.assertTrue(self.shown("Take a screenshot"))
+        self.settings.reset("button-volume-up-hold")
+        self.assert_no_messages()
+
+    def test_choosing_a_key_to_simulate(self):
+        self.show("system")
+        self.tap(self.control("Power: double press"))
+        self.tap(self.control("Simulate a key"))
+        self.assertTrue(self.shown("No key selected"))
+        self.assertFalse(self.control("Save").property("enabled"))
+        self.tap(self.control("Ctrl"))
+        self.tap(self.control("A"))
+        self.assertTrue(self.shown("Ctrl + A"))
+        self.tap(self.control("Save"))
+        self.assertEqual(self.settings.get_string("button-power-double"), "key")
+        self.assertEqual(targets(self.settings), {"button-power-double": "29+30"})
+        self.assertTrue(self.shown("Ctrl + A"))
+        self.settings.reset("button-power-double")
+        self.settings.reset("action-targets")
+        self.assert_no_messages()
+
+    def test_choosing_an_application(self):
+        self.show("keyboard")
+        self.tap(self.control("Fn + F1"))
+        self.tap(self.control("Open an application"))
+        self.tap(self.control("Konsole"))
+        self.assertEqual(self.settings.get_string("key-fn-f1"), "app")
+        self.assertEqual(targets(self.settings), {"key-fn-f1": "org.kde.konsole.desktop"})
+        # An application's file is not offered as the command to run.
+        self.tap(self.control("Fn + F1"))
+        self.tap(self.control("Run a command"))
+        self.assertEqual(self.control("Command to execute", "placeholderText").property("text"), "")
+        self.assertFalse(self.control("Save").property("enabled"))
+        self.tap(self.control("Cancel"))
+        self.assertEqual(self.settings.get_string("key-fn-f1"), "app")
+        self.settings.reset("key-fn-f1")
+        self.settings.reset("action-targets")
+        self.assert_no_messages()
+
+    def test_the_torch_switch_lights_the_led(self):
+        self.show("system")
+        self.tap(self.control("Flashlight"))
+        self.assertEqual(self.tablet.led_brightness, 128)
+        self.tap(self.control("Flashlight"))
+        self.assertEqual(self.tablet.led_brightness, 0)
+        self.assert_no_messages()
+
+    def test_restart_now_starts_the_switch(self):
+        self.show("dualboot")
+        self.assertTrue(self.shown("Arch Linux") and self.shown("One UI"))
+        self.tap(self.control("Restart now"))
+        self.assertTrue(self.shown("Restart into One UI?"))
+        self.assertEqual(self.boot.calls, [("status",)])
+        self.tap(self.control("Write and restart"))
+        self.assertEqual(self.boot.calls, [("status",), ("switch", "android", True)])
+        self.assertFalse(self.control("Restart now").property("enabled"))
+        self.assertTrue(self.shown("The boot partitions are written."))
+        self.assert_no_messages()
+
+    def test_a_cancelled_switch_writes_nothing(self):
+        self.show("dualboot")
+        for button, question in (("Restart now", "Restart into One UI?"),
+                                 ("On next restart", "Start One UI on the next restart?")):
+            self.tap(self.control(button))
+            self.assertTrue(self.shown(question))
+            self.tap(self.control("Cancel"))
+            self.assertFalse(self.shown(question))
+        self.assertEqual(self.boot.calls, [("status",)])
+        self.assertTrue(self.control("Restart now").property("enabled"))
+        self.assert_no_messages()
+
+    def test_on_next_restart_asks_first(self):
+        self.show("dualboot")
+        self.tap(self.control("On next restart"))
+        self.tap(self.control("Write boot partitions"))
+        self.assertEqual(self.boot.calls[:2], [("status",), ("switch", "android", False)])
+        self.assert_no_messages()
+
+    def test_a_special_restart_asks_first(self):
+        self.show("dualboot")
+        restart = [item for item in self.items()
+                   if item.property("text") == "Restart" and item.property("checked") is not None]
+        self.assertEqual(len(restart), 2)  # recovery, Download mode
+        self.tap(restart[1])
+        self.assertTrue(self.shown("Restart into Download mode?"))
+        self.tap(self.control("Cancel"))
+        self.assertEqual(self.boot.calls, [("status",)])
+        self.tap(restart[0])
+        self.assertTrue(self.shown("Restart into Recovery?"))
+        self.tap(self.control("Restart the device"))
+        self.assertEqual(self.boot.calls, [("status",), ("reboot", "recovery")])
+
+    def test_erasing_asks_first(self):
+        self.show("dualboot")
+        self.tap(self.control("Erase…"))
+        self.assertTrue(self.shown("Erase all data?"))
+        self.tap(self.control("Cancel"))
+        self.assertEqual(self.tablet.helper_runs, [])
+        self.tap(self.control("Erase…"))
+        self.tap(self.control("Erase and restart"))
+        self.assertEqual(self.tablet.helper_runs, [["factory-reset", "schedule"]])
+        self.assert_no_messages()
+
+    def test_without_a_reader_the_page_says_so(self):
+        self.show("fingerprint", prints=None)
+        self.assertTrue(self.shown("fprintd found no fingerprint reader on this device."))
+        for gone in ("Saved fingerprints", "Left thumb", "Test fingerprints", "Reader", "Ready"):
+            self.assertFalse(self.shown(gone), gone)
+        # The overlay's switch is a setting, reader or not.
+        self.assertTrue(self.shown("Show the target on other desktops"))
+        self.assert_no_messages()
+
+    def test_deleting_a_fingerprint_asks_first(self):
+        self.show("fingerprint")
+        self.tap(self.control("Delete Left thumb"))
+        self.assertTrue(self.shown("Delete Left thumb?"))
+        self.tap(self.control("Cancel"))
+        self.assertEqual(self.fingerprint._manager.started[-1], ("list", None))
+        self.tap(self.control("Delete Left thumb"))
+        self.tap(self.control("Delete"))
+        self.assertEqual(self.fingerprint._manager.started[-1], ("delete", "left-thumb"))
+        self.assert_no_messages()
+
+    def test_enrolling_shows_only_the_reader(self):
+        self.show("fingerprint")
+        self.tap(self.control("Add fingerprint"))
+        self.tap(self.control("Right thumb"))
+        manager = self.fingerprint._manager
+        self.assertEqual(manager.started[-1], ("enroll", "right-thumb"))
+        manager.event(event="ready", stages=18)
+        pause(100)
+        self.assertTrue(self.shown("Registering Right thumb"))
+        self.assertFalse(self.shown("Test fingerprints"))
+        self.tap(self.control("Cancel"))
+        self.assertEqual(manager.stopped, 1)
+        self.assert_no_messages()
+
+    def test_the_pen_draws_in_its_box(self):
+        self.show("pen")
+        box = next(item for item in self.items() if item.property("strokes") is not None)
+        inside = box.mapToScene(QPointF(60, 40))
+        pen = QPointingDevice(
+            "test pen", 7, QPointingDevice.DeviceType.Stylus, QPointingDevice.PointerType.Pen,
+            QPointingDevice.Capability.Pressure, 1, 2)
+        self.addCleanup(pen.deleteLater)
+
+        def send(kind, x, pressure):
+            position = QPointF(inside.x() + x, inside.y())
+            QApplication.sendEvent(self.window, QTabletEvent(
+                kind, pen, position, position, pressure, 10.0, 5.0, 0.0, 0.0, 0.0,
+                Qt.KeyboardModifier.NoModifier, Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton))
+
+        send(QEvent.Type.TabletPress, 0, 0.4)
+        send(QEvent.Type.TabletMove, 30, 0.8)
+        send(QEvent.Type.TabletRelease, 30, 0.0)
+        pause(100)
+        strokes = box.property("strokes").toVariant()
+        self.assertEqual(strokes, [[[60.0, 40.0, 0.4], [90.0, 40.0, 0.8]]])
+        self.assertTrue(self.shown("Hovering · pressure 0 % · tilt 10°, 5° · button up"))
+        self.assert_no_messages()
+
+    def test_the_cover_s_page_follows_the_cover(self):
+        self.show("keyboard")
+        self.assertTrue(self.shown("EF-DX825 · Connected"))
+        self.assertTrue(self.shown("Galaxy AI"))
+        self.client.change(keyboard_present=False, keyboard_model="", keyboard_name="")
+        pause(100)
+        self.assertTrue(self.shown("Connect a compatible keyboard cover to continue"))
+        self.assertFalse(self.shown("Special keys"))
+        self.assert_no_messages()
+
+
+if __name__ == "__main__":
+    unittest.main()

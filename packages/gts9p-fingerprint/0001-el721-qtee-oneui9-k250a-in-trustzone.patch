@@ -1,0 +1,491 @@
+el721-qtee: drive the K250A through the HwVault TA on One UI 9
+
+One UI 9 moved the K250A secure-element I2C bus (qupv3_se10 / i2c@888000) into
+TrustZone, so /dev/k250a does not exist on a One UI 9 device.  Static analysis
+of the One UI 9 hwvault TA shows it drives and powers the element itself
+(qsee_i2c_open(10) + star_open/close) and exposes read-only commands that
+replace the two /dev/k250a round-trips libfprint used to make:
+
+  KV1_GET_RAMDON (0x2760) -> 32-byte CREATE_NONCE  (was k250a_open_and_nonce)
+  KV1_GET_CRED   (0x2762) -> signed GET DATA       (was k250a_get_credential)
+
+The vault's SIGN_GET (0x2714) / VERIFY_GET (0x2715) steps and the whole
+downstream enrol/verify path are unchanged.  This removes the /dev/k250a code
+and routes the two SE operations through the TA instead.
+
+Only read-only TA commands are ever sent.  See
+device/fingerprint-research/ONEUI9-HWVAULT-FINDINGS.md for the full command map
+and the hard blocklist of destructive commands.
+
+--- a/packaging/libfprint/el721-qtee.c
++++ b/packaging/libfprint/el721-qtee.c
+@@ -45,9 +45,6 @@
+ #define EGIS_IOC_MAGIC 'k'
+ #define EGIS_SENSOR_RESET 0x04U
+ 
+-#define K250A_DEVICE "/dev/k250a"
+-#define K250A_READ_SIZE 0x80045300UL
+-#define K250A_RESET_PROTOCOL 0x5302UL
+ #define HWVAULT_WIRE_SIZE EL721_HWVAULT_WIRE_SIZE
+ #define HWVAULT_CREDENTIAL_MAX 4096U
+ #define HWVAULT_SIGN_GET 0x2714U
+@@ -851,197 +848,6 @@
+ }
+ 
+ static gboolean
+-k250a_transceive (int fd, const guint8 *apdu, gsize apdu_size,
+-                   guint8 *response, gsize response_capacity,
+-                   gsize *response_size, GError **error)
+-{
+-  g_autofree guint8 *frame = g_malloc0 (16 + apdu_size);
+-  guint32 size = 0;
+-
+-  put_be32 (frame, 1);
+-  put_be32 (frame + 8, apdu_size);
+-  memcpy (frame + 16, apdu, apdu_size);
+-  if (write (fd, frame, 16 + apdu_size) != (ssize_t) (16 + apdu_size) ||
+-      ioctl (fd, K250A_READ_SIZE, &size) < 0)
+-    {
+-      g_set_error (error, EL721_ERROR, errno,
+-                   "K250A APDU transport failed: %s", g_strerror (errno));
+-      return FALSE;
+-    }
+-  if (size > response_capacity)
+-    {
+-      g_set_error (error, EL721_ERROR, 1,
+-                   "K250A response is too large (%u bytes)", size);
+-      return FALSE;
+-    }
+-  if (read (fd, response, size) != (ssize_t) size)
+-    {
+-      g_set_error (error, EL721_ERROR, errno,
+-                   "K250A response read failed: %s", g_strerror (errno));
+-      return FALSE;
+-    }
+-  *response_size = size;
+-  return TRUE;
+-}
+-
+-static gboolean
+-k250a_expect_status (const guint8 *response, gsize response_size,
+-                      guint8 sw1, guint8 sw2, const gchar *operation,
+-                      GError **error)
+-{
+-  if (response_size == 2 && response[0] == sw1 && response[1] == sw2)
+-    return TRUE;
+-  g_set_error (error, EL721_ERROR, 1,
+-               "K250A %s failed (response=%" G_GSIZE_FORMAT
+-               " bytes, status=%02x%02x)", operation, response_size,
+-               response_size > 0 ? response[0] : 0,
+-               response_size > 1 ? response[1] : 0);
+-  return FALSE;
+-}
+-
+-static gboolean
+-k250a_open_and_nonce (guint8 nonce[32], int *opened_fd, GError **error)
+-{
+-  guint8 response[64] = { 0 };
+-  const guint8 core_open[] = { 0x00, 0xfc, 0x00, 0x00, 0x00 };
+-  const guint8 select_snvm[] = {
+-    0x00, 0xa4, 0x04, 0x00, 0x10,
+-    'S', 'E', 'C', 'U', 'R', 'E', '_', 'N', 'V', 'M', 0, 0, 0, 0, 0, 0
+-  };
+-  const guint8 create_nonce[] = { 0x80, 0x84, 0x00, 0x00, 0x20 };
+-  gsize response_size = 0;
+-  int fd = open (K250A_DEVICE, O_RDWR | O_CLOEXEC);
+-
+-  if (fd < 0)
+-    {
+-      g_set_error (error, EL721_ERROR, errno, "cannot open %s: %s",
+-                   K250A_DEVICE, g_strerror (errno));
+-      return FALSE;
+-    }
+-  if (!k250a_transceive (fd, core_open, sizeof (core_open), response,
+-                         sizeof (response), &response_size, error) ||
+-      !k250a_expect_status (response, response_size, 0x90, 0x00,
+-                            "CORE_OPEN", error))
+-    goto fail;
+-  if (ioctl (fd, K250A_RESET_PROTOCOL) < 0)
+-    {
+-      g_set_error (error, EL721_ERROR, errno,
+-                   "K250A protocol reset failed: %s", g_strerror (errno));
+-      goto fail;
+-    }
+-  usleep (5000);
+-  if (!k250a_transceive (fd, select_snvm, sizeof (select_snvm), response,
+-                         sizeof (response), &response_size, error) ||
+-      !k250a_expect_status (response, response_size, 0x90, 0x00,
+-                            "SELECT SECURE_NVM", error))
+-    goto fail;
+-  if (!k250a_transceive (fd, create_nonce, sizeof (create_nonce), response,
+-                         sizeof (response), &response_size, error) ||
+-      response_size != 34 || response[32] != 0x90 || response[33] != 0x00)
+-    {
+-      if (error && !*error)
+-        g_set_error_literal (error, EL721_ERROR, 1,
+-                             "K250A random nonce request failed");
+-      goto fail;
+-    }
+-  memcpy (nonce, response, 32);
+-  secure_clear (response, sizeof (response));
+-  *opened_fd = fd;
+-  return TRUE;
+-
+-fail:
+-  secure_clear (response, sizeof (response));
+-  close (fd);
+-  return FALSE;
+-}
+-
+-static gboolean
+-k250a_get_credential (int fd, guint8 credential_index, gboolean persistent,
+-                      const guint8 signed_request[77],
+-                      const guint8 request_hash[32], guint8 *credential,
+-                      gsize credential_capacity, gsize *credential_size,
+-                      guint8 response_hash[32], GError **error)
+-{
+-  guint8 apdu[128] = { 0 };
+-  guint8 response[512] = { 0 };
+-  guint8 get_response[5] = { 0 };
+-  g_autofree guint8 *payload = g_malloc0 (credential_capacity + 32);
+-  gsize response_size = 0;
+-  gsize payload_size = 0;
+-  guint8 sw1;
+-  guint8 sw2;
+-
+-  apdu[0] = 0x80;
+-  apdu[1] = 0xcb;
+-  apdu[2] = persistent ? 1 : 0;
+-  apdu[3] = credential_index;
+-  apdu[4] = 109;
+-  memcpy (apdu + 5, signed_request, 77);
+-  memcpy (apdu + 82, request_hash, 32);
+-  if (!k250a_transceive (fd, apdu, 114, response, sizeof (response),
+-                         &response_size, error))
+-    goto fail;
+-  if (response_size != 2 || response[0] != 0x61)
+-    {
+-      g_set_error (error, EL721_ERROR, 1,
+-                   "K250A credential %u is unavailable (status=%02x%02x)",
+-                   credential_index, response_size > 0 ? response[0] : 0,
+-                   response_size > 1 ? response[1] : 0);
+-      goto fail;
+-    }
+-  sw1 = response[0];
+-  sw2 = response[1];
+-  for (;;)
+-    {
+-      get_response[0] = sw2 ? 0x90 : 0x80;
+-      get_response[1] = 0xc0;
+-      get_response[2] = 0;
+-      get_response[3] = 0;
+-      get_response[4] = sw2;
+-      if (!k250a_transceive (fd, get_response, sizeof (get_response), response,
+-                             sizeof (response), &response_size, error))
+-        goto fail;
+-      if (response_size < 2 ||
+-          response_size - 2 > credential_capacity + 32 - payload_size)
+-        {
+-          g_set_error_literal (error, EL721_ERROR, 1,
+-                               "K250A credential response is malformed");
+-          goto fail;
+-        }
+-      memcpy (payload + payload_size, response, response_size - 2);
+-      payload_size += response_size - 2;
+-      sw1 = response[response_size - 2];
+-      sw2 = response[response_size - 1];
+-      if (sw1 == 0x90 && sw2 == 0x00)
+-        break;
+-      if (sw1 != 0x61)
+-        {
+-          g_set_error (error, EL721_ERROR, 1,
+-                       "K250A chained response failed (status=%02x%02x)",
+-                       sw1, sw2);
+-          goto fail;
+-        }
+-    }
+-  if (payload_size < 32 || payload_size - 32 > credential_capacity)
+-    {
+-      g_set_error_literal (error, EL721_ERROR, 1,
+-                           "K250A credential has an invalid length");
+-      goto fail;
+-    }
+-  *credential_size = payload_size - 32;
+-  memcpy (credential, payload, *credential_size);
+-  memcpy (response_hash, payload + *credential_size, 32);
+-  secure_clear (response, sizeof (response));
+-  secure_clear (payload, credential_capacity + 32);
+-  return TRUE;
+-
+-fail:
+-  secure_clear (response, sizeof (response));
+-  secure_clear (payload, credential_capacity + 32);
+-  return FALSE;
+-}
+-
+-static gboolean
+ hwvault_send (struct qcomtee_object *vault, const guint8 *request,
+               gsize request_size, guint8 *output, GError **error)
+ {
+@@ -1167,6 +973,206 @@
+   return FALSE;
+ }
+ 
++/* --- One UI 9: K250A secure element owned by TrustZone ---------------------
++ * One UI 9 moved the K250A I2C bus (qupv3_se10 / i2c@888000) into TrustZone, so
++ * /dev/k250a no longer exists.  The HwVault TA now drives and powers the element
++ * itself (qsee_i2c_open(10) + star_open/close) and exposes read-only commands
++ * that replace the two SE round-trips libfprint used to do over /dev/k250a:
++ *   KV1_GET_RAMDON (0x2760) -> 32-byte CREATE_NONCE  (was k250a_open_and_nonce)
++ *   KV1_GET_CRED   (0x2762) -> signed GET DATA       (was k250a_get_credential)
++ * The vault's SIGN_GET (0x2714) / VERIFY_GET (0x2715) steps are unchanged.
++ * Derived by static analysis of the One UI 9 hwvault TA (handler
++ * swd_kv1_get_credential): request tags 0x01000005 index, 0x0100000e persistent,
++ * 0x02000007 signed request (77 B), 0x02000008 request hash (32 B); response
++ * tags 0x02010006 encrypted credential, 0x02000009 SE authenticator.  The TA
++ * enforces signed_request==77, hash==32, index<=13.  We send ONLY these
++ * read-only commands; never a PUT/DEL/FACTORY_RESET/PROVISION/WEAVER write. */
++
++#define HWVAULT_CMD_KV1_GET_RAMDON 0x2760U
++#define HWVAULT_CMD_KV1_GET_CRED   0x2762U
++#define HWVAULT_CMD_KV2_INIT       0x277bU
++
++/* Scan a HwVault response (payload length at offset 4, TLVs from offset 8) for
++ * a bytes tag (0x02xxxxxx); report the status carried in int tag 0x01000001
++ * (G_MAXUINT32 if the response carries no such tag). */
++static gboolean
++hwvault_response_find (const guint8 *output, guint32 want_tag,
++                       const guint8 **value, gsize *value_size,
++                       guint32 *status_out, GError **error)
++{
++  guint32 payload_size = get_u32 (output, 4);
++  guint32 status = G_MAXUINT32;
++  gsize end;
++  gsize offset = 8;
++
++  if (value)
++    {
++      *value = NULL;
++      *value_size = 0;
++    }
++  if (payload_size > HWVAULT_WIRE_SIZE - 8)
++    goto malformed;
++  end = 8 + payload_size;
++  while (offset + 8 <= end)
++    {
++      guint32 tag = get_u32 (output, offset);
++      guint32 v = get_u32 (output, offset + 4);
++      offset += 8;
++      if ((tag >> 24) == 1)
++        {
++          if (tag == 0x01000001)
++            status = v;
++        }
++      else if ((tag >> 24) == 2)
++        {
++          if (v > end - offset)
++            goto malformed;
++          if (value && tag == want_tag && *value == NULL)
++            {
++              *value = output + offset;
++              *value_size = v;
++            }
++          offset += v;
++        }
++      else
++        goto malformed;
++    }
++  if (offset != end)
++    goto malformed;
++  if (status_out)
++    *status_out = status;
++  return TRUE;
++
++malformed:
++  g_set_error_literal (error, EL721_ERROR, 1,
++                       "HwVault response framing is invalid");
++  return FALSE;
++}
++
++/* KV2_INIT: bring up the TA's internal K250A I2C/GRDG stack.  Idempotent in the
++ * TA, and the KV1 commands init themselves too, so callers treat failure as
++ * non-fatal. */
++static gboolean
++hwvault_kv2_init (struct qcomtee_object *vault, GError **error)
++{
++  g_autofree guint8 *request = g_malloc0 (HWVAULT_WIRE_SIZE);
++  g_autofree guint8 *response = g_malloc0 (HWVAULT_WIRE_SIZE);
++  guint32 status = G_MAXUINT32;
++
++  put_u32 (request, 0, HWVAULT_CMD_KV2_INIT);
++  put_u32 (request, 4, 0);
++  if (!hwvault_send (vault, request, 8, response, error))
++    return FALSE;
++  if (!hwvault_response_find (response, 0, NULL, NULL, &status, error))
++    return FALSE;
++  if (status != G_MAXUINT32 && status != 0)
++    {
++      g_set_error (error, EL721_ERROR, status,
++                   "HwVault KV2_INIT returned status %u", status);
++      return FALSE;
++    }
++  return TRUE;
++}
++
++/* KV1_GET_RAMDON: the TA runs the CREATE_NONCE APDU on the secure element and
++ * returns the 32-byte nonce.  Drop-in for k250a_open_and_nonce(). */
++static gboolean
++hwvault_get_nonce (struct qcomtee_object *vault, guint8 nonce[32],
++                   GError **error)
++{
++  g_autofree guint8 *request = g_malloc0 (HWVAULT_WIRE_SIZE);
++  g_autofree guint8 *response = g_malloc0 (HWVAULT_WIRE_SIZE);
++  const guint8 *value = NULL;
++  gsize value_size = 0;
++  guint32 status = G_MAXUINT32;
++
++  put_u32 (request, 0, HWVAULT_CMD_KV1_GET_RAMDON);
++  put_u32 (request, 4, 0);
++  if (!hwvault_send (vault, request, 8, response, error))
++    return FALSE;
++  if (!hwvault_response_find (response, 0x0200000a /* HV_TAG_NONCE */,
++                             &value, &value_size, &status, error))
++    return FALSE;
++  if ((status != G_MAXUINT32 && status != 0) || value == NULL ||
++      value_size != 32)
++    {
++      g_set_error (error, EL721_ERROR, status,
++                   "HwVault KV1_GET_RAMDON failed (status=%u, size=%"
++                   G_GSIZE_FORMAT ")", status, value_size);
++      return FALSE;
++    }
++  memcpy (nonce, value, 32);
++  return TRUE;
++}
++
++/* KV1_GET_CRED: the TA sends the signed GET DATA APDU to the secure element and
++ * returns the encrypted credential (HV_TAG_SECNVM_CRED) and the SE authenticator
++ * (HV_TAG_SECNVM_SE_AUTH).  Drop-in for k250a_get_credential(): same inputs and
++ * outputs, so the surrounding SIGN_GET/VERIFY_GET flow is unchanged. */
++static gboolean
++hwvault_kv1_get_credential (struct qcomtee_object *vault,
++                            guint8 credential_index, gboolean persistent,
++                            const guint8 signed_request[77],
++                            const guint8 request_hash[32], guint8 *credential,
++                            gsize credential_capacity, gsize *credential_size,
++                            guint8 response_hash[32], GError **error)
++{
++  g_autofree guint8 *request = g_malloc0 (HWVAULT_WIRE_SIZE);
++  g_autofree guint8 *response = g_malloc0 (HWVAULT_WIRE_SIZE);
++  const guint8 *cred = NULL;
++  const guint8 *se_auth = NULL;
++  gsize cred_size = 0;
++  gsize se_auth_size = 0;
++  guint32 status = G_MAXUINT32;
++  gsize size = 8;
++
++  put_u32 (request, 0, HWVAULT_CMD_KV1_GET_CRED);
++  /* int tags carry their value in the length word, as SIGN_GET does */
++  put_u32 (request, size, 0x01000005); /* HV_TAG_CRED_INDEX */
++  put_u32 (request, size + 4, credential_index);
++  size += 8;
++  put_u32 (request, size, 0x0100000e); /* persistent selector */
++  put_u32 (request, size + 4, persistent ? 1 : 0);
++  size += 8;
++#define APPEND_HWVAULT_BYTES(tag_, data_, data_size_) G_STMT_START { \
++    put_u32 (request, size, (tag_)); \
++    put_u32 (request, size + 4, (data_size_)); \
++    memcpy (request + size + 8, (data_), (data_size_)); \
++    size += 8 + (data_size_); \
++  } G_STMT_END
++  APPEND_HWVAULT_BYTES (0x02000007, signed_request, 77);
++  APPEND_HWVAULT_BYTES (0x02000008, request_hash, 32);
++#undef APPEND_HWVAULT_BYTES
++  put_u32 (request, 4, size - 8);
++
++  if (!hwvault_send (vault, request, size, response, error))
++    return FALSE;
++  if (!hwvault_response_find (response, 0x02010006 /* HV_TAG_SECNVM_CRED */,
++                             &cred, &cred_size, &status, error))
++    return FALSE;
++  if ((status != G_MAXUINT32 && status != 0) || cred == NULL)
++    {
++      g_set_error (error, EL721_ERROR, status,
++                   "HwVault KV1_GET_CRED failed for index %u (status=%u)",
++                   credential_index, status);
++      return FALSE;
++    }
++  if (!hwvault_response_find (response, 0x02000009 /* HV_TAG_SECNVM_SE_AUTH */,
++                             &se_auth, &se_auth_size, NULL, error))
++    return FALSE;
++  if (cred_size == 0 || cred_size > credential_capacity || se_auth == NULL ||
++      se_auth_size != 32)
++    {
++      g_set_error_literal (error, EL721_ERROR, 1,
++                           "HwVault KV1_GET_CRED returned an invalid credential");
++      return FALSE;
++    }
++  memcpy (credential, cred, cred_size);
++  *credential_size = cred_size;
++  memcpy (response_hash, se_auth, 32);
++  return TRUE;
++}
++
+ static gboolean
+ hwvault_restore_credential (struct qcomtee_object *vault,
+                             guint8 credential_index, gboolean persistent,
+@@ -1186,10 +1192,9 @@
+   gsize encrypted_credential_size = 0;
+   gsize verified_credential_size = 0;
+   gsize size;
+-  int k250a_fd = -1;
+   gboolean success = FALSE;
+ 
+-  if (!k250a_open_and_nonce (nonce, &k250a_fd, error))
++  if (!hwvault_get_nonce (vault, nonce, error))
+     goto out;
+   put_u32 (request, 0, HWVAULT_SIGN_GET);
+   put_u32 (request, 4, 48);
+@@ -1206,11 +1211,12 @@
+     goto out;
+   memcpy (signed_request_copy, signed_request, sizeof (signed_request_copy));
+   memcpy (request_hash_copy, request_hash, sizeof (request_hash_copy));
+-  if (!k250a_get_credential (k250a_fd, credential_index, persistent,
+-                             signed_request_copy, request_hash_copy,
+-                             encrypted_credential,
+-                             sizeof (encrypted_credential),
+-                             &encrypted_credential_size, response_hash, error))
++  if (!hwvault_kv1_get_credential (vault, credential_index, persistent,
++                                   signed_request_copy, request_hash_copy,
++                                   encrypted_credential,
++                                   sizeof (encrypted_credential),
++                                   &encrypted_credential_size, response_hash,
++                                   error))
+     goto out;
+ 
+   secure_clear (request, HWVAULT_WIRE_SIZE);
+@@ -1246,8 +1252,6 @@
+   success = TRUE;
+ 
+ out:
+-  if (k250a_fd >= 0)
+-    close (k250a_fd);
+   secure_clear (nonce, sizeof (nonce));
+   secure_clear (signed_request_copy, sizeof (signed_request_copy));
+   secure_clear (request_hash_copy, sizeof (request_hash_copy));
+@@ -1288,6 +1292,15 @@
+         return FALSE;
+       session->hwvault_loaded_here = TRUE;
+     }
++  /* One UI 9: bring up the TA's internal K250A I2C/GRDG stack once before the
++   * per-credential restores.  The KV1 commands self-initialise too, so a
++   * failure here is logged, not fatal. */
++  {
++    g_autoptr (GError) init_error = NULL;
++    if (!hwvault_kv2_init (session->hwvault, &init_error))
++      g_debug ("HwVault KV2_INIT skipped: %s",
++               init_error ? init_error->message : "unknown");
++  }
+   for (i = 0; i < G_N_ELEMENTS (credentials); i++)
+     if (!hwvault_restore_credential (session->hwvault,
+                                      credentials[i].index,

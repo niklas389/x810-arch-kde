@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] gunyah-qcom-runtime-overlay-platform-guard
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/gunyah-qcom-runtime-overlay-platform-guard.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/virt/gunyah/qcom_bootinfo.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/virt/gunyah/qcom_bootinfo.c b/drivers/virt/gunyah/qcom_bootinfo.c
+index 199e14db4f62e23cdba1cb7f09d122773f384976..393296646973cf974f9c97eb22b16167085443a5 100644
+--- a/drivers/virt/gunyah/qcom_bootinfo.c
++++ b/drivers/virt/gunyah/qcom_bootinfo.c
+@@ -149,6 +149,13 @@ static int __init qcom_hyp_bootinfo_init(void)
+ 	unsigned int i, count;
+ 	int ret = -ENODEV;
+ 
++	/* This legacy firmware call is verified only on the SM-X910. An
++	 * unconditional SMC may trap in generic guests (for example QEMU virt).
++	 * Do not probe unrelated machines with a vendor-private call.
++	 */
++	if (!of_machine_is_compatible("samsung,gts9uwifi"))
++		return 0;
++
+ 	hypervisor = of_find_node_by_path("/hypervisor");
+ 	if (hypervisor) {
+ 		of_node_put(hypervisor);

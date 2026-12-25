@@ -1,0 +1,20 @@
+el721-qtee: read the KV1_GET_RAMDON nonce from the tag the TA uses
+
+On the SM-X810 with One UI 9 firmware the hwvault TA returns the 32-byte
+nonce under tag 0x0200000b, not 0x0200000a (seen with the read-only probe,
+2026-12-24): the driver found no nonce in a successful answer. Applies on
+top of 0002.
+
+--- a/packaging/libfprint/el721-qtee.c
++++ b/packaging/libfprint/el721-qtee.c
+@@ -1123,7 +1123,9 @@
+   put_u32 (request, 4, 0);
+   if (!hwvault_send (vault, request, 8, response, error))
+     return FALSE;
+-  if (!hwvault_response_find (response, 0x0200000a /* HV_TAG_NONCE */,
++  /* The TA answers under 0x0200000b; 0x0200000a is the tag a nonce is sent
++   * back to it with. */
++  if (!hwvault_response_find (response, 0x0200000b /* nonce, as returned */,
+                              &value, &value_size, &status, error))
+     return FALSE;
+   if ((status != G_MAXUINT32 && status != 0) || value == NULL ||

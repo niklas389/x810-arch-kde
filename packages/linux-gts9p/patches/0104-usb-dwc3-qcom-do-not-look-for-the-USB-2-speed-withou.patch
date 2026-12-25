@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] usb: dwc3: qcom: do not look for the USB 2 speed without an
+ HCD
+
+dwc3_qcom_suspend() reads the speed of the device on each port from the
+xHCI root hub when the controller is in host role.  The xHCI platform
+device has no driver data while it is not bound: during a role switch, or
+after its probe failed.  A runtime suspend at that moment dereferences a
+NULL HCD:
+
+  Unable to handle kernel NULL pointer dereference at virtual address 0000000000000058
+  Workqueue: pm pm_runtime_work
+  pc : dwc3_qcom_suspend+0x11c/0x268
+  Call trace:
+   dwc3_qcom_suspend+0x11c/0x268 (P)
+   dwc3_qcom_runtime_suspend+0xc8/0xe8
+
+Seen on the SM-X810 four seconds after a USB-C monitor was attached, with
+the controller's runtime PM set to "auto"; the tablet then hung in the next
+system suspend.  Report an unknown speed instead.
+---
+ drivers/usb/dwc3/dwc3-qcom.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/dwc3/dwc3-qcom.c b/drivers/usb/dwc3/dwc3-qcom.c
+index 071fe19f074073e985705921934a0dcaded1c13f..b5e413f7637fb1f0262e43f2a0e2fe7666d00e8d 100644
+--- a/drivers/usb/dwc3/dwc3-qcom.c
++++ b/drivers/usb/dwc3/dwc3-qcom.c
+@@ -254,7 +254,15 @@ static enum usb_device_speed dwc3_qcom_read_usb2_speed(struct dwc3_qcom *qcom, i
+ 	/*
+ 	 * FIXME: Fix this layering violation.
+ 	 */
+-	hcd = platform_get_drvdata(dwc->xhci);
++	hcd = dwc->xhci ? platform_get_drvdata(dwc->xhci) : NULL;
++
++	/*
++	 * In host role the xHCI device may not be bound: while the role is
++	 * being switched, or after its probe failed.  A runtime suspend then
++	 * finds no HCD here.
++	 */
++	if (!hcd)
++		return USB_SPEED_UNKNOWN;
+ 
+ #ifdef CONFIG_USB
+ 	udev = usb_hub_find_child(hcd->self.root_hub, port_index + 1);

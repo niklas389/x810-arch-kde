@@ -1,0 +1,221 @@
+# Kernel patch series for the SM-X810
+
+Base: mainline Linux **v7.4**, commit `87b69755cfd30f028f8f8822a7f1ea88036f7d88`
+(signed tag object `bff023e2cc93e997327b43f4526eafbdf1b62eb8`,
+git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git).
+
+`series` lists the patches in order. `tools/build-kernel-series.sh` applies
+them with `git am` (exact match only) and builds with `../config`. The series
+gives tree `43603c9c5a88c9cd3794b464c8f70678a383f998`; the script checks that.
+
+What has run on the tablet is recorded in docs/STATUS.md.
+
+## The groups
+
+| Patches | What | Origin |
+|---|---|---|
+| 0001–0085 | The port | kat1ewolf/fedora-galaxy-tab-s9-plus, commit aee26e6 (kernel release 931) |
+| 0086–0087 | Ours: leave the K250A bus to TrustZone, in the device tree source; touchscreen IRQ off during system sleep | this repository |
+| 0088–0091 | Qualcomm fixes not in mainline v7.4 | github.com/qualcomm-linux/kernel-topics |
+| 0092 | Ours: USB-C controller signals SinkTxOK (monitors that swap power roles) | this repository |
+| 0093 | Ours: display pipeline cleaned up when the panel is switched off (monitor as the only display) | this repository |
+| 0104–0109 | Ours: USB controller runtime suspend: no NULL HCD in the USB controller's runtime suspend (crash with a monitor attached) | this repository |
+| 0110–0111, 0113 | Ours: memory: drop the uH regions the bootloader adds itself; return about 300 MiB of unused virtual-machine and tag regions and the 173 MiB ramdump region | this repository |
+| 0112 | Ours: a visible lowest panel brightness (`min_brightness`) | this repository |
+| 0114–0119 | Ours: the fingerprint mode's darkening in the kernel, in the frame of the panel's high brightness (`fod_dim`, off by default); 0117 also changes how `fod_mode` 0 ends without it | this repository |
+| 0120–0121 | Ours: the 43 MiB of the bootloader's splash picture: the region stays reserved until msm has taken the display over and is then freed (`memory-region` on the MDSS node). NOT yet seen on the tablet |
+| 0122–0123 | Ours: `fod_dim` after the first reads on the tablet: the fingerprint mode's commands in Samsung's order, and the 35 ms before the panel fades again on the way out. Compiled, NOT yet on the tablet | this repository |
+| 0124–0125 | Ours: `fod_dim`: the 8 bpc output dithered while the picture is darkened (`msm.dpu_dither`, 1 by default), and the darkening computed for this panel's 557 cd/m² in the fingerprint mode (the 634 was the Ultra's panel). Compiled, NOT yet on the tablet | this repository |
+| 0126–0129 | Ours: `fod_dim`: a darkening curve of this panel's own, fitted by eye on the tablet, and a round light instead of the reader's rectangle (`fod_dim_round`, on by default). On the tablet since 2026-12-25, confirmed by the owner | this repository |
+| 0130 | Ours: serial: qcom-geni: an interrupt between "suspended" and the port's shutdown is handled, not refused; refused, the kernel switched the Bluetooth UART's interrupt off until the next boot. Fit for upstream. On the tablet since 2026-12-25, effect not proven yet | this repository |
+| 0094–0103 | The port's update: Wi-Fi power save and link recovery, audio probe, display idle release, refresh rates, touch | kat1ewolf/fedora-galaxy-tab-s9-plus, commit 200e349 (kernel release 982) |
+
+### 1. The port (0001–0085)
+
+Upstream has no kernel git tree. Its `scripts/build-mainline-kernel.sh`
+prepares one from Linux 7.2.9: 71 patches from `kernel/patches`, drivers
+copied in from `kernel/drivers` with Kconfig and Makefile lines added by the
+script, the device tree, one edit of `sm8550.dtsi`, two built-in overlays.
+That tree was first turned into commits on v7.2.9, in the script's order: one
+commit per patch (subject = patch name), then one per driver with its glue,
+then the device trees and overlays. The series was then rebased onto v7.4
+commit by commit.
+
+Differences from upstream's tree, all deliberate:
+
+- No K250A bus driver (`kernel/drivers/snvm`, `CONFIG_STAR_K250A_LEGO`): on
+  One UI 8/9 firmware TrustZone owns that bus, and the driver resets the tablet.
+- No `*.orig` files. Upstream's tree has 22 of them, backups GNU patch left behind.
+- Six patches are gone because mainline v7.4 contains the change:
+  `ufs-qcom-balance-lane-clocks`, `fastrpc-publish-after-session-init`,
+  `lpass-va-macro-release-votes-when-idle`, `geni-serial-release-in-sleep`,
+  `qcom-geni-cancel-before-abort`, `qcom-q6v5-mask-completed-handover-irq`.
+  With them go the module parameters `ufs_qcom.balance_lane_clocks`,
+  `ufs_qcom.lane_clock_leaks`, `snd_soc_lpass_va_macro.release_votes_when_idle`
+  and `qcom_geni_serial.release_in_sleep`; mainline behaves as if they were on.
+
+A commit that needed more than a context change for v7.4 says so in a last
+paragraph of its message, starting `[x810, rebase to v7.4:`.
+
+The two overlay commits (0084, 0085) carry the compiled overlays as C arrays,
+as upstream's script generates them. Their sources are
+`kernel/dts/gts9u-performance.dtso` and `gts9u-displayport-audio.dtso` in
+upstream's repository. Both overlays apply only on `samsung,gts9uwifi` (the
+S9 Ultra), not on this tablet.
+
+### 2. Ours (0086, 0087)
+
+`patch-bootset.py` edits the compiled device tree of a boot set for One UI 9
+firmware. 0086 makes the same three changes in the source, so a device tree
+built from this series needs no patching: GPIO 64–65 added to the TLMM
+`gpio-reserved-ranges`, channel 5 masked out of `dma-channel-mask` of
+`dma-controller@800000`, `i2c@888000` disabled.
+
+0087 keeps the touchscreen's IRQ disabled between `fts_suspend()` and
+`fts_resume()`. Without it a touch during a suspend/resume cycle is handled
+by I2C reads into the suspended controller, thousands of times a second
+(`geni_i2c a90000.i2c: error turning SE resources:-13`): seen in the cycle
+that runs early in every boot.
+
+0092 (at the end of the series, it was written after the Qualcomm group):
+the port's SM5714 USB-C driver put one fixed Rp on the wire whatever TCPM
+asked for. In a PD 3.0 contract Rp 3.0 A means SinkTxOK, the permission for
+the partner to start a message sequence. A monitor that wants to become the
+power source before it raises HPD never asked, and no picture came. The patch
+selects Rp 3.0 A when TCPM asks for it and leaves the other values alone.
+
+0093: mainline's command mode encoder only unbinds its interface when it is
+disabled; the CTL keeps the interface and the DSC encoders active. When the
+panel is switched off while a monitor stays on, the monitor's CRTC is given
+the panel's CTL and pingpongs, with that state still in them, and no frame
+completes. The patch calls the cleanup the video and writeback encoders
+already use. Mainline (checked 2026-12-24) has the same gap.
+
+### 3. Qualcomm (0088–0091)
+
+Each keeps author and subject of Qualcomm's branch; `Origin:` in the message
+names branch and commit. A paragraph starting `[x810:` describes what differs
+from the original.
+
+- 0088, 0089, 0090 from `tech/bus/usb/all`: dwc3-qcom, VBUS override during
+  system suspend, UTMI clock as PIPE clock after CX collapse and in
+  DisplayPort-only modes. 0090 acts only when the controller node has
+  `mode-switch`, which this tablet's device tree does not set.
+- 0091 from `tech/net/ath`: ath11k, halt the radio when WoW resume fails.
+- Left out: `drm/msm/dp: Skip external DP detection when PHY is off`
+  (`tech/mm/drm` 7531f6914d7d). On v7.4 the detect callback initialises the
+  PHY itself, and the port's `msm-dp-check-phy-init` relies on that to retry a
+  failed PHY init. The pick returns the cached state instead.
+
+### 4. The port's update (0094–0103)
+
+What upstream added to its kernel between aee26e6 (release 931) and 200e349
+(release 982, its v1.2.0), as commits of the same form as group 1. Every
+switch is a module parameter that is off in the kernel; upstream's device
+package turns `seamless_refresh`, `dpu_idle_release` and `display_lowpower`
+on at boot (`tmpfiles.d/gts9p-display.conf`) and sets `ps_timeout_ms=500`.
+
+| Patch | What | Switch |
+|---|---|---|
+| 0094 ath11k-ps-timeout | Wi-Fi power save: how long the radio stays awake after traffic | `ath11k.ps_timeout_ms` |
+| 0095 pcie-qcom-drv-relink | A sleep with Wi-Fi kept on whose PCIe link comes back down: train the link again and count it, for `gts9p-wifi-recover` | `pcie_qcom.drv_relinks` (count), `drv_test_relink` |
+| 0096 q6apm-no-probe-state-query | No ADSP state query in the sound card probe: it cost 5 s in every boot | — |
+| 0097, 0100 msm-dpu-idle-release(-race) | Drop the display's clock and bandwidth votes while a command mode panel shows a still picture | `msm.dpu_idle_release` |
+| 0098, 0099 drm-panel-switch-mode, msm-dpu-seamless-refresh | Refresh rate changes without a mode-set | `msm.seamless_refresh` |
+| 0101 | Panel driver: the refresh rates through the panel's own modes, its 60 Hz drive, `panel_refresh`, `panel_drive` | needs `seamless_refresh` |
+| 0102, 0103 | Touch driver: low-power mode while the display is off, increased sensitivity; device tree: the touchscreen follows the panel | `stm_fts1ba90a.display_lowpower`, `high_sensitivity` |
+
+Left out:
+
+- `pcie-qcom-drv-idle`, `ath11k-drv-idle-test`: Qualcomm DRV while the system
+  is awake, an experiment upstream does not use by default. 0095 was written
+  on top of the first and is applied by hand here.
+- `lpass-va-macro-sleep-runtime-pm`: fixes upstream's own
+  `release-votes-when-idle` patch. v7.4 does that through the PM clock
+  framework, and this series' system resume always undoes its forced suspend.
+
+Changed for v7.4: 0096 (context), 0098 (the panel bridge is in `drm_panel.c`
+there). 0102 carries this series' 0087 over into the new suspend and resume
+code. The 60 Hz gamma table the panel driver asks for
+(`samsung/ana38407-amsa24vu05-glut60.bin`) comes with upstream's device
+package; without it the 60 Hz drive is not used.
+
+### 5. Ours, after the update (0104–0109)
+
+With runtime PM of the USB controller set to "auto" (upstream's
+`80-gts9p-usb-autosuspend.rules`), attaching a USB-C monitor crashed the
+kernel: `dwc3_qcom_suspend()` asks the xHCI root hub for the port's speed
+in host role, and the xHCI device was not bound at that moment. 0104
+returns an unknown speed then. Mainline v7.4 has the same code.
+
+0105–0109 are for the same setting, written from the log of a failed
+attach after a monitor session (docs/STATUS.md, 2026-12-25) and from the
+source; NOT yet proven on the tablet:
+
+| Patch | Change |
+|---|---|
+| 0105 | qmp-combo: no second disable of the pipe clock when the USB3 PHY does not start |
+| 0106 | qmp-combo: do not start the USB3 PHY in DP-only mode (it is held in reset) |
+| 0107 | qmp-combo: remember a mode the Type-C mux asked for while the PHY was off or DisplayPort was still powered; without it the next start after a 4-lane monitor used DP-only mode and the USB3 PHY never came up |
+| 0108 | sm5714_usbpd: resync TCPM when it is back in toggling while the chip still reports an attachment (cable present at boot) |
+| 0109 | dwc3-qcom: suspend the glue again when the core's runtime resume fails |
+
+### 6. Ours: the fingerprint mode's darkening (0114–0119)
+
+The reader under the display needs the whole panel at 634 cd/m2
+(`fod_mode`).  User space hid that with a dark layer of its compositor, which
+cannot be made to meet the panel's command: a flash at the start and end of
+every read.  NOT yet seen on the tablet; `fod_dim` is off in the kernel.
+
+| Patch | Change |
+|---|---|
+| 0114 | DPU layer mixer: a constant colour as a blend stage (the registers of Qualcomm's "dim layer") |
+| 0115 | `drm_panel`: the panel driver asks the display driver for one frame with a darkening and is called back right before that frame is started (`drm_panel_dim_sync`) |
+| 0116 | DPU: that operation. The darkening is CRTC state, set by a blocking commit of the kernel's own; the callback runs between the wait for the frame before and the start of this one; the command mode encoder can wait for the panel's vertical sync |
+| 0117 | Panel: `fod_mode` 0 wrote DCS 0x53 = 0x28, with which the panel fades to the normal level over several frames. Samsung's panel data uses 0x20 (at once) there. Also without `fod_dim` |
+| 0118 | Panel: with `panel_samsung_ana38407.fod_dim=1`, `fod_mode` darkens everything but the reader in the frame of the brightness command, at Samsung's timing for this panel (two vertical syncs, 600 µs at 120 Hz, the command, the frame). Read-only `fod_kernel_dim`, `fod_dim_rect`, `fod_dim_alpha`, `fod_dim_stats`; parameters `fod_dim_gain`, `fod_dim_margin`, `fod_dim_te_us`, `fod_dim_vsyncs` |
+| 0119 | Device tree: `samsung,fod-rect`, the reader in the panel's 2800x1752 |
+| 0126 | Panel: a table per panel for what the darkening lets through. The AMSA24VU05's is a power curve through two points the owner found with `fod_dim_gain` (levels 308 and 1085), not Samsung's data |
+| 0127 | `drm_panel`: a request can ask for a bright disc in the middle of the bright rectangle |
+| 0128 | DPU: that disc: the corners are covered by a small picture of the CRTC's own, on a DMA SSPP reserved while the picture is darkened and staged in the same commit as the fill. With no SSPP free the rectangle stays bright |
+| 0129 | Panel: uses it. Parameter `fod_dim_round` (0: the rectangle), read-only attribute `fod_dim_round` (1: the corners are darkened in the kernel) |
+
+Sources read for it: Qualcomm's `sde_hw_lm.c`, `sde_crtc.c` and
+`sde_encoder_phys_cmd.c` (CodeLinaro `display-drivers`, branch
+`display-kernel.lnx.5.15.r1-rel`), and Samsung's `sde_connector.c`,
+`ss_dsi_panel_common.c` and `GTS9P_ANA38407_AMSA24VU05_panel.c` in its SM8550
+kernel source.  No code is copied; the register values of 0114 are theirs.
+
+## Licence and provenance
+
+The patches are derivative works of Linux, GPL-2.0-only unless a file's SPDX
+line says otherwise (the device tree sources are BSD-3-Clause). Where each
+driver and patch of the port comes from (Samsung's and Qualcomm's published
+GPL sources, mainline mailing list patches, upstream's own work) is recorded
+file by file in `kernel/PROVENANCE.md` of kat1ewolf/fedora-galaxy-tab-s9-plus.
+The port's authors use placeholder addresses in their patches; commits
+without an author line carry the placeholder
+`port@fedora-galaxy-tab-s9-plus.invalid`.
+
+`../modules/` holds what is built outside the kernel tree: `spss-irq`
+(upstream's `kernel/drivers/qcom_spss_irq.c`, GPL-2.0-only) and upstream's
+three patches for v4l2loopback (`packaging/v4l2loopback/patches`).
+
+## Regenerating
+
+The series is `git format-patch` output of a branch on v7.4:
+
+    git format-patch --zero-commit --no-signature -N --full-index \
+        -o packages/linux-gts9p/patches v7.4..BRANCH
+
+With these options the same branch always gives the same files. To change
+the series: apply it to v7.4 with `git am` (set `GIT_COMMITTER_NAME`, `_EMAIL`
+and `_DATE` as `tools/build-kernel-series.sh` does and the commit ids repeat
+too), change the branch, delete the old `00*.patch`, export again, update the
+file names and the `# tree:` line in `series`
+(`git rev-parse BRANCH^{tree}`).
+
+`../config` is `work/kernel-own/config` of the 7.2.9 build after
+`make olddefconfig` on this tree. After a change of the series or the
+compiler run `make olddefconfig` again and store the result; the build script
+stops when the two differ.

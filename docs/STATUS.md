@@ -12,6 +12,69 @@ Units that failed in the VM all need tablet hardware: firmware provisioning
 (no `apnhlos` partition), modem firmware, sensor DSP, fingerprint, Wi-Fi
 address, camera relays, tablet audio session.
 
+## Seen on the tablet (read-only over adb, no root, 2026-12-23)
+- Android 17 / **One UI 9.0**, build `X810XXS6FZL2`, kernel 5.15.197. Not 8.5.
+- `abl` is `X810XXS5CYG1` (`ro.boot.rp=5`), bootloader unlocked (`orange`), no root.
+- `vbmeta`, `dtbo`, `optics`, `prism` are stock FZL2: the AVB digest computed from
+  the firmware archive equals `ro.boot.vbmeta.digest`. `boot` reports FZL2 too.
+  `init_boot`, `vendor_boot`, `recovery` could not be read; assumed stock.
+- Storage is not split: 87 partitions, `userdata` = sda34 (224 GiB, 71 GiB used),
+  no `linuxroot`.
+- Firmware the provisioner needs:
+  - vendor (on the tablet): GPU, speaker protection, keyboard, Bluetooth, Wi-Fi
+    (`qca6490/bdwlang.elf`, `amss20.bin`, `m3.bin`, `regdb.bin`), 35 sensor configs,
+    `sns_reg_config`: all present. `bdwlang.elf` has the layout and checksum
+    the Wi-Fi calibration step expects.
+  - apnhlos and dsp (from the FZL2 archive, not the tablet): `adsp.mdt`,
+    `cdsp.mdt`, `cdsp/fastrpc_shell_3`, the five ADSP sensor libraries: present.
+  - With root: persist has the sensor registry (175 entries, `sns_reg_config`,
+    `sns_reg_version`); the fingerprint sources exist (`spss1p`, the vendor
+    binaries, Android 17's bootstrap libraries). Whether Android 17's libraries
+    run under the port's fingerprint stack is not known.
+- Not done: `gts9p-firmware-provision --check` itself, which needs Linux on the
+  tablet.
+
+## Writes to the tablet
+- 2026-12-23: `init_boot` <- stock FZL2 `init_boot` patched with Magisk v31.1
+  (`heimdall flash --INIT_BOOT`, nothing else). The `abl` accepted it. One UI
+  then booted to recovery, called the user data unreadable and needed a factory
+  reset, although `vbmeta` was not changed. Magisk then rewrote `init_boot`
+  itself twice from the app. Root over adb works (Shell allowed in Magisk).
+- `boot vendor_boot dtbo recovery vbmeta vbmeta_system` on the tablet are
+  byte-identical to the FZL2 archive; `abl` contains `X810XXS5CYG1`.
+
+- 2026-12-23: `recovery` <- `TWRP-gts9p-V2.img`, `vbmeta` <- upstream's disabled
+  vbmeta (flags 2), with heimdall; Android keeps `vbmeta` read-only, so `dd` from
+  rooted One UI is not an option. Result: **boot loop** into recovery (logo,
+  unlocked warning, black screen), no USB device, no refusal message from
+  `abl`. Download Mode still works. Open: whether the TWRP kernel (5.15.94,
+  2024) or the disabled vbmeta is the cause.
+
+## One UI 7 vs One UI 9 `devcfg` (analysis on the laptop, 2026-12-23)
+An XDA report says kernels boot again with One UI 7's `devcfg`. The two files
+(CYG1, FZL2) have identical code, including Samsung's uH hypervisor, and the
+same anti-rollback version (1). The differences are configuration:
+- Serial engine `0x12` = `qupv3_se10_i2c` = `i2c@888000` (Samsung's K250A
+  secure element at 0x23) went from the kernel (I2C, FIFO) to TrustZone, with
+  its DMA channel `0x4e`, and a `secure_i2c_dev` / `i2c_device_10` entry was added.
+- One UI 9's `dtbo` gained fragments that disable that bus and `k250a@23`.
+- TWRP V2's own `recovery_dtbo` (and One UI 7's `dtbo`) enable the bus.
+Likely cause of the loop: a kernel that touches the bus is reset by TrustZone.
+Not proven. Upstream's fingerprint stack uses `/dev/k250a`, so the mainline
+device tree probably enables the bus too: check before the first Linux boot.
+`TWRP-gts9p-V2-se10off.img` (only the bus set to `fail`) was flashed to
+`recovery` and **looped the same way**. The full device-tree diff shows that
+Samsung changed three things for One UI 9, all for this bus:
+- `dtbo`: `qupv3_se10_i2c` disabled (K250A becomes a platform device);
+- `dtbo`: `&tlmm qcom,gpios-reserved` gains GPIO 64 and 65 (`0x40 0x41`);
+- base dtb: `gpi-dma@800000 qcom,gpii-mask` `0x3e` -> `0x1e` (channel 5).
+`device/twrp/TWRP-gts9p-V2-tzfix.img` has all three. **Flashed to `recovery`
+on 2026-12-23: TWRP 3.7.1 boots**, screen and adb work (kernel 5.15.94, `abl`
+CYG1, disabled vbmeta accepted). So the old `abl` at K6 runs an unsigned
+recovery, and the cause of the loop is confirmed. The mainline device tree
+needs the same three (`gpio-reserved-ranges` for GPIO 64-65, the GPI channel
+mask, `i2c10` off) before the first Linux boot; `/dev/k250a` will be missing.
+
 ## Not proven
 Anything on real hardware: panel, touch, GPU, Wi-Fi, audio, suspend, and the
 first-boot firmware provisioning, which upstream itself calls a draft.
@@ -31,3 +94,1585 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   logind handle the key).
 - Galaxy Companion's update page and x86/Android subsystems need dnf and will not work.
 - Firmware owned by linux-firmware is overridden from `/usr/lib/firmware/updates`.
+- For One UI 8/9 firmware (TrustZone owns the K250A bus): the boot set's device
+  tree reserves GPIO 64-65 and masks GPI DMA channel 5
+  (`packages/linux-gts9p/patch-bootset.py`), the K250A module `snvm` is removed
+  and blocked, and the fingerprint services are not enabled. Checked off the
+  tablet only.
+- USB: a network gadget for SSH instead of upstream's adb/MTP gadget.
+
+## Installation ZIPs (2026-12-23, built on the laptop, not yet used)
+
+- `tools/make-install-zip.sh` made `device/install/arch-kde-sm-x810.zip` and
+  `split-ufs-sm-x810-android50.zip` with upstream's `configs/twrp/gts9p`
+  installers. Checked on the laptop: image passes `e2fsck`, ZIP hashes match,
+  boot images in the ZIP carry the device-tree patch.
+- Checked read-only on the tablet in TWRP: device `gts9p`, `SM-X810`, sda GUID
+  and `userdata` start (3568128) are what the split script expects; `sgdisk`,
+  `mke2fs`, `e2fsck`, `make_f2fs`, `unzip`, `sha256sum` are present.
+- Not yet seen on the tablet: the split, the install, any Linux boot.
+
+## First Linux boot (2026-12-23, seen on the tablet)
+
+- Split run from TWRP: `userdata` and `linuxroot` 112 GiB each; table backup in
+  `device/split-2026-12-23/`. Install ZIP written and verified by the installer;
+  boot partitions read back equal to the built set; Android's set saved in
+  `/var/lib/gts9u-boot-sets/android` ("One UI 9").
+- Kernel 7.2.9 boots with the patched device tree, no reset. Root on `sda35`,
+  grown to 111G. First boot copied 350 firmware files and restarted by itself.
+- Over USB: gadget `1d6b:0104`, laptop got 10.66.0.19, SSH login as the owner works.
+  `systemctl is-system-running`: running, no failed units.
+- SDDM failed three times starting X and left the console on screen; with
+  `DisplayServer=wayland` (now in the overlay, applied by hand on the tablet) the
+  autologin Plasma Wayland session starts (seen in `loginctl`/`ps`, not yet
+  confirmed on the screen). GPU node present (`adreno`), `DSI-1` connected.
+- Open: on the second boot the USB gadget connected twice and dropped for the
+  rest of that boot (4 min); the third boot is stable. Not tested: Wi-Fi,
+  Bluetooth, audio, touch, sensors, cameras, suspend.
+
+### Hardware survey over SSH, third boot (2026-12-23, on the tablet)
+
+- Plasma Wayland on the panel (owner saw it). EGL renderer `Adreno (TM) 740`.
+- Up: 8 CPUs with cpufreq, 10 GiB RAM, zram; `modem` and `adsp` remoteprocs
+  running (`cdsp` offline); Wi-Fi scan sees 2.4 and 5 GHz networks (not yet
+  connected); Bluetooth powered, scan found devices; touchscreen, Wacom EMR,
+  power/volume keys and vibrator as input devices; battery and USB supplies;
+  backlight; 38 thermal zones; camera subsystem and three relay devices exist
+  (no picture taken); `snvm` not loaded, no `/dev/k250a`.
+- Broken: sound. No card: `qcom/sm8550/Samsung-Galaxy-Tab-S9-Plus-tplg.bin` is
+  missing. Upstream takes it from the SM-X910 release image at build time, not
+  from the tablet, so first boot cannot provide it. `gts9p-speaker-protection`
+  and `ubuntu-gts9u-audio-session@1000` fail as a result.
+- Unknown: sensors (services active, SSC ready; reading them needs the local
+  session), `socinfo` files from the X910 release also absent, cameras, suspend,
+  Wi-Fi connection, clock (no network yet, shows 20 December).
+
+### Sound (2026-12-23, on the tablet)
+
+- With the SM-X910 release's topology installed as
+  `Samsung-Galaxy-Tab-S9-Plus-tplg.bin` (and its `socinfo` files) the card
+  `Samsung-Galaxy-Tab-S9-Plus` appears, speaker protection applies the
+  calibration to all four amplifiers, brownout protection is on, and PipeWire
+  has the `gts9p-speakers` sink and the digital microphones. No failed units.
+  Owner: sound plays from all four speakers.
+- `tools/fetch-ultra-files.sh` fetches both for the image build
+  (`work/ultra-files/`, copied by `rootfs/build-rootfs.sh`). The installed
+  tablet got them by hand; the image in `device/install/` predates this and the
+  SDDM Wayland fix.
+- CPU boost: `cpufreq/boost` is 0 in the balanced profile; upstream enables the
+  3.36 GHz step only in Performance. Not tested.
+
+### Owner checks and follow-ups (2026-12-23, on the tablet)
+
+- Owner: rotation, microphones and the on-screen keyboard work; sleep and wake
+  work (journal: two s2idle cycles, 0 failures).
+- Power key opened the logout dialog; `/etc/xdg/powerdevilrc` now sets it to
+  sleep (overlay and tablet; not yet confirmed by the owner).
+- The lock screen started `fprintd`, which pulled in `ubuntu-gts9u-qcomtee` and
+  `ubuntu-gts9u-fingerprint-secure`; both failed (the `snvm` block held, no
+  reset). Both are now masked (overlay and tablet).
+- Not tested: cameras, GPS, Bluetooth pairing/audio, USB host, DisplayPort,
+  keyboard cover, Performance boost, switching back to One UI.
+
+### More owner tests (2026-12-23, on the tablet)
+
+- Owner: power key sleeps and wakes; a Bluetooth keyboard and mouse pair and work.
+- CPU boost: tuned 2.29 could not set it ("Neither per-policy boost nor
+  intel_pstate no_turbo is available"). With the profiles writing
+  `/sys/devices/system/cpu/cpufreq/boost` instead, Performance gives the prime
+  core 3.36 GHz (read from sysfs). Fixed on the tablet and in `gts9p-device` 5.
+- pacman on the tablet failed (kernel has no Landlock); `DisableSandbox` set on
+  the tablet and in the image build. `snapshot` and `gnome-maps` installed there.
+- USB-C monitor (owner): no picture. The tablet became USB host and power
+  source for 44 s, no device and no DisplayPort alternate mode appeared. The
+  port advertises DP (`port0.0` svid ff01). Cause unknown; the PD log of that
+  attempt was lost (the tcpm debugfs log empties when read).
+- Automatic screen locking is off on the tablet for testing.
+
+### Camera, GPS, pacman sandbox (2026-12-23, on the tablet)
+
+- Camera: Snapshot found no camera. Cause: Arch Linux ARM has no `/usr/lib64`,
+  and upstream's Fedora libcamera looks for its IPA module in
+  `/usr/lib64/libcamera/ipa` ("No IPA found", software ISP not created). With
+  `/usr/lib64 -> lib` (tablet by hand; `gts9p-device` 5) the IPA errors are gone
+  and a PipeWire capture from the rear camera returns real frames (dark: the
+  tablet lay on its back). Not yet seen in an app by the owner.
+- GPS: modem LOC service up, `gts9p-gnssd` tracks while a client is connected,
+  but no position in 40-60 s indoors (0 NMEA sentences). Not tested outdoors.
+- pacman: `DisableSandboxFilesystem` is enough (kernel lacks
+  `CONFIG_SECURITY_LANDLOCK`); the download user and syscall filter stay on.
+- USB-C monitor: works with this tablet under One UI (owner), so cable and
+  monitor are fine. Linux side still undiagnosed.
+
+### USB-C monitor, second attempt (2026-12-23, on the tablet)
+
+- Owner: all three cameras work in Snapshot (with the `/usr/lib64` link).
+- TCPM log of the monitor attempt: the tablet becomes source, PD contract
+  5 V/900 mA, identity `2109:0103`, SVID `ff01`, DP mode entered, Status Update
+  and Configure both acknowledged. Then nothing for 2-29 s until the monitor
+  drops CC and retries (three rounds). `DP-1` stays disconnected, no `msm_dp`
+  message. So the alternate mode is negotiated; what is missing is hot-plug or
+  the link after it. Cause not known.
+- Kernel lockdown is forced to `integrity`, so dynamic debug cannot be switched
+  on. `/var/tmp/dpwatch.sh` on the tablet records the altmode sysfs state.
+- Kernel: upstream builds Linux v7.2.9 with 85 patches (72 files, about 9000
+  added lines), 44 out-of-tree driver files (about 22000 lines) and its own
+  device tree. Mainline and Arch Linux ARM are at 7.4 today.
+- Third monitor attempt, watched over Wi-Fi: DP alternate mode configured
+  (pin assignment C), the monitor keeps `hpd=0`, `DP-1` disconnected. The
+  tablet is power source (its only source PDO is 5 V/900 mA) and the battery
+  discharges at about 1.06 A meanwhile. Open: is the monitor bus-powered and
+  short of power? Reading `/sys/kernel/debug/dri/*/DP-1/*` while disconnected
+  oopses in `msm_dp_test_active_show` (only the reading process dies).
+
+### Evening of 2026-12-23 (on the tablet)
+
+- `gts9p-camera` 0.7.2.53-2 is built from source for Arch (libcamera commit
+  62d4bfc + 16 patches, PipeWire plugin, v4l2-relayd). Installed on the tablet,
+  `/usr/lib64` link removed again: `cam -l` lists the three cameras and loads
+  the tuning files, no IPA error. Owner retest in an app pending.
+- Monitor: after the owner power-cycled the monitor it came up as power source
+  (9 V/2.2 A to the tablet), HPD arrived, picture shown. Owner: wrong
+  resolution/aspect (should be 4K 16:9); replugging did not bring the picture
+  back. The earlier lag and crackling were mine: `drm.debug` was on.
+- Restarting PipeWire logs `fsgen already disabled/unprepared` clock warnings
+  (kernel, audio clock refcount). Sound kept working.
+- Samsung speaker tuning: the vendor partition has `etc/SoundBoosterParam.txt`
+  (text: per-volume-step parametric EQ rows and multiband dynamics rows),
+  `firmware/SoundBoosterParam.bin`, `dax_param.bin`, `etc/dolby/dax-default.xml`
+  and the processing libraries. Private copies for study are on the tablet in
+  `/var/lib/x810-audio-research/` (never to be committed). Not yet interpreted.
+- Speaker tuning source confirmed: `SoundBoosterParam.txt` is read by Samsung's
+  own `lib_SoundBooster_ver1100.so` (EQ, DRC, bass, stereo/mono), not by Dolby
+  (`dax-default.xml`, `dax_param.bin`, separate library). Decoding in progress.
+- Fingerprint, static analysis only (nothing run on the tablet): upstream's
+  flow has Linux carry signed requests between `hwvault` and the K250A, on
+  every fprintd open: impossible here, the bus is TrustZone's. The One UI 9
+  `hwvault` trusted app (from our `apnhlos` backup) contains its own K250A I2C
+  driver and new commands (`KV2_INIT`, `KV1_GET_CRED`, ...) that the One UI 7
+  build (CYG1 firmware archive) lacks. So One UI 9 reads the secure element
+  from the secure side; a Linux path without `snvm` looks possible. Command
+  numbers and call order not yet known.
+- Sleep crash (on the tablet): suspend entry (s2idle) at 21:15:15, no resume
+  logged, fresh boot around 21:44 (owner: it had restarted and stayed off). No
+  crash record: the kernel has ramoops built in but the device tree has no
+  ramoops region. That boot carried an oops from my debugfs read (taint D) and
+  had the monitor attached, so it is not a clean data point. After the reboot
+  `ubuntu-gts9u-panel-coldboot-recover` failed once (`pm_test` cycle timed
+  out); panel state reads On. Upstream reports long s2idle sleeps as reliable.
+- `SoundBoosterParam.txt` is Samsung's own tuning, not Dolby's: it is opened by
+  `lib_SoundBooster_ver1100.so` (effect `soundbooster_plus`); Dolby is the
+  separate `dap` effect with `dax-default.xml`/`dax_param.bin`.
+- Rebuild with today's fixes (build host): `gts9p-device` 1.0.935-5 and the
+  rootfs tarball rebuilt, `rootfs checks passed`, no `/usr/lib64` in the tree,
+  topology file and Wayland SDDM config present. The install ZIP in
+  `device/install/` is still the old one (re-making it issues a new password).
+  On the tablet: `gts9p-device` -5 installed with pacman, tuned restarted.
+- Speaker tuning from Samsung's table (build host only, not yet heard on the
+  tablet): `gts9p-device` 1.0.935-6 ships `gts9p-speaker-tuning`, which reads
+  `SoundBoosterParam.txt` from the vendor partition on the tablet and writes
+  the "Speakers" graph to `/var/lib/gts9p-arch/speakers.conf`. Taken exactly:
+  70 Hz 4th-order high-pass and ten EQ bands per channel (sets A = left,
+  B = right, rows `xLH`/`xLA`). Approximated: dynamics (LSP eight-band
+  compressor for Samsung's twelve-band one, level calibration unverified) and
+  the output limiter. Left out: Samsung's boost for quiet signals, sets C/D
+  (Samsung's library does not read them either), bankstown. Open: which mode
+  and which of the two tables (`.txt` or `firmware/SoundBoosterParam.bin`,
+  whose values differ) One UI really uses; only a look at One UI's log can
+  tell. Format analysis: `device/audio-research/FORMAT-NOTES.md` (private).
+- On the tablet, 22:36: `gts9p-device` -6 installed, `gts9p-speaker-tuning`
+  read the vendor table and wrote the graph; after a WirePlumber restart the
+  `gts9p-speakers` sink carries Samsung's values (s1L +6 dB, 70 Hz high-pass,
+  limiter 0.794) and is linked to the speaker sink. Not yet heard by the owner.
+  pacman -U did not enable the new service on upgrade (enabled by hand).
+- Second long sleep (22:03 to 22:35, clean boot) resumed normally.
+- Owner, on the tablet: speakers sound better with the chain from Samsung's
+  table than with upstream's.
+- Owner, on the tablet (2026-12-24): all three cameras work with the native
+  `gts9p-camera` package; the rear main camera's focus motor clicks audibly.
+- Monitor attempt 5 (on the tablet): monitor (PD identity 2109:0103) attaches
+  as power sink (Rd; Try.SNK saw no Rp), requests 5 V/900 mA, DP alt mode is
+  entered and configured, no HPD follows, DP-1 stays disconnected. A power
+  role swap requested from the tablet (`power_role` = sink) is answered with
+  PD "Wait" every time (5 tries). Logs: `/var/tmp/tcpm-mon3..6.log`.
+- Build host, 2026-12-24: `tools/patch-twrp-tzfix.py` replaces the scratch
+  script; run on the unpacked stock TWRP it reproduces the device trees of the
+  flashed `TWRP-gts9p-V2-tzfix.img` byte for byte and refuses a second run.
+  `gts9p-device` recipe is at pkgrel 7 (enables the speaker tuning service on
+  upgrade); not built yet. `tools/collect-oneui.sh` is written for the next
+  One UI boot and untested until then.
+- Sleep with the monitor attached hangs (on the tablet, owner: three times;
+  journal: boots ending 2026-12-23 21:15:15, 2026-12-24 00:56:45 and 00:59:49
+  each stop at `PM: suspend entry (s2idle)`). In all three the tablet was the
+  USB-C power source with DisplayPort mode configured. The one long sleep that
+  resumed (22:03 to 22:35) had a charger attached instead. Stage of the hang
+  not yet narrowed (`/sys/power/pm_test` would do it).
+- Fingerprint (build host only): owner's One UI 9 patch and probe reviewed;
+  the patch sends HwVault commands 0x2714, 0x2715, 0x2760, 0x2762, 0x277b and
+  the probe 0x2760, 0x2774, 0x2775, 0x277b, all on the allowlist of
+  docs/FINGERPRINT-TODO.md. `gts9p-fingerprint` recipe rewritten to build
+  libfprint and the secure owner from source with the patch (TODO 1).
+- For the next image (build host only, not built, not seen on the tablet):
+  login manager switched from SDDM to `plasma-login-manager`
+  (`plasmalogin.service`; its greeter runs KWin on Wayland with
+  plasma-keyboard, so the SDDM Wayland config is gone; autologin goes to
+  `/etc/plasmalogin.conf.d/`, section `[Autologin]`, read from its 6.8.4
+  source). KDE apps added: plasma-camera, marble-maps, gwenview, okular, kate.
+  `gts9p-fingerprint` builds libfprint and the secure owner from source with
+  the two patches; `check-hwvault-commands` passes in the build.
+- On the tablet, 2026-12-24: `plasma-login-manager` 6.8.4 installed, SDDM
+  disabled (still installed), `plasmalogin.service` started: autologin from
+  `/etc/plasmalogin.conf.d/20-x810-autologin.conf` opened the Plasma Wayland
+  session (journal: "Session started true", kwin_wayland and plasmashell
+  running). Greeter and its on-screen keyboard not yet seen (needs a logout).
+- Build host: `gts9p-fingerprint` 1.94.100.935-1 built from source. In the
+  new binaries the `/dev/k250a` path is gone and the allowlist refusal is
+  present (libfprint and secure owner); the driver's 10 offline tests pass.
+  Differences to the RPM repack: no typelib, adds headers and pkg-config file.
+  Probe built with the same patches (`work/out/el721-kv2-probe`), not run.
+  Read-only on the tablet: `/dev/tee0` exists, `qcomtee` module loaded,
+  `hwvault.b00…` present in `/var/lib/ubuntu-gts9u/fingerprint/firmware`.
+- Fingerprint probe, on the tablet 2026-12-24 (owner's go; monitor unplugged;
+  `qcom_spss_irq` loaded by hand for `/dev/qsee_ipc_irq_spss`): the One UI 9
+  `hwvault` TA loads. `KV2_INIT` fails inside the TA: `star_open` succeeds,
+  then `ese_i2c_send: qsee_i2c_write() failed! Return val = -1`, `grdg_init
+  failed`, `kv2init err -3123969`. `KV2_TEST_I2C` returns 1000. `KV2_GET_INFO`
+  and `KV1_GET_RAMDON` then fail at transport level (result -90). No reset, no
+  kernel messages. Logs: `/var/tmp/kv2-probe.log`, `kv2-probe2.log`.
+  Likely cause (from files, not tested): the chip has no power. Stock One UI 9
+  `dtbo` has `k250a_platform` (`sec_k250a_platform_misc`, status ok) with
+  `1p8_pvdd-supply = pm_v6g_l2`, i.e. Samsung's kernel still switches the
+  1.8 V rail while TrustZone does the I2C; here the removed `snvm` module was
+  the only thing that voted for that rail (PM8550VS-G LDO2, via RPMh).
+- Password logins on the tablet fail in `pam_unix` (wrong password as typed);
+  no faillock entries. The same password works over SSH.
+- Power-only module for the K250A rail: not built. The running kernel
+  (upstream's RPM build) has `CONFIG_MODULE_SIG=y` with a build-time key and
+  lockdown forced to `integrity`, so it refuses modules not signed by that
+  key; there is no kernel-devel package either. Upstream's own driver also has
+  an option to keep the bus's "main"/"dma" clocks on for TrustZone
+  (`CONFIG_SEC_SNVM_I2C_CLOCK_CONTROL`), so clocks may be needed besides the
+  rail. Both need our own kernel build.
+- Build host, 2026-12-24: own kernel build works (`tools/build-kernel.sh`,
+  x86_64 builder `work/kbuilder`, clang 23.1.7): upstream's pinned Linux 7.2.9
+  and patches at clone HEAD, release name `7.2.9-x810`, own module signing key
+  (stays in `work/kbuilder`, never published). Config equals the running
+  kernel's except compiler version. 64 upstream modules without `snvm`, plus
+  `gts9p_k250a_power` (rail only: PM8550VS-G LDO2 via RPMh, no bus/pin/reset
+  access). Boot set by upstream's script: `init_boot` and `dtbo` byte-identical
+  to the installed ones, vendor ramdisk content identical, device tree is
+  upstream HEAD's (120 bytes larger than the installed one) with the One UI 9
+  fix applied and verified. Result in `work/kernel-own`. Not on the tablet.
+- On the tablet, 2026-12-24: own kernel `7.2.9-x810` installed (owner's go;
+  `gts9p-kernel-install` wrote `boot` and `vendor_boot`, previous images in
+  `/var/lib/gts9p-kernel/previous` and in `work/new` on the laptop; modules
+  copied by hand to `/usr/lib/modules/7.2.9-x810`, old `7.2.9-dirty` tree
+  kept). Boots: Plasma, Wi-Fi, three cameras listed. The larger device tree is
+  accepted by the bootloader.
+- Fingerprint probe with `gts9p_k250a_power` loaded (rail on, 1800 mV): the
+  secure element answers. `KV2_INIT` returns 0, `KV2_GET_INFO` returns 0 with
+  chip string `S3K250A_REV2` and "initialized=1, i2c_connected=1". So power
+  was the missing piece; bus clocks are not needed. `KV2_TEST_I2C` still
+  returns 1000 (meaning unknown). `KV1_GET_RAMDON` comes back with status 0
+  and size 0: no nonce, to be looked at before the driver can work. Log:
+  `/var/tmp/kv2-probe3.log`. fprintd and the secure owner not started yet.
+- Fingerprint probe, on the tablet 2026-12-24, further runs on `7.2.9-x810`:
+  a second probe run without cycling the rail fails in `KV2_INIT` ("failed to
+  receive response", -5); after `rmmod`/`modprobe gts9p_k250a_power` (rail
+  off/on) it works again. So the element wants a power cycle per session, as
+  upstream's driver did (the probe also never sends `KV2_DEINIT`; which of the
+  two matters is open). After a power cycle `KV1_GET_RAMDON` returns status 0
+  and a 32-byte nonce, with only hwvault loaded (no keymaster/SPU setup) - but
+  under tag `0x0200000b`, not `0x0200000a`: patch
+  `0003-el721-qtee-kv1-nonce-reply-tag.patch` (package pkgrel 2, not rebuilt).
+  Not tested: `KV1_GET_CRED` (whether the stored credential survived the
+  factory reset), fprintd, the secure owner. Logs `/var/tmp/kv2-probe[345].log`.
+- Fingerprint probe, deinit test on the tablet 2026-12-24 (`el721-kv2-probe
+  deinit|reinit`, logs `/var/tmp/kv2-deinit/`): `KV2_DEINIT` returns 0 but
+  does not replace a rail cycle. After INIT ... DEINIT the next `KV2_INIT`
+  fails with -3123969 ("failed to receive response"), in the same process and
+  in a new one; only switching the rail off and on makes INIT work again.
+  One INIT per power-on, so the secure start cycles the rail once per boot
+  (`packages/gts9p-device/fingerprint-oneui9.py`, not yet in the package).
+- On the tablet, 2026-12-24: kernel `7.2.9-x810` built from upstream clone
+  HEAD (935) LOSES THE STORAGE around the automatic suspend/resume cycle that
+  `ubuntu-gts9u-panel-coldboot-recover` runs 6 s into every boot. Six boots of
+  it: four ended at "PM: suspend entry (s2idle)" (journal stops; console then
+  shows `I/O error, dev sda ... (READ)`, `sd 0:0:0:0: PM: failed to suspend
+  async: error -5`, `EXT4-fs (sda6): unable to read superblock`, repeating;
+  owner's photo, forced restart needed), two passed. The old kernel (upstream
+  RPM 931) never did this. Not caused by the fingerprint services: it happens
+  before anything of theirs starts, and also happened on the very first boot
+  of this kernel (unnoticed, the tablet restarted by itself). 931..935 in
+  upstream adds experimental patches (`pcie-qcom-drv-idle`,
+  `ath11k-drv-idle-test`, `msm-dpu-idle-release`) and upstream never released
+  a kernel at 935. `tools/build-kernel.sh` now builds commit aee26e6 (release
+  931) by default. Until replaced: sleep is inhibited on the tablet
+  (`x810-no-sleep` unit), the two fingerprint units are masked again.
+- On the tablet, 2026-12-24 (kernel 7.2.9-x810, read-only): CPU scaling is
+  complete. `qcom-cpufreq-hw` + `schedutil` on three policies (cpus 0-2,
+  3-6, 7; 16/20/20 steps), energy model present for all three ("EM: created
+  perf domain", 16/20/21 states with power and cost), `sched_energy_aware=1`,
+  capacities 195/578/1024, `psci_idle` with WFI and cpu-sleep in use, cooling
+  devices for the three policies and the GPU. Boost (3.36 GHz on cpu7) is off
+  in tuned's balanced profile by design. `tuned` + `tuned-ppd` provide the
+  power-profiles interface Plasma uses (three profiles offered).
+  Not tested: throttling under sustained load.
+- On the tablet, 2026-12-24 ~03:10: own kernel `7.2.9-x810` rebuilt from
+  upstream commit aee26e6 (release 931) installed over the bad one (owner's
+  go; `boot`, `vendor_boot`; device tree byte-identical to the RPM kernel's).
+  Five reboots in a row: every boot completed the automatic suspend/resume
+  cycle, 0 storage errors, 0 failed units, each shutdown clean. Normal sleep
+  and wake not yet tried on it. Power module loads on it (same rail message).
+- Power profiles: decided 2026-12-24 to stay on `tuned` + `tuned-ppd`
+  (power-profiles-daemon 0.30 has no driver here: only intel_pstate,
+  amd_pstate and ACPI platform_profile, which the kernel refuses without
+  ACPI; it would offer two profiles and set nothing). `tuned-gui` left out
+  through pacman `NoExtract` (rootfs/build-rootfs.sh, checked in
+  check-rootfs.sh); removed by hand on the tablet, profiles still served.
+- Research, 2026-12-24 (web and mainline git, nothing tested here): mainline
+  is 7.4; 7.2.y has left kernel.org's supported list. 7.4 carries the
+  upstream form of the UFS lane-clock patch, DP fixes (debugfs NULL
+  dereference matching our oops, HPD serialisation, link-bandwidth check that
+  may explain the wrong monitor resolution), a7xx suspend fixes. Unmerged
+  Qualcomm postings (qualcomm-linux/kernel-topics, `tech/bus/usb/all`) cover
+  dwc3 in DisplayPort-only pin assignments and role switches during s2idle:
+  candidates for the sleep hang with the monitor attached. Iris video decode
+  exists for SM8550 in mainline; needs the tablet's own `vpu30_4v.mbn` and
+  the DTS nodes upstream disabled. Samsung's open-source kernel archive for
+  SM-X810 stops at Android 16 (X810XXS6DZB6); none for One UI 9.
+- On the tablet, 2026-12-24: sleep and wake work on the rebuilt `7.2.9-x810`
+  (owner; without the monitor).
+- Build host, 2026-12-24: Galaxy Companion for Plasma (`companion-kde/`,
+  PySide6 + Kirigami over upstream's unmodified logic) has every page that
+  applies here: Home, S Pen, Cover keyboard, Sound & vibration, System,
+  Dualboot, Fingerprint, Battery, Sensors, Developer. 148 tests against a
+  fake tablet pass; every page loads offscreen at three sizes. Packages
+  built: `galaxy-companion-kde` 0.1.0-1 and `galaxy-companion-gts9p`
+  1.0.1.151-2 (GTK launcher `NotShowIn=KDE`). Nothing of it seen on the
+  tablet. Known GNOME-only parts of upstream's session service are listed in
+  companion-kde/README.md (notification vibration, adb lock-state check,
+  pen dock panel, default key targets, factory reset).
+- On the tablet, 2026-12-24: `galaxy-companion-kde` 0.1.0-1 and
+  `galaxy-companion-gts9p` 1.0.1.151-2 installed (plus `pyside6`). The new
+  window starts headless (offscreen) without messages and upstream's session
+  service `galaxy-companion-hardware` is active. Not yet opened on screen.
+- Build host, 2026-12-24: `galaxy-companion-kde` 0.1.1-1: Dualboot asks
+  before every system switch and special restart (upstream asks nothing
+  beyond the polkit password), and the factory reset row shows only where
+  its helper can work (`/usr/libexec/gnome-initial-setup` present: not on
+  this image). 152 tests pass; dialog looked at in offscreen screenshots.
+  Not yet on the tablet (0.1.0-1 is installed there).
+- Build host, 2026-12-24: kernel as a patch series on mainline **v7.4**
+  (`87b69755cfd3`, checked against kernel.org): `packages/linux-gts9p/patches`
+  (90 patches: 85 port, 1 ours, 4 Qualcomm), `packages/linux-gts9p/config`,
+  built by `tools/build-kernel-series.sh` from a pristine checkout (run once
+  from scratch: 90 patches applied, tree `b5c203b8ee91`, zero errors, the 65
+  modules of the 7.2.9 set, all signed sha512). The series was first made on
+  v7.2.9 and proven equal to upstream's prepared tree except for the K250A bus
+  driver (left out) and patch backups; its device tree there is byte-identical
+  to the one running on the tablet. Rebase: 6 port patches dropped because
+  v7.4 has them (UFS lane clocks, fastrpc init order, lpass-va-macro idle
+  clocks, GENI serial sleep, GENI I2C cancel, q6v5 handover IRQ), 12 conflicts
+  resolved, 5 adapted to new interfaces (details in patches/README.md and the
+  commit messages). Qualcomm picks in: dwc3 VBUS override deferral, dwc3 UTMI
+  clock on resume, dwc3 UTMI as PIPE clock (one `goto` replaced, the original
+  does not compile with clang), ath11k halt on failed WoW resume. Left out:
+  "dp: skip external DP detection when PHY is off" (v7.4's detect already
+  powers the PHY; the pick would stop the port's retry after a failed init).
+  Device tree 184924 bytes (+2169, all from mainline's sm8550/pmk8550
+  changes); One UI 9 properties now come from source (0086):
+  `gpio-reserved-ranges = <36 4 64 2>`, `dma-channel-mask = <0x1e>` on
+  `dma-controller@800000`, `i2c@888000` disabled; `patch-bootset.py` would
+  change nothing. Config changes worth knowing: Android binder is gone from
+  mainline's C code (Rust only; unused here), `CRYPTO_DEV_QCOM_RNG` renamed
+  and not carried over (was not installed), `ARCH_MMAP_RND_BITS` 18 -> 28.
+  Boot images made with `tools/bundle-kernel.sh` in `work/kernel-74`
+  (`7.4.0-x810`; `init_boot` and `dtbo` identical to the installed ones).
+  **Not booted: nothing of 7.4 has run on the tablet.**
+- On the tablet, 2026-12-24: **`7.4.0-x810` runs** (series build of
+  `work/kernel-74`, installed with `gts9p-kernel-install`: `boot`
+  `26e5076f3689ef70`, `vendor_boot` `cc16a9e3ea33f29d`, read back; the
+  7.2.9-x810 images are in `/var/lib/gts9p-kernel/previous` and in
+  `work/kernel-own`). Five boots: all reached Plasma with Wi-Fi connected,
+  Bluetooth powered, three cameras listed, `io-errors=0`, clean shutdowns.
+  Boots 2-5: boot-time sleep cycle completed, no failed units. Boot 1: the
+  cycle was refused (`hci_uart_qca: qca_suspend returns -110`, "SSR or FW
+  download time out"), so `ubuntu-gts9u-panel-coldboot-recover` failed; the
+  cycle starts ~0.3 s into the Bluetooth firmware download on every boot of
+  both kernels and the driver waits 3 s for it, so this is a race that was
+  already there; seen once, not explained why that boot was slower. A test
+  cycle by hand (`pm_test=platform`) passed. Also checked: lockdown
+  `integrity`, `gts9p_k250a_power` loads and switches the rail, cpufreq and
+  GPU devfreq present, charging reported, speaker PCM runs for a test sound
+  without kernel messages (not confirmed by ear). New kernel messages versus
+  7.2.9, all expected from the rebase: PCIe "Reusing PERST# from Root Complex
+  node", "iommu-map has 4-cell entries", `geni_se_qup` probe deferral, one
+  ath11k "msdu_done bit in attention is not set". Not yet tried on 7.4:
+  real sleep/wake, external monitor, touch/pen, sound by ear, camera
+  pictures, Bluetooth devices, the fingerprint path.
+- On the tablet, 2026-12-24, 7.4.0-x810: the errors on screen during boot are
+  `geni_i2c a90000.i2c: error turning SE resources:-13`: the touchscreen
+  (`stm-fts1ba90a`, the only device on that bus) raises its IRQ while the bus
+  is suspended in the boot-time sleep cycle and the handler retries without
+  end. 14755 and 9481 lines in two of five 7.4 boots (none in the other
+  three), 219 in one 7.2.9 boot of last night: not new with 7.4, but far
+  more lines. The cycle then takes 2-3 s longer. Ordinary sleeps are not
+  affected (`gts9p-sleep-power` has set `sleep_power_off` by then; no such
+  line after the boot cycle). Fix written as series patch 0087 (IRQ off
+  between suspend and resume); built, not yet on the tablet.
+- On the tablet, 2026-12-24, 7.4.0-x810: owner reports that waking is sometimes
+  very slow. Not reproduced: three timed sleeps (`rtcwake -s 15`) each woke
+  on time (18.1, 18.9, 19.0 s per cycle, about 2.7 s of that awake), clocks
+  correct afterwards; the one power-key sleep in the log lasted 2 s and the
+  panel was back 0.5 s after the kernel resumed. The time between a key
+  press and the kernel waking is not visible in the log.
+- On the tablet, 2026-12-24: Dualboot called the Linux system "Ubuntu": the
+  saved set is named `ubuntu` and `galaxy-companion-boot-capture.service`,
+  which records the running system's name, was never enabled (none of the
+  four Companion system services were: `gts9p-device`'s install script
+  enables the preset units before the Companion package brings them).
+  Enabled by hand: boot-capture, charge-limit, spen-pairing; the set now
+  reads "Arch Linux ARM". Not enabled: factory-reset (needs GNOME's setup).
+  The charge-limit daemon also applied the stored "double tap to wake: on"
+  (`/var/lib/galaxy-companion/double-tap.json`, written 01:26). In the
+  packages: `galaxy-companion-gts9p` 1.0.1.151-3 with an install script
+  (built, not installed), a check in `rootfs/check-rootfs.sh`.
+- On the tablet, 2026-12-24: `/var/lib/gts9u-boot-sets` and the images in it
+  were world-writable (created by upstream's installer in the recovery).
+  Set to 755/644 root by hand; `gts9p-device` gets a tmpfiles rule
+  (`gts9p-boot-sets.tmpfiles`, package -7 not built yet).
+- On the tablet, 2026-12-24: Plasma shows battery health 0 %. The SM5714
+  driver reports `charge_full_design` (9800 mAh) but no `charge_full`,
+  `charge_now` or `cycle_count`, on 7.2.9 as on 7.4, so UPower has no
+  energy figures. Upstream lists health and cycles as not available. The
+  figure is missing, not measured.
+- On the tablet and from source, 2026-12-24, battery health: Samsung's
+  SM5714 fuel gauge driver (public copy in LineageOS
+  android_kernel_samsung_sm7325, `drivers/battery/fuelgauge/sm5714_fuelgauge`)
+  reads three more words through the same memory window the port uses for
+  the charge level: `0x46` ageing estimate (x100/2048 = %), `0x8b` Samsung's
+  own health figure "ASOC" (low 7 bits, starts at 100 and is stepped down by
+  Samsung's driver), `0x87` an 8-bit cycle counter; `0x79` is the capacity
+  parameter. Read on the tablet (read-only, three identical passes; charge
+  level word read the same way gave 99.95 %): ageing `0x05b3` = 71 %, ASOC
+  `0x64` = 100 %, counter 2, capacity `0x4a59`. The stock dtbo has
+  `q_max_table = <0x4a59 0x4a01 0x49aa 0x4952 0x4401>` for the cycle bands
+  0 / 300 / 400 / 700 / 1000 and `battery_full_capacity` 9800 mAh: One UI
+  left the gauge in the first band (fewer than 300 cycles by Samsung's own
+  count). Counter 2 with ASOC 100 looks like a gauge that was reset not
+  long ago, so neither 71 % nor 100 % is established as this battery's
+  health; the lifetime cycle count is kept by Samsung's battery service, not
+  the gauge. `tools/collect-oneui.sh base` now also collects One UI's
+  battery health figures for comparison. Nothing changed in the driver yet.
+- Build host, 2026-12-24: series with 91 patches (0087 touchscreen IRQ)
+  built from scratch by `tools/build-kernel-series.sh` with the key in
+  `work/keys` (same signer as the modules on the tablet, serial `58:6C:95:22`);
+  boot set in `work/kernel-74-r2`: `boot` `c7c41b98a5d3c8c0`, `vendor_boot`,
+  `init_boot`, `dtbo` and the device tree identical to the installed set.
+  Not on the tablet.
+- On the tablet, 2026-12-24: the 91-patch build is installed (`boot`
+  `c7c41b98a5d3c8c0` written and read back; other partitions unchanged;
+  `/var/lib/gts9p-kernel/previous` now holds the first 7.4 `boot`, the
+  7.2.9 set is in `work/kernel-own`). Three boots: sleep cycle completed,
+  no `error turning SE resources`, `io-errors=0`, no failed units, Wi-Fi,
+  Bluetooth, cameras present, Companion services active, no IRQ warnings.
+  Whether a touch during the boot cycle is now harmless was not provoked
+  on purpose. `galaxy-companion-gts9p` 1.0.1.151-3 installed.
+- On the tablet, 2026-12-24, 7.4.0-x810 with patch 0087: touch and pen work
+  after sleep and wake (owner).
+- Build host, 2026-12-24: `linux-gts9p` 7.4.0-1 packages the series build
+  (`work/kernel-series`, same `boot` image as on the tablet); it no longer
+  repacks upstream's RPM kernel. Its install step now writes only its own
+  kernel version. Built; not installed with pacman on the tablet (the same
+  files are there by hand). docs/BUILDING.md has the kernel steps.
+- On the tablet, 2026-12-24, 7.4.0-x810 (91 patches): two sleeps by power
+  key (6 s and 4.5 min), both wakes quick (owner); display back 0.5 s after
+  the kernel resumed, no errors. The occasional very slow wake reported on
+  the first 7.4 build has not been seen again and was never caught in a log.
+- On the tablet, 2026-12-24, boot-time panel cycle and Bluetooth: the cycle
+  collided with a Bluetooth firmware load on every boot.
+  `ubuntu-gts9u-bluetooth-address` sets the controller's address about 6 s
+  into the boot, the kernel then loads the controller's firmware again, and
+  the cycle started 0.4 s into that load: it then took 3.9 s, and on one boot
+  in six was refused (`qca_suspend returns -110`). Ours:
+  `gts9p-wait-bluetooth` (ExecStartPre drop-in of the cycle unit, in
+  `gts9p-device`) holds the cycle until the address unit has ended, 10 s at
+  most. Seven boots with it: waited 2.0 s each time, cycle 0.8 s, no
+  Bluetooth error, unit result success, login manager started at 11.9-13.2 s
+  (before: 13.8-14.1 s).
+- On the tablet, 2026-12-24, Bluetooth off after boot: Plasma (bluedevil)
+  saves the controller's power state when the session ends and restores it at
+  login; bluetoothd switches the controller off as it stops. Both stopped at
+  the same moment at shutdown, and one shutdown recorded "off", after which
+  Bluetooth stayed off on every boot. Ours: drop-in
+  `bluetooth.service.d/20-gts9p-stop-order.conf` (`Before=
+  systemd-user-sessions.service`, so the daemon stops after the sessions).
+  Three boots with it: Bluetooth powered each time, state saved as on.
+- On the tablet, 2026-12-24, USB-C monitor on 7.4.0-x810 (owner: no
+  picture): as on 7.2.9. First attach: the monitor answered none of 31
+  Source_Capabilities messages in 5 s. Next two: contract 5 V/900 mA with the
+  tablet as source, DisplayPort mode discovered, entered, Status Update and
+  Configure acknowledged, then no hot-plug signal, `DP-1` disconnected, the
+  monitor drops the connection after 12 s. Log:
+  `device/logs/tcpm-monitor-7.4.0-2026-12-24.log`.
+- `gts9p-screen-corners` 0.1.0-3 (ours, new): rounded corners for the
+  built-in screen, four masks on KWin's overlay layer (QML with
+  layer-shell-qt, drawn without the GPU, 23 MB), radius 32 panel pixels,
+  started with the graphical session. On the tablet: running, masks in all
+  four corners of a screenshot. Not yet judged by the owner; lock screen and
+  login screen not checked; not yet started by a login (installed into the
+  running session). Samsung's own radius is not known yet.
+- `tools/collect-oneui.sh display` (new, untested until the One UI boot):
+  panel identity and white point, Samsung's colour engine (mDNIe), brightness,
+  display files in /efs (read only), colour settings, corner radius. The
+  stock `vendor_boot` on the laptop contains Samsung's panel driver with its
+  mDNIe tables for this panel (strings only seen, not extracted).
+- On the tablet, 2026-12-24, error text early in the boot (owner): 45
+  error-level kernel lines per boot, all of them shown on the text console
+  because upstream's command line has `loglevel=3` before `quiet` (the later
+  one wins: level 4) and no boot splash is installed here. None is a fault:
+  reserved-memory regions declared twice (device tree and Samsung's
+  bootloader), the bootloader's register state, a clock driver that is tried
+  again later, Bluetooth and audio DSP started before the root file system
+  has their firmware, display before GPU; later the speaker amplifiers'
+  controls registered twice (24 lines) and a few DSP service messages.
+  Build host: `packages/linux-gts9p/cmdline.txt` (ours: `quiet loglevel=3`,
+  no splash options), used by `tools/bundle-kernel.sh`; boot set in
+  `work/kernel-74-r3`: `vendor_boot` `eeb3af3ca08be583` (285 bytes differ),
+  `boot`, `init_boot`, `dtbo` and modules identical to the installed set.
+  Not on the tablet.
+- Build host, 2026-12-24: `gts9p-device` 1.0.935-7 built (wait helper, stop
+  order, boot-sets permissions, speaker tuning service). On the tablet its
+  new files are installed by hand, not the package.
+- On the tablet, 2026-12-24: `vendor_boot` `eeb3af3ca08be583` (our command
+  line) written and read back; the previous one (`cc16a9e3ea33f29d`) is in
+  `/var/lib/gts9p-kernel/previous` and `work/kernel-74`. Four boots: console
+  level 3, no kernel message at that level or worse, panel cycle success,
+  Bluetooth on, Wi-Fi, cameras, no failed unit; the screen corners service
+  was started by each login. Owner: one line left on screen. It is
+  `gts9p-initramfs: root LABEL=UBTS9U_UFS is /dev/sda35; starting the system`
+  (read from `/dev/vcsa1` before the login screen), printed by upstream's
+  initial ramdisk in `init_boot`; left as it is until the boot splash.
+  `linux-gts9p` 7.4.0-2 packages this boot set.
+- On the tablet, 2026-12-24, once in the boots checked (the first after the
+  `vendor_boot` write): ten `arm-smmu 15000000.iommu: Unhandled context
+  fault` for stream 0x1c00 (the display controller) at addresses inside the
+  bootloader's splash picture, while the IOMMU groups were set up. The display
+  came up normally. Not seen in five other boots.
+- On the tablet, 2026-12-24, memory (owner: Info Center shows 10.3 GiB):
+  `MemTotal` 10818824 kB. The bootloader's memory map has 11.75 GiB of the
+  12; the device tree sets 1287 MiB aside in 65 regions that Linux must not
+  use (modem 264+51, Samsung's crash-dump region `sec-qcom-rdx` 173,
+  TrustZone apps 138, audio/sensor DSP 90, two hypervisor VMs 75+72, compute
+  DSP 70+32, Samsung's `uh` 58, splash 43, ...), the kernel takes the rest.
+  One UI's own figure is not known; `tools/collect-oneui.sh base` now
+  records it.
+- On the tablet, 2026-12-24 (owner): the rounded screen corners work; at 32
+  pixels they look larger than One UI's. Take Samsung's radius from the One
+  UI boot (`tools/collect-oneui.sh display`, `corners.txt`) and set it in
+  `gts9p-screen-corners.service`.
+- 2026-12-24, preparing the One UI boot (nothing written): the switch tool's
+  own checks on the tablet say the Android set is complete (`boot`,
+  `vendor_boot`, `dtbo` stock FZL2, `init_boot` Magisk's) and the running
+  Linux set is saved; `recovery` is the tzfix TWRP, `vbmeta` the disabled
+  one, `userdata` an empty f2fs. One UI has not been started since `vbmeta`
+  was disabled and the storage was split. New, untested:
+  `tools/oneui-boot-set.sh` (from rooted One UI over adb: write the Linux
+  set, or TWRP to `recovery`, checked and read back). The collection also
+  reads One UI's memory figures and the fingerprint reader's optical data
+  file (`/data/vendor/biometrics/meta`).
+- 2026-12-24, my mistake: a wrongly piped command sent three wrong sudo
+  passwords; the tablet locked the account (pam_faillock, three failures,
+  ten minutes) until the owner rebooted it.
+- Upstream, 2026-12-24: Galaxy Companion 1.1.0 (RPM 1.1.0-166, Dualboot APK
+  1.1.0 for Android), `gts9p-device` 982, kernel 981. New: gyroscope rows,
+  touch sensitivity, idle refresh rate (GNOME), fingerprint optical data
+  handling, bug report. Our packages still repack 1.0.1-151 / 935.
+- On the tablet, 2026-12-24: Android's saved boot set written by
+  `galaxy-companion-boot-switch android` (all four verified by the tool and
+  read back again: `boot` `156764e5faf87300`, `init_boot` `5031c8b5128c0b25`,
+  `vendor_boot` `1bd7a7611f7ef0a8`, `dtbo` `72d1e6f890c313fb`); rebooted
+  towards One UI. First use of the Linux-side switch on this tablet.
+- One UI 9 on the tablet, 2026-12-24 (first start since the split; data in
+  `device/oneui-2026-12-24/`, never to be committed): boots with the
+  disabled `vbmeta`, fresh setup, root after installing Magisk's app. As
+  expected it replaced TWRP: `recovery` now `ce29b08ea241cbb7` (stock FZL2).
+  Upstream's `gts9p-keep-twrp` Magisk module installed (active from the next
+  One UI start). Collected so far: `base`, `display`, `audio` (with a test
+  signal playing: all four amplifiers on, `AMP PCM Gain` 19 dB, `Amplifier
+  Mode` SPK, `Digital PCM Volume` 817).
+  - Corners: One UI's radius is 28 pixels on all four corners
+    (`gts9p-screen-corners` 0.1.0-4 now defaults to 28; not built yet).
+  - Memory: One UI has `MemTotal` 11454088 kB, Linux 10818824 kB: 620 MiB
+    less under Linux. Not analysed yet.
+  - Battery: One UI reports `fg_asoc` 100 and `battery_cycle` 60.
+  - Display: no per-tablet calibration file in `/efs`. Samsung's tuning is
+    per panel model: `/vendor/etc/display/qdcm_calib_data_GTS9P_ANA38407_
+    AMSA24VU05.json` (modes Native, P3, sRGB, OEM_VIVID and HDR variants, each
+    with gamut, gamma and matrix tables for Qualcomm's display processor),
+    copied. One UI runs `screen_mode_setting` 4, mDNIe `AUTO_MODE`. Several
+    files in `/sys/class/lcd/panel` run panel self-tests when read: the
+    script reads a fixed list only.
+  - Fingerprint: `/data/vendor/biometrics/meta/egoptbds.dat` (1204124 bytes)
+    and `calib.dat` (500000 bytes) exist without any enrolment; copied.
+  - Script fixes found on the way: One UI calls the device `gts9pwifi`;
+    `adb exec-out` needs the command as one string.
+- One UI, 2026-12-24, monitor: the monitor shows a picture under One UI
+  (owner). It takes the only USB-C port, so nothing could be read live, and
+  One UI's kernel log holds only about 40 s: the connection's start was gone
+  when the cable was back. `collect-oneui.sh monitor-arm` now starts a
+  recorder on the tablet (follows the kernel log, waits for DisplayPort,
+  reads the state while the picture is shown); `monitor` fetches it.
+- One UI, 2026-12-24, monitor, recorded on the tablet with `monitor-arm`
+  (`device/oneui-2026-12-24/monitor/`): what One UI does until the picture
+  is there, about 5 s after attach:
+  1. The tablet attaches as power source and USB host, enters DisplayPort
+     alternate mode (monitor 2109:0103), pin assignment C (4 lanes). HPD is
+     low at that point.
+  2. 0.7 s later the monitor takes over VCONN (VCONN swap), 0.7 s after that
+     it asks for a power role swap; the tablet accepts both
+     and becomes the sink (5 PDOs offered, it takes 9 V / 3 A).
+  3. 0.3 s after the swap the monitor raises HPD.
+  4. Link: the monitor offers 8.1 Gbit/s per lane, Samsung's driver caps it
+     at 5.4 (HBR2), 4 lanes, training passes first time. The picture is
+     2560x1440@60, 30 bpp: 3840x2160@60 is rejected by Samsung's mode
+     policy (`prf:3840x2160@60hz ... dex:2560x1440@60hz`), not by the link.
+     HBR2 on 4 lanes carries 17.28 Gbit/s, 4K60 at 24 bpp needs 14.26.
+     Owner: with Good Lock's experimental setting One UI does show 4K on
+     this monitor, so 4K60 is a valid target for Linux.
+  Under Linux the tablet stays the power source and HPD never comes (see
+  the 7.4 entry above). Working assumption, not tested: this monitor raises
+  HPD only once it is the power source, and our kernel never completes the
+  power role swap. Next step is on the laptop: compare with the tcpm log.
+- Back to Linux from One UI, 2026-12-24, on the tablet: `tools/oneui-boot-set.sh`
+  used for the first time. `check`, then `linux` (all four partitions written,
+  read back after dropping the page cache), then `recovery` with the tzfix
+  TWRP (`9e25e8c6503d57ae`); independent read-back matched. `adb reboot`:
+  Linux 7.4.0-x810 answered on SSH after about 20 s, system `running`, no
+  failed units, panel cycle done, Bluetooth powered, corners service active.
+  Also collected before leaving: `camera` (rear camera open, started from the
+  laptop) and `battery-gauge.txt`. One UI keeps its cycle count in
+  `/efs/FactoryApp/batt_discharge_level` (6089, shown as 60 cycles) and its
+  health in `/efs/FactoryApp/asoc` (98); the gauge chip itself reports
+  `fg_cycle` 0 under One UI as well. `gps` not collected (needs network).
+- `gts9p-screen-corners` 0.1.0-4 (radius 28, One UI's value) built and
+  installed on the tablet; service restarted with radius 28. Look of it not
+  yet confirmed by the owner.
+- Corners, 2026-12-24, on the tablet: screenshot measured after 0.1.0-4: the
+  masks are 28 pixels (about 111 fully black pixels per top corner; a
+  32-pixel mask would have about 170). Owner sees no change: the step is
+  4 pixels, 0.3 mm. One UI's SurfaceFlinger has no corner layer at all, so
+  One UI does not round in software; `/sys/class/lcd/panel/self_mask*`
+  suggests the panel's own mask does it (not verified), and its real shape
+  need not be the 28 the framework reports.
+- Monitor, analysis of the Linux log against One UI's sequence (laptop, not
+  yet tested): under Linux the monitor never sends VCONN_Swap or PR_Swap
+  after DisplayPort is configured. The contract is PD 3.0, where a sink may
+  only start a message sequence while the source shows Rp 3.0 A
+  ("SinkTxOK"). TCPM asks for that (`cc:=5`), but `sm5714_usbpd_set_cc()`
+  puts the same fixed Rp on the wire for every request (`otg_rp`, default
+  stock Rp80), so the monitor is never allowed to ask. Test prepared on the
+  tablet: `otg_rp=2` (Rp330) set at runtime, TCPM log recorded to
+  `/var/tmp/tcpm-monitor.log` by the transient unit `x810-tcpm-log`.
+- Monitor, 2026-12-24, on the tablet, 7.4.0-x810 with `otg_rp=2` set at
+  runtime (Rp330 for every Rp request): **picture, 3840x2160@60** (owner;
+  `DP-1` connected, mode 3840x2160@60 current). TCPM log
+  (`device/logs/tcpm-monitor-otg_rp2-2026-12-24.log`): DisplayPort configured,
+  VCONN_Swap from the monitor 0.7 s later, PR_Swap 0.7 s after that, Attention
+  (HPD) directly after the tablet became sink: One UI's sequence. The tablet
+  then charges from the monitor at 9 V / 2.22 A. The analysis above is
+  confirmed. Proper fix: patch 0092 (Rp330 only when TCPM asks for RP_3_0),
+  series tree `4574d8430f620fd62469f3cc9a83f6b52f9662a9`; not built or run
+  yet. `otg_rp=2` stays until the next reboot.
+- 4K at 120 Hz over USB-C (analysis, 2026-12-24): not available on either
+  system. The mode needs a 1188 MHz pixel clock; mainline's
+  `DP_MAX_PIXEL_CLK_KHZ` is 675000 and Samsung's driver logs the same limit
+  (`3840x2160@120hz | NG | max: 675000 cur:1188000`). On the tablet Linux
+  lists 3840x2160 up to 60 Hz, 2560x1440 up to 144 Hz and 1920x1080 up to
+  144 Hz for this monitor.
+- Memory, analysis of One UI's live device tree against ours (laptop,
+  2026-12-24): One UI maps 503 MiB as `no-map` and keeps 896 MiB as reusable
+  (CMA) regions that count as memory; our tree has 1230 MiB `no-map` and no
+  CMA region. The fixed regions ours has and One UI's tree does not have at
+  those addresses: `ta-region` 138, `trust-ui-vm-region` 75, `oem-vm-region`
+  72, `cdsp-secure-heap-region` 70, `hyp-ext-tags-region` 41,
+  `tz-tags-region` 39 MiB (435 MiB together; they come from mainline's
+  `sm8550.dtsi`). That is most of the 620 MiB gap. Not changed: the firmware
+  may use these ranges (trusted apps load into the TA region), so giving
+  them to Linux needs its own test.
+- Monitor, bug found by the owner, 2026-12-24, on the tablet (7.4.0-x810,
+  `otg_rp=2`), logs in `device/logs/dp-only-external-*`:
+  1. "External display only" in Plasma: monitor solid blue, tablet panel
+     dark. Kernel: `dpu_encoder_phys_vid_wait_for_commit_done: vblank
+     timeout` on the DisplayPort encoder for every commit (42 in 17 s). With
+     both outputs on, the same monitor showed a picture.
+  2. Unplugging in that state: `wait disable failed` on DisplayPort, the
+     panel comes back with static, then a picture, and from then on every
+     commit to the panel waits for a timeout (`ctl start interrupt wait
+     failed`, `wait for commit done returned -110`, DSI error status c/d):
+     Plasma is very slow although the processors are idle.
+  3. Switching the panel off and on through Plasma (DPMS) does not clear
+     it. Resource state afterwards looks normal (panel on crtc-0, mixers
+     0/1, ctl 0). Not analysed further yet; a reboot clears it. Until fixed:
+     do not use "external only".
+- Kernel with patch 0092, 2026-12-24: built from scratch (92 patches, tree
+  `4574d8430f620fd62469f3cc9a83f6b52f9662a9`), boot set in
+  `work/kernel-74-r4`: only `boot` differs from the installed set
+  (`d0531ba91d410d7a`); the kernel's BTF is byte-identical to the previous
+  build's, so the installed modules stay valid. On the tablet: `boot` written
+  by `gts9p-kernel-install`, read back, previous `boot` `c7c41b98a5d3c8c0` in
+  `/var/lib/gts9p-kernel/previous`. First boot: SSH after about 30 s, system
+  `running`, no failed units, panel cycle done, Bluetooth powered, `otg_rp` 0,
+  no display timeouts. Monitor with this kernel not tested yet.
+- "External only" bug, analysis from the source and the saved log,
+  2026-12-24 (not on the tablet): the DisplayPort encoder's timeout names
+  `pp=0`, the panel's pingpong. In the commit that switches the panel off,
+  the DisplayPort CRTC is given the freed CTL 0, mixers 0/1 and pingpongs
+  0/1. Mainline's command mode encoder (`dpu_encoder_phys_cmd_disable()`,
+  same in v7.4 and in today's master) only unbinds its interface: the CTL
+  keeps INTF_1 and DSC 0/1 active, the DSC blocks stay enabled and the
+  pingpongs stay in DSC mode, and `dpu_hw_ctl_intf_cfg_v1()` ORs the new
+  interface into that. Series patch 0093 calls the cleanup the video and
+  writeback encoders use. The patch touches every screen-off and sleep of the
+  panel, so it needs: screen off/on and sleep/wake several times, several
+  boots, then external only and unplugging in that state. Built from
+  scratch (93 patches, tree `7be64ffde6ce80bd8188bd8db8ccd48aae19515d`),
+  boot set in `work/kernel-74-r5`: only `boot` differs from the installed
+  set (`39ea45833b2bec52`), kernel BTF byte-identical, so the installed
+  modules stay valid. NOT YET ON THE TABLET.
+- Upstream moved 43 commits past the port's base (release 1.2.0, kernel
+  982), fetched 2026-12-24, not merged into `work/upstream`. Kernel: ten new
+  patches (`ath11k-ps-timeout`, `lpass-va-macro-sleep-runtime-pm`,
+  `q6apm-no-probe-state-query`, `pcie-qcom-drv-relink`, `pcie-qcom-drv-idle`,
+  `ath11k-drv-idle-test`, `msm-dpu-idle-release` and its race fix,
+  `drm-panel-switch-mode`, `msm-dpu-seamless-refresh`), panel and touch
+  driver changes (real 60 Hz drive, touch sensitivity). Only
+  `ath11k-ps-timeout` applies to our tree as it is. Packages: Wi-Fi wake on
+  incoming connections (`gts9p-wifi-wake`, GNOME-specific display-off),
+  `gts9p-wifi-recover`, Wi-Fi power-save timeout, USB autosuspend rule,
+  fingerprint data import, Companion 1.1.0.
+- Sleep, what is known before measuring on our system (upstream's
+  measurements on the same model, `docs/sleep.md` there):
+  s2idle is used for every sleep; One UI uses s2idle too. In s2idle the SoC
+  reaches its deepest states (CX collapse, AOSS sleep, DDR self-refresh) once
+  `gts9p-sleep-power` has run (60 s after boot). `deep` hung on upstream's
+  4th try and saves nothing over that. Sleep drain upstream: about 0.9 %/h
+  (~90 mA) against under 0.09 %/h on One UI; about 80 mA are unexplained and
+  outside the SoC (rails, radios, amplifiers, chargers, USB ruled out).
+  Awake with the screen off: 237-320 mA against 45-68 mA on One UI, because
+  One UI reaches the deep SoC states from idle without suspending (the ADSP
+  holds the PCIe link) and Linux only in system sleep.
+  Wi-Fi in sleep: off as installed (the tablet does not answer pings while
+  asleep, seen 2026-12-24). Our kernel has the pieces (0017-0024:
+  `ath11k.drv_sleep`, `pcie_qcom.drv_in_suspend`) and the device package has
+  `gts9p-wifi-sleep`; missing here are upstream's NetworkManager patch (ours
+  is Arch's: it rejoins the network at every wake), the wake on incoming
+  connections and the relink fix. Nothing of this measured on our system yet.
+- Sleep measured on the tablet, 2026-12-24 (kernel 7.4.0-x810, 92 patches,
+  Wi-Fi in sleep off, on battery, nothing plugged in):
+  - Two sleeps by the power key, 8 h 10 min and 1 h, 9 h 10 min together:
+    `qcom_stats` shows AOSD, CXSD and DDR self-refresh for 32 994.6 s of the
+    about 32 997 s asleep (3 entries each, one per sleep; the first is the
+    boot-time panel cycle). Battery 99 % at 13:33 (upower's history), 91 %
+    after the wakes: about 0.87 %/h, which is upstream's figure. So the SoC
+    sleeps completely on this system too, and the drain is the same
+    unexplained ~80-90 mA outside it.
+  - `tools/sleep-report.sh sleep 90` (RTC alarm, through systemd): away
+    95 s, 90.6 s in AOSD/CXSD/DDR, woken by IRQ 20, Wi-Fi back 6 s after the
+    wake (NetworkManager joins again).
+  - Awake, screen on at brightness 615/2047, idle with an SSH session:
+    750-1040 mA at 4.18 V (3.1-4.3 W). Not compared with One UI here.
+  - `mem_sleep` is `[s2idle] deep`; `deep` was not tried (upstream: hangs,
+    saves nothing).
+- Wi-Fi kept in sleep, first try on the tablet, 2026-12-24 (same kernel):
+  `gts9p-wifi-sleep on` restarted the chip in the DRV mode (`qmi host cap as
+  a Qualcomm host with DRV`), WoWLAN on for magic packet and disconnect.
+  Then a 180 s timed sleep: THE TABLET DID NOT COME BACK ON WI-FI, neither
+  for a magic packet sent about 115 s into the sleep nor after the alarm; no
+  ARP answer for the following half hour. Not known yet whether it slept
+  on, woke without Wi-Fi (upstream: 1 of 26 such sleeps brought the PCIe
+  link back down and left Wi-Fi dead until a reboot; this kernel has
+  neither the relink patch nor `gts9p-wifi-recover`) or hung. The laptop's
+  first test loop was broken (no `bc`), so the time of the magic packet is
+  only roughly known.
+  From the tablet's journal, read 2026-12-25: the sleep was entered at
+  22:59:06 and ended by the alarm at 23:02:13 with `DRV: link handed to the
+  ADSP for sleep`, then `DRV: link back from the ADSP, link DOWN`, `Unable
+  to change power state from D3cold to D0`, `failed to wakeup from wow:
+  -110`, `wiphy_resume returns -11`: upstream's known fault (there 1 of 26
+  sleeps, here the first one), Wi-Fi dead from then on. That sleep reached
+  no AOSD/CXSD/DDR at all (0 s of 190 s). At 23:09:56 PowerDevil's idle
+  suspend followed, with the Wi-Fi chip in that state, and the tablet did
+  not wake for the power key; it restarted when the owner plugged the
+  monitor in. So on this kernel Wi-Fi kept in sleep is not usable. The
+  switch is off again (flag and modprobe file removed, checked after a
+  restart). Series patch 0095 and `gts9p-wifi-recover` are the fix to test.
+- Monitor plugged in during that restart, 2026-12-25 (installed kernel, 92
+  patches): the tablet booted with the panel pipeline failing (194 `ctl
+  start interrupt wait failed` and 167 `wait for commit done returned -110`
+  on enc35, 106 `vblank timeout`, DP-1 disconnected afterwards), slow as in
+  the external-only case. A restart without the monitor: no display errors.
+- Upstream's update ported, 2026-12-24 (build host; nothing of it on the
+  tablet): `work/upstream` is at 200e349 (release 1.2.0, kernel 982).
+  - Kernel: series patches 0094-0103 (see `packages/linux-gts9p/patches/
+    README.md`): `ath11k-ps-timeout`, `pcie-qcom-drv-relink` (by hand),
+    `q6apm-no-probe-state-query`, `msm-dpu-idle-release` with its race fix,
+    `drm-panel-switch-mode` (adapted to v7.4), `msm-dpu-seamless-refresh`,
+    the panel driver (refresh rates, 60 Hz drive), the touch driver (low
+    power with the display off, sensitivity; our IRQ change carried over)
+    and the device tree link between them. Left out: DRV while awake
+    (`pcie-qcom-drv-idle`, `ath11k-drv-idle-test`: the always-on standby
+    experiment, waits for upstream) and `lpass-va-macro-sleep-runtime-pm`
+    (v7.4's code does not have that fault). Built from scratch: 103
+    patches, tree `e84fd5440ebec8ea58736c72982c9a0fd0988180`, no new
+    warnings, config unchanged. Boot set `work/kernel-74-r6`: `boot`
+    `a17cb30376f85f7f`, `vendor_boot` `b85761c9ed2d7ccd` (new device tree
+    `b6251c9b204b33d4`), `init_boot` and `dtbo` as installed; modules
+    changed. This set also has patch 0093.
+  - `gts9p-device` 1.0.982-1: upstream's RPM 982 (signature checked with
+    the pinned key). New from upstream: `gts9p-wifi-wake` (asleep again
+    after a wake by an incoming connection), `gts9p-wifi-recover`, TCP SYN
+    wake patterns in `gts9p-wifi-sleep`, `ath11k ps_timeout_ms=500`, USB
+    controller autosuspend rule, `gts9p-display.conf` (the three display
+    and touch switches on at boot), adbd frozen with no computer attached,
+    Bluetooth address retries, the 60 Hz gamma table. Ours:
+    `gts9p-wifi-wake-plasma.patch` turns the display off through KWin
+    (`kscreen-doctor --dpms off`) where upstream asks Mutter. The
+    fingerprint data service comes along but is not enabled.
+  - `networkmanager` 1.58.1-3.1: Arch's PKGBUILD with upstream's patch
+    (Wi-Fi kept through sleep stays up at wake, DHCP renewed); only the
+    daemon package, no test programs. NOT BUILT YET: the first build ran the
+    laptop out of memory (LTO links, 16 jobs under qemu) and was stopped;
+    it runs again on six cores.
+  - `gts9p-sensors` 0.4.4-3: upstream's libssc 0.4.4-2 (signature checked),
+    whose `ssccli` reports the gyroscope in rad/s.
+  - `galaxy-companion-gts9p` 1.1.0.166-1 (signature checked; the Mutter-only
+    idle refresh service left out), `galaxy-companion-kde` 0.2.0: gyroscope
+    on the Sensors page, increased touch sensitivity on the System page;
+    154 tests pass against the 1.1.0 backend. Not ported: idle refresh
+    rate, bug report, fingerprint data pages.
+  - `tools/build-packages.sh` installs each package's makedepends itself.
+  - Not tested anywhere yet: all of the above on the tablet; the KWin
+    display-off from a system unit; the USB autosuspend rule with a monitor
+    or USB devices (upstream tested adb and MTP only).
+- On the tablet, 2026-12-25: kernel 7.4.0-x810 with 103 patches installed
+  (`boot` `a17cb30376f85f7f`, `vendor_boot` `b85761c9ed2d7ccd`, written by
+  `gts9p-kernel-install` and read back; modules replaced, the old ones in
+  `/var/lib/gts9p-kernel/modules-previous`, the old images in
+  `/var/lib/gts9p-kernel/previous`). Five boots of it, each `running` with
+  no failed unit and no display or storage error; the 5 s `CMD timeout for
+  [1001021]` of every earlier boot is gone. Screen off and on four times
+  (KWin DPMS) and three 45 s timed sleeps (AOSD/CXSD 91-93 %): clean. This
+  covers patch 0093 for screen-off, sleep and boot; the monitor as the only
+  display is NOT tested yet.
+- Packages installed on the tablet, 2026-12-25: `gts9p-device` 1.0.982-1,
+  `gts9p-sensors` 0.4.4-3, `galaxy-companion-gts9p` 1.1.0.166-1,
+  `galaxy-companion-kde` 0.2.0-1, `networkmanager` 1.58.1-3.1 (the device
+  package took over three files that had been copied there by hand). After
+  a restart: `dpu_idle_release`, `seamless_refresh`, `display_lowpower` Y,
+  `ps_timeout_ms` 500, USB controller `power/control` auto.
+  - Refresh rate through KWin (`kscreen-doctor output.DSI-1.mode.N`): the
+    panel offers 120/60/30/24/10 Hz and reports `panel_refresh` 60 and 30
+    after the switch, no mode-set errors; with the gamma table installed
+    `panel_drive` is 60 at 60 Hz (brightness 615), 120 without it.
+  - Power saving of the idle release: not measured (the tablet was on a
+    charger).
+  - Wi-Fi kept in sleep, with the fix:
+    forced link failure (`drv_test_relink`): `link trained again`,
+    `gts9p-wifi-recover` rebound ath11k, Wi-Fi connected 72 s after the
+    wake (that sleep reached no CXSD);
+    magic packet 35 s into a sleep: `link up`, `WOW_REASON_RECV_MAGIC_
+    PATTERN`, first ping reply 1.0 s after the packet, 94 % of the sleep in
+    AOSD/CXSD, NetworkManager kept the connection;
+    TCP connection to port 22, 30 s into a sleep: connected in 0.1 s
+    (`WOW_REASON_PATTERN_MATCH_FOUND`), `gts9p-wifi-wake` started, the
+    display went off through KWin, the tablet slept again by itself 62 s
+    later and stopped answering pings.
+    The tablet does not answer pings while asleep (0 of 30 and 0 of 35).
+    One run of each; the switch is left ON on the tablet.
+  - Not checked by eye: the picture at 60 Hz, the Companion's new rows,
+    touch after the display was off (`display_lowpower`), the monitor.
+- Owner, on the tablet, 2026-12-25 (kernel with 103 patches): monitor
+  plugged in, "external only" shows the desktop on the monitor; unplugging
+  brings the tablet's screen back. Patch 0093 does what it was written for.
+  60 Hz on the tablet's screen looks fine.
+- Rounded corners gone after "external only", 2026-12-25 (on the tablet):
+  when the built-in output went away the four masks closed and Qt ended
+  the program with status 0, which `Restart=on-failure` does not restart.
+  `gts9p-screen-corners` 0.1.0-5 has `Restart=always`; installed and
+  started on the tablet. Not yet repeated with the monitor.
+- Build host, 2026-12-25: `linux-gts9p` 7.4.0-3 packages the installed
+  boot set (`work/kernel-series` = `work/kernel-74-r6`). Image rebuilt with
+  it, `gts9p-device` 1.0.982-1, `gts9p-sensors` 0.4.4-3, both Companion
+  packages and `networkmanager` 1.58.1-3.1; `rootfs/check-rootfs.sh`
+  passed, including the new checks (KWin display-off in `gts9p-wifi-wake`,
+  the patched NetworkManager, no Mutter-only idle service). That image
+  still has `gts9p-screen-corners` 0.1.0-4; it is rebuilt once more for -5.
+  The image is not on the tablet (clean reinstall comes later).
+- Owner, on the tablet, 2026-12-25: Galaxy Companion 0.2.0 works; touch is
+  fine after a short sleep. Monitor connected again (it had worked once in
+  this boot, external only and back): THE TABLET FROZE with the screen off
+  and no longer answers on Wi-Fi. Cause unknown until its log can be read.
+  Corner radius reduced from 28 to 20 at the owner's wish
+  (`gts9p-screen-corners` 0.1.0-6, built, not installed yet).
+- The freeze with the monitor, from the tablet's journal, 2026-12-25:
+  four seconds after the monitor was attached (PD contract 9 V, KWin
+  reconfiguring), `Unable to handle kernel NULL pointer dereference` in
+  `dwc3_qcom_suspend+0x11c`, called from `dwc3_qcom_runtime_suspend` on the
+  `pm` workqueue. The power key press 14 s later started a system suspend
+  that never returned (journal ends at `PM: suspend entry`). The runtime
+  suspend only happens since `gts9p-device` 1.0.982 set the controller's
+  `power/control` to `auto`. On the tablet the rule is masked
+  (`/etc/udev/rules.d/80-gts9p-usb-autosuspend.rules` -> `/dev/null`) and
+  the control is back at `on`. `gts9p-device` 1.0.982-2 leaves the rule
+  out. Series patch 0104 guards the NULL HCD (from the source: the xHCI
+  device has no driver data while unbound); not built or tested yet.
+- On the tablet, 2026-12-25: kernel with 104 patches installed (`boot`
+  `4de87ac73316d874`, written by `gts9p-kernel-install` and read back;
+  `vendor_boot` unchanged). First boot `running`, no failed unit, no
+  display, storage or Oops line. Build: `work/kbuilder/kwork74/r6`, boot
+  set `work/kernel-74-r7`; `linux-gts9p` 7.4.0-3 and the image still hold
+  the 103-patch set.
+  - USB controller with `power/control` set to `auto` by hand (the rule
+    stays masked, so a restart puts it back to `on`): with the laptop
+    attached it stays `active`, as the driver intends (device role, gadget
+    `configured`). Whether it suspends with nothing attached, and patch
+    0104 with a monitor, are NOT tested yet.
+  - Image rebuilt again, `rootfs/check-rootfs.sh` passed; it has
+    `gts9p-screen-corners` 0.1.0-5 (radius 28), not yet -6 (radius 20, the
+    owner's choice, on the tablet) nor `gts9p-device` 1.0.982-2.
+  - Laptop unplugged (it had been attached since before the boot): the
+    controller stays `active`, `runtime_suspended_time` 0, UDC state still
+    `configured`, role `device`. From the tcpm log: the port manager never
+    saw that cable as attached (state TOGGLING at the unplug, `CC status
+    0x11 with no attach interrupt; resyncing TCPM` at boot), so no detach
+    reached the controller and the gadget still counts as connected. So a
+    cable present at boot keeps the controller awake after it is pulled.
+    Not yet tried: attach and detach after boot.
+- On the tablet, 2026-12-25, kernel with 104 patches, Wi-Fi kept in sleep:
+  an idle suspend of 6.5 min (01:23:59-01:30:35, ended by the power key,
+  wake felt like 6 s to the owner). The link failure happened BY ITSELF:
+  `DRV: link back from the ADSP, link DOWN`, `link trained again: 0, link
+  up`, `failed to wakeup from wow: -110`, `wiphy_resume returns -11`, a
+  WARNING in `drv_stop`. `gts9p-wifi-recover` rebound the chip; Wi-Fi was
+  connected again 75 s after the wake. During that sleep the laptop got no
+  answer to pings, to an SSH connection or to ARP (`No route to host`), so
+  the tablet could not be woken over Wi-Fi; whether because the link was
+  already down or because ARP goes unanswered in sleep is not known.
+  Conclusion: recoverable now, but not reliable. The switch is OFF again
+  on the tablet (`gts9p-wifi-sleep off`).
+  - USB controller on `auto` in the same boot: `runtime_suspended_time`
+    39 s, so it did power down at some point with nothing attached, and it
+    came back for the laptop (USB network worked afterwards). No Oops. The
+    exact moment was not observed; monitor and USB devices still open.
+- USB controller on `auto` with the monitor, on the tablet, 2026-12-25
+  (kernel with 104 patches, one run):
+  - monitor attached: xHCI came up, picture on the monitor (owner), no
+    Oops. The crash of patch 0104's report did not recur.
+  - monitor removed, laptop attached 8 s later: the controller's runtime
+    resume FAILED: `qcom-qmp-combo-phy 88e8000.phy: phy initialization
+    timed-out`, `phy init failed --> -110`, `gcc_usb3_prim_phy_pipe_clk
+    already disabled/unprepared` warnings from `phy_init` under
+    `dwc3_qcom_runtime_resume`. The controller stayed `suspended`, the
+    gadget `not attached`, no USB network on the laptop; writing `on` to
+    `power/control` did not bring it back. Charging went on. A restart
+    cleared it (rule masked, control `on`, USB network back).
+  - Log of that sequence: `/root/usb-runtime-pm-monitor.log` on the tablet.
+  Conclusion: runtime PM of the USB controller is NOT usable here yet; the
+  rule stays out of `gts9p-device` and masked on the tablet. Open: why the
+  combo PHY does not initialise after a DisplayPort session when the
+  controller was runtime suspended.
+- Build host, 2026-12-25: `linux-gts9p` 7.4.0-4 packages the installed
+  104-patch boot set (`boot` `4de87ac73316d874`), `gts9p-device` 1.0.982-2
+  is without the USB autosuspend rule. Image rebuilt with both and
+  `gts9p-screen-corners` 0.1.0-6; `rootfs/check-rootfs.sh` passed; the
+  image has no `80-gts9p-usb-autosuspend.rules`. Not on the tablet: the
+  tablet has device 1.0.982-1 with the rule masked by hand.
+- Fingerprint, on the tablet 2026-12-25 (owner's go; kernel 7.4.0-x810 with
+  104 patches, `gts9p-fingerprint` 1.94.100.935-2 with the three patches):
+  - `fingerprint-oneui9.py /` applied by hand (the device package does not
+    run it yet); `ubuntu-gts9u-fingerprint-secure --check` passed.
+  - `ubuntu-gts9u-qcomtee` and `ubuntu-gts9u-fingerprint-secure` unmasked
+    (not enabled) and started by hand: SPSS booted (`spss1p.mdt`, PBL_DONE,
+    SW_INIT_DONE), `SP Apps were loaded`, K250A rail on at 1800 mV, the
+    owner's keymaster commands 0x200, 0x207, DMA bind, 0x215, 0x2116 all
+    status 0 (0x3121: -40, tolerated by upstream's code), `SECURE_READY`
+    after 8 s: the HwVault credential restore through `KV1_GET_RAMDON` and
+    `KV1_GET_CRED` works, so the credentials survived the factory reset.
+    No kernel error.
+  - `fprintd` starts and lists "EgisTec EL721 UDFPS"; no finger enrolled.
+  - Optical data: the tablet's own `egoptbds.dat` from One UI
+    (`device/oneui-2026-12-24/base/fingerprint-meta.tar`, sha256
+    `ef6e76c593064305`) imported with `gts9p-fingerprint-calibration import`;
+    status `generic: false`.
+  - NOT done: enrolment, verify, start at boot, lock screen.
+- Sleep drain, analysis only (2026-12-25, `work/sleep-drain/README.md`):
+  top suspect is the Wi-Fi chip left powered in its reset state during
+  sleep (ath11k powers it down in `suspend_late`, nothing takes WLAN_EN low,
+  its four bucks and both PCIe PHYs stay up). Not measured. Experiment A in
+  that directory measures it awake in 8 minutes.
+- Build host: kernel with 109 patches built (`work/kbuilder/kwork74/r7`,
+  boot set `work/kernel-74-r8`), patches 0105-0109 for the USB controller's
+  runtime suspend (see patches/README.md). Not installed.
+- FINGERPRINT WORKS, on the tablet 2026-12-25 (owner): a finger enrolled
+  through Galaxy Companion (KDE app) and one verify matched (`fprintd`:
+  `verify result=0 ... matched_slot=3`; one earlier verify result=32, no
+  match). Template in `/var/lib/fprint/niklas/el721/`. Stack started by
+  hand in this boot; not enabled at boot, lock screen not set up.
+  What it took beyond the secure start, all found on the tablet:
+  - The target overlay looked for `/usr/lib64/libgtk4-layer-shell.so.0`
+    (Fedora's path) and reported "no layer-shell".
+  - `galaxy-companion-hardware` took a new system bus connection for every
+    pulse to the target broker and dropped it; the broker withdraws the
+    lease when its owner leaves the bus, so the target was "available" for
+    about 2 ms (bus capture: 56 pulses from 56 connections). One line keeps
+    the connection (`self._system_bus`).
+  - Owner's wishes: the rest of the screen is darkened only by as much as
+    the panel's fingerprint mode brightens it (from `brightness`, 420 and
+    634 cd/m2, gamma 2.2; about 52 % at level 615; tuning file
+    `/etc/gts9p-fingerprint-dim`), with a black guard ring of 2.5 sensor
+    radii; the overlay no longer unmaps its window (KWin animated that).
+    Not yet judged by the owner: how the compensated screen looks.
+  - All of it is in `galaxy-companion-gts9p` 1.1.0.166-4
+    (`fingerprint-overlay-plasma.patch` and two edits in the PKGBUILD);
+    built; on the tablet the same changes are applied by hand to the files
+    of 166-1.
+  - Reads are picky: accepted/rejected (`result=39`) per attempt 4/2, 3/8,
+    16/33 (then the trusted app aborted with result 70 at 96 %), 17/16
+    (enrolled). Upstream's tablet shows the same (17/25 in its log).
+- On the tablet, 2026-12-25: `gts9p-device` 1.0.982-3 (adapts the
+  fingerprint start files itself, drops the `restorecon` line; no USB
+  autosuspend rule) and `galaxy-companion-gts9p` 1.1.0.166-5 installed;
+  kernel with 109 patches installed (`boot` `e8c269b0cb4e3d30`, read back).
+  First boot: `running`, no failed unit, no display/storage/Oops/PHY error,
+  USB network to the laptop up with the cable in since boot (5 V contract
+  held; the new resync message did not appear).
+  - Fingerprint after the restart, nothing enabled: asking `fprintd` for
+    the finger list pulled in provision and the secure start, `SECURE_READY`
+    within seconds, the enrolled finger is still listed. So the stack
+    starts on demand, as upstream intends; the two units are unmasked on the
+    tablet and no longer masked in the image overlay.
+  - A slip on the way, repaired at once: a failed copy step left
+    `/usr/lib/modules/7.4.0-x810` moved away for about a minute on the
+    running system; moved back, nothing loaded in between failed. The
+    older saved module copy (`modules-previous` of the 103-patch kernel)
+    was lost in it; the images in `/var/lib/gts9p-kernel/previous` are
+    unaffected.
+  - USB test sequence for 0105-0109 not run yet (needs the owner).
+- Fingerprint on the lock screen, on the tablet 2026-12-25: Plasma's lock
+  screen asks `fprintd` by itself (`kde-fingerprint` PAM service of
+  kscreenlocker); the reader armed and saw the owner's touch, then
+  `EL721 compositor did not present the compensation frame`: KWin shows only
+  its greeter while locked, so the overlay's target and dimming never
+  appear. Fix written: the overlay sends KDE's `kde_lockscreen_overlay_v1`
+  `allow(surface)` before mapping (ctypes on libwayland-client; KWin source
+  restricts the interface to non-sandboxed clients only; the registry part
+  was run against the laptop's KWin 6.8.4, which offers the interface).
+  In `galaxy-companion-gts9p` 1.1.0.166-6 and by hand on the tablet.
+  NOT yet seen working on the tablet's lock screen.
+- **Fingerprint unlock on the lock screen works** (owner, on the tablet,
+  2026-12-25): target visible above the lock screen, one press, match
+  (`verify result=0`), unlocked. The first version of the fix failed: the
+  request was sent on the bare surface, before it had its layer-shell role,
+  and KWin dropped it without an error. It is now sent right after
+  `present()` and before the first buffer. In `galaxy-companion-gts9p`
+  1.1.0.166-7, installed on the tablet (package files unaltered); the
+  hand-installed overlay is replaced by the packaged one.
+- Build host, 2026-12-25: superseded kernel build trees (`kwork74/r3`-`r6`,
+  `ci`, `ci2`, `kwork74/build`, `r2/build`), `work/rootfs2` and the
+  containers' package caches deleted (about 67 GB). Kept: `r7` (current
+  build), `r2/linux` (series as commits), all `work/kernel-74*` boot sets.
+- Gap found by the owner, 2026-12-25: the brightness slider at 0 % leaves
+  the panel black. Plasma writes backlight level 1 of 2047 there (it never
+  writes 0), and level 1 is not visible on this panel, so the screen cannot
+  be used to turn it up again. Restored over SSH through PowerDevil's D-Bus
+  call. Not fixed: needs a visible lowest level, best in the panel driver
+  (next kernel build).
+- Fingerprint for `sudo` and polkit dialogs, 2026-12-25: `pam_fprintd`
+  (`sufficient`, two tries, 10 s, then the password) in `/etc/pam.d/sudo`
+  and `/etc/pam.d/polkit-1`, in the image overlay and by hand on the tablet.
+  Seen on the tablet: `sudo` over SSH still asks for the password at once
+  (pam_fprintd skips remote sessions). NOT yet seen: a finger accepted by
+  `sudo` in Konsole or by a Plasma password dialog.
+- Fingerprint at the login screen: not done, on purpose. Plasma's login
+  manager 6.8.4 has no fingerprint support (no reference in its greeter or
+  helper), the target overlay has no place in the greeter session, and a
+  login without the password leaves KWallet locked. After a start the
+  password is asked once (as One UI does), the finger unlocks from then on.
+- Memory, analysis 2026-12-25 (read-only on the tablet; table in the ignored
+  `work/memory/regions.md`). Corrects the figures above: the bootloader
+  hands both systems the same 12032 MiB; of that our tree keeps 1022 MiB
+  `no-map`, One UI 497 MiB (difference 526 MiB), and our kernel loses 95 MiB
+  more to itself (64 MiB bounce buffer that is unused, larger image).
+  `ta-region` is NOT reclaimable: it lies outside the memory the bootloader
+  hands over. One UI keeps every modem/DSP/video/camera/GPU firmware region
+  `no-map` as we do; its 896 MiB "reusable" are separate heaps.
+  Candidates, nothing changed yet (each needs a `vendor_boot` write and a
+  first boot with `memtest=1`):
+  1. bounce buffer `swiotlb=4096`: 56 MiB, no firmware risk;
+  2. `cdsp-secure-heap`, `tz-tags`, the trust-ui-vm and oem-vm blocks,
+     `hwfence`, `global-sync`: 262 MiB, plain RAM on One UI, no user in our
+     tree;
+  3. `hyp-ext-tags`, `hyp-ext-reserved`: 42 MiB, inside One UI's CMA block;
+  4. `sec-qcom-rdx`: 173 MiB, own step (Samsung carve-out, upstream warns
+     of a fatal error with one unnamed region of that list);
+  5. splash 43 MiB: needs kernel code, later.
+  Leave: modem (GPS runs on it), camera/cvp, TrustZone, hypervisor, uH.
+  Steps 1-4 would bring MemTotal to about 10.84 GiB (One UI 10.92).
+  Zero-gain cleanup: our `uh-heap`/`uh-guest` nodes fail to reserve at every
+  boot because the bootloader adds its own first; deleting ours removes the
+  two error lines.
+- Display colour, analysis and package 2026-12-25 (laptop only, NOT seen on
+  the tablet):
+  - Samsung's `qdcm_calib_data` file is not what One UI uses in the owner's
+    mode: SurfaceFlinger runs colour mode NATIVE, unmanaged. The tuning is
+    mDNIe, tables inside `msm_drm.ko` of Android's `vendor_boot`, sent to the
+    panel controller as three DCS packets. No per-tablet colour calibration
+    exists (none in /efs, coordinate data uniform).
+  - One UI runs Vivid here. Vivid is nearly the bare panel (plus skin-tone
+    remap, a curve of unknown meaning, sharpening); our panel driver sends no
+    mDNIe, so Plasma already shows about that. Reproducing Vivid exactly
+    would mean sending Samsung's packets from the panel driver: not done.
+  - One UI's Natural table is a clean sRGB emulation (3x3 matrix in gamma 2.2,
+    white D65). New package `gts9p-display-calibration` 0.1.0-1 builds an ICC
+    profile from it on the tablet (from Android's saved `vendor_boot`, read
+    only; no Samsung data in repo or package) and offers
+    `gts9p-display-calibration on|off|status` (KWin ICC profile for DSI-1).
+    Checked on the laptop: profile accepted by lcms2 and by KWin 6.8.4's own
+    loader; reproduces Samsung's Natural table within about 6 of 255.
+  - DPU on this SoC: CTM and a 1024-entry gamma only, no degamma or 3D LUT.
+- On the tablet, 2026-12-25: `gts9p-display-calibration` 0.1.0-1 installed;
+  its service built `/var/lib/gts9p-display/panel-natural.icc` (2288 bytes)
+  from Android's saved `vendor_boot`. `galaxy-companion-kde` 0.3.0-1
+  installed: System page has "Screen colours" (Vivid / Natural), which calls
+  `gts9p-display-calibration on|off`. The Companion's 156 tests pass on the
+  tablet; its bridge reports the choice as available and currently Vivid.
+  NOT yet seen: the profile switched on, and how it looks (owner).
+  The calibration package is not in `rootfs/packages.txt` yet.
+- Kernel with 112 patches (series tree `0c05c046c488`), on the tablet
+  2026-12-25: `boot` `e2fedc370f1eb6a4`, `vendor_boot` `352ef6b433045112`
+  from `work/kernel-74-r9` written and booted. Command line now has
+  `swiotlb=4096` and, for this test only, `memtest=1`.
+  - Memory: `MemTotal` 10818760 kB -> 11184684 kB (+357 MiB; One UI
+    11454088 kB). The kernel's early memory test ran over the returned
+    ranges without a bad range and without a reset. Then 7 GiB filled with
+    random data and verified three times over two minutes: no mismatch, no
+    kernel complaint. Fingerprint secure start (trusted app load) reaches
+    `SECURE_READY` afterwards; Wi-Fi, modem and ADSP running.
+  - The two failing uH reservations are gone from the log (the
+    bootloader's `uh_heap_region`/`uh_guest_region` reserve). One overlap
+    message is left: our `kaslr@b01ff000` duplicates the bootloader's
+    `kaslr_region`.
+  - 0112 lowest brightness: parameter `min_brightness` reads 12. NOT yet
+    seen: the slider at 0 % staying visible (owner).
+  - Not yet done on this kernel: sleep cycles, camera, monitor, USB
+    sequence. Still to do: take `memtest=1` off again (next `vendor_boot`
+    write), `sec-qcom-rdx` (173 MiB) as its own step.
+- Found by the owner on the 112-patch boot, 2026-12-25:
+  - No fingerprint target on the lock screen. Cause: nothing on Plasma
+    starts `galaxy-companion-hardware` (user service, D-Bus activated; on
+    GNOME the shell extension does). It only ran on earlier boots because
+    Galaxy Companion had been opened. Fix in `galaxy-companion-gts9p`
+    1.1.0.166-8: wanted by and part of `graphical-session.target`.
+    Installed; started by hand this session (active, has WAYLAND_DISPLAY).
+    NOT yet seen: started by itself after a restart; the target on the lock
+    screen with it.
+  - Power key did not sleep: my own test blocker (`x810-awake`,
+    systemd-inhibit sleep:idle) was still running. Stopped. Not a fault of
+    the kernel or the memory change.
+- Screen lock switched on, 2026-12-25 (owner: display off did not lock):
+  lock on resume and after 5 minutes idle, 5 s grace; on the tablet in the
+  user's `kscreenlockerrc` (it had both set to false from the test phase)
+  and as image default in `/etc/xdg/kscreenlockerrc`. This closes one of the
+  four test-phase security items. Owner: fingerprint unlock works after a
+  manual lock on the 112-patch kernel. NOT yet seen: the lock by itself
+  after a sleep.
+- Fingerprint overlay, second round (owner 2026-12-25: target looks poor,
+  flicker when the overlay appears and disappears). Written, on the tablet
+  by hand and in `galaxy-companion-gts9p` 1.1.0.166-9; NOT yet judged:
+  - The darkening now follows the panel: the overlay reads the panel
+    driver's `fod_mode` every 2 ms and darkens only while the high
+    brightness is really on. Before, it darkened at the request, about a
+    quarter of a second before the boost (dark flash), and the end was not
+    tied to the panel either.
+  - Optional target picture `/etc/gts9p-fingerprint-target.svg`, drawn in
+    place of the ring. On the tablet: the fingerprint symbol from the
+    owner's firmware extract (`udfps_lockscreen_fp.json`, converted; copy in
+    ignored `device/fingerprint-target/`). Not in the repo or a package: by
+    its name and content it is the Android open-source symbol, but this copy
+    comes from Samsung's firmware. Taking it from AOSP (Apache-2.0) would
+    allow shipping it; not done.
+- Fingerprint overlay and lock screen, third round, 2026-12-25 (owner:
+  better, but a bright flash when the overlay appears; the symbol comes too
+  late and should always show on the lock screen). On the tablet in
+  `gts9p-device` 1.0.982-4 and `galaxy-companion-gts9p` 1.1.0.166-10; NOT
+  yet judged by the owner:
+  - Darkening starts together with `Presented` (not when the panel reports
+    its boost); the panel's state ends it. The overlay logs "panel boost N
+    ms after Presented" for tuning.
+  - `fprintd` runs with `--no-timeout` (drop-in `20-gts9p-stay.conf`).
+  - `gts9p-lockscreen-fingerprint` (+ pacman hook on plasma-desktop's
+    `LockScreenUi.qml`): the lock screen no longer stops its authenticators
+    when the login mask fades to the clock, and its one-second heartbeat
+    keeps running. Before, the finger was only listened for while the mask
+    showed. Original saved on the tablet as `/root/LockScreenUi.qml.before`.
+- Overlay bug found by the owner, 2026-12-25 (reader dead after a second
+  lock): the overlay's idle exit released its claim but the process did not
+  end (its surface is never unmapped, so dropping the application hold was
+  not enough). It stayed without a claim, could not show the target and
+  kept the service from starting a new one. Fixed: it quits. In
+  `galaxy-companion-gts9p` 1.1.0.166-11, installed. Owner before that: the
+  first unlock looked good (timing: panel boost 63 ms after
+  Presented).
+- Ramdump region returned (patch 0113, series tree `441264047f7e`), on the
+  tablet 2026-12-25: `boot` `d771c4a9574cf479`, `vendor_boot`
+  `bfe6a41627c29fc3` from `work/kernel-74-r10` written and booted (kernel
+  itself unchanged; device tree rebuilt in `kwork74/r8`, not a full series
+  build). `MemTotal` 11361496 kB = 10.84 GiB (+173 MiB; +530 MiB since this
+  morning; One UI 11454088 kB). Early memory test without a bad range,
+  7 GiB fill verified three times, fingerprint secure start ready, modem,
+  ADSP and SPSS running, no kernel complaint. `galaxy-companion-hardware`
+  came up by itself with the session (the -8 fix, now seen).
+  - Open: 40 s after this boot logind started a suspend that failed at once
+    with "Device or resource busy" (`systemd-suspend.service` failed, reset
+    by hand). No power key press logged; who asked is not found yet. The
+    boot before had no such attempt. To watch at the next boots.
+  - Still on the command line: `memtest=1`.
+- Overlay missing after the restart (owner, 2026-12-25): the hardware
+  service, now started with the session, came up at the same second as
+  KWin, before KWin had handed `WAYLAND_DISPLAY` to systemd; every overlay
+  it started said "this compositor has no layer-shell". My statement above
+  that the -8 fix was "seen" covered only that the service ran, not that
+  its overlay could draw. Fixed in `galaxy-companion-gts9p` 1.1.0.166-12:
+  ordered after `plasma-kwin_wayland.service` and an `ExecStartPre` that
+  waits for `WAYLAND_DISPLAY`. Service restarted by hand this session (has
+  the variable). NOT yet seen: correct after a restart.
+- The ramdump-region boot had no unexplained suspend: the owner had pressed
+  the power key.
+- Fingerprint overlay, fourth round, 2026-12-25 (owner: still a brief
+  bright flash; 6 to 8 s after a wake until the symbol shows). In
+  `galaxy-companion-gts9p` 1.1.0.166-13, installed; NOT yet judged:
+  - Bright flash: the overlay read the panel's `fod_mode` in its main loop,
+    and that read waits for the driver's write that switches the boost on;
+    the loop stood still and the darkening timer fired late ("darkened with
+    it" in the log, boost 54-57 ms after Presented). Now read in a thread;
+    darkening 30 ms before the expected boost (second number in
+    `/etc/gts9p-fingerprint-dim` tunes it). End of a read: the panel's boost
+    ends before `LightReleased`; the overlay undims when the panel says so.
+  - Late symbol: after an unlock the overlay left after 5 s, and the service
+    starts a new one at most every 10 s (seen: armed 15:05:13.2, overlay
+    15:05:15.1, exactly 10 s after the previous start). Overlay now stays
+    for an hour; retry interval 2 s. It also follows logind's `LockedHint`
+    and shows the symbol at once when the session is locked, faint until
+    the reader is armed (resume to armed takes 2.3 to 4 s: fprintd closes
+    the device left open over suspend, the lock screen restarts its
+    worker).
+- Overlay timing, state 2026-12-25 evening: user-space alignment of the
+  darkening with the panel boost is given up as not reachable (owner still
+  saw a flash with "darkened before it" and "undimmed while the driver
+  switched" in the log; at 15 % brightness the boost is 10x the desktop, one
+  frame shows). On the tablet by hand (not packaged): darkening in the
+  frame reported as Presented, kept 20 ms after the driver starts switching
+  back. One broken hand install in between (a definition lost in an edit,
+  overlay did not start; fixed within minutes; undefined-name check added
+  to my install step). Owner asked for the kernel-side darkening as One UI
+  does it: in work.
+- Bootloader splash (owner's question): the pictures (`custom_logo.jpg`,
+  `orange_state.jpg`) are loaded from the `imagefv` partition (bootloader
+  log in `debug`). `imagefv` is an ELF image with a certificate chain, so it
+  is verified by the firmware's secure boot, which the bootloader unlock
+  does not switch off. There is no `up_param` partition on this model.
+  Not changed, and not to be tried: a modified `imagefv` fails verification.
+- `memtest=1` removed from `packages/linux-gts9p/cmdline.txt` (takes effect
+  with the next boot set).
+- 2026-12-25: owner: `sudo` by finger works on the tablet (Konsole). The
+  prompt named the finger ("right index finger"); owner wants it plain, as
+  on Android. `gts9p-fingerprint` 1.94.100.935-3 (installed) rewrites the
+  fprintd message catalogues with `generic-finger-prompt` (pam_fprintd is a
+  taken binary; its texts go through gettext) and adds an English one.
+  Checked on the tablet with `gettext` for en_US and de_DE; the prompt in
+  Konsole itself NOT yet seen by the owner. Polkit dialog by finger: still
+  untested.
+- 2026-12-25: owner: "Natural" could not be switched on in Companion. Cause:
+  `gts9p-display-calibration on` set only the profile path; KWin also needs
+  `colorProfileSource.ICC` (my earlier "works" was the status after a hand
+  test with both). Fixed in `gts9p-display-calibration` 0.1.0-2, installed;
+  on/off/status seen switching over SSH, the look NOT yet judged by the owner.
+- 2026-12-25: owner: brightness at 0 % now leaves a visible picture (kernel
+  floor, patch 0112, level 12). Confirmed on the tablet.
+- Battery health 0 %, analysis 2026-12-25 (read-only on the tablet, nothing
+  changed): the gauge driver (`sm5714-battery`) has `charge_full_design`
+  (9800000) but no `charge_full`/`energy_*`; UPower then reports capacity 0,
+  its "not known"; Plasma's battery popup prints that as "Battery Health:
+  0%" (`BatteryItem.qml` tests an int against ""), Info Centre hides it.
+  No true figure exists: One UI's `charge_full` is the design constant,
+  Samsung's health is a slow counter kept in `efs` (off limits), and the
+  chip's own estimate (71 %) is unverified and implausible. A one-line
+  powerdevil patch that hides the row for 0 is in
+  `work/battery-health/` (applies to 6.8.4; NOT built, NOT installed).
+  A true figure would need a measured discharge (integrate `current_now`
+  from 100 % down to 10 %).
+- Splash memory 43 MiB, 2026-12-25: two patches written and compiled, NOT
+  in the series yet, NOT run on the tablet (`work/splash-memory/`, branch
+  `splash-memory` in `work/kbuilder/kwork74/wt-splash`). The reservation is
+  our own device tree's `splash_region` (`no-map`); One UI's tree has the
+  same node without `no-map`. Design: keep the node, drop `no-map`, point
+  `&mdss` `memory-region` at it, and let msm free the pages at takeover
+  (after the SMMU has taken the display's stream and MDSS has reset the
+  core). Unproven until booted: how the bootloader treats the changed node,
+  and that nothing in firmware still touches the range. Test: "released the
+  boot framebuffer" in the log, MemTotal +44032 kB, fill-and-verify
+  (`memtest=1` does not cover this range).
+- Battery health, Samsung's records, read 2026-12-25 from the laptop's
+  backup image of `sec_efs` with `debugfs` (no access to the tablet; the
+  rule is never to WRITE `efs`/`sec_efs`, reading is allowed):
+  `FactoryApp/asoc` 98 (last changed March 2025), `batt_discharge_level`
+  6089 = 60.9 full discharges (still counting in December 2026),
+  `batt_beginning_date` end of March 2024, `heatmap_to_cycle` 280.2
+  (meaning not established). Owner: the tablet has had more than 60 cycles,
+  so the counter was reset at some point; the beginning date (the files
+  themselves are from mid 2023) fits a reset or battery/board service then.
+- Kernel-side fingerprint darkening, 2026-12-25: patches 0114-0119 (mixer
+  colour-fill stage, synced with the panel's brightness command at
+  Samsung's timing; off by default, `panel_samsung_ana38407.fod_dim`), plus
+  0120-0121 (splash memory). Series now 121 patches. Compiled only; NOT
+  run on the tablet. 0117 also changes the normal path (leaving the mode
+  with DCS 0x53 = 0x20 instead of 0x28, which made the panel fade over
+  several frames: a likely part of the end-of-read flash).
+  `galaxy-companion-gts9p` 1.1.0.166-14 (built, not installed): the overlay
+  leaves the darkening to the kernel when `fod_kernel_dim` reads 1 and
+  paints only the corners of the bright square black; it also carries the
+  hand-installed timing state (dark side at both ends) for kernels without.
+- Samsung's battery bookkeeping, analysed 2026-12-25 from the firmware's
+  `heatmap` daemon and `services.jar`, Samsung's kernel source and the
+  `sec_efs` backup (no tablet access). Corrects two earlier notes: reading
+  efs is allowed (only writing is not), and `heatmap_to_cycle` is known:
+  - `heatmap_to_cycle` (280.2) is NOT a cycle count: a weighted sum of the
+    minutes spent above 80 % charge and above 26 C (stress score of the
+    `heatmap` daemon; the tablet's value reproduces exactly from its 8x8
+    table). No consumer found in /system.
+  - `asoc` 98 is a stored minimum. The chip's own counter restarts at 100
+    after a gauge reset (power loss to the chip, or the bootloader's
+    `fg_reset` around recovery/Download boots) and then steps down at most
+    1 per 16 chip cycles; chip cycle counter 2 on 24 Dec. Android lowers
+    the stored value only when the chip's falls below it. So 98 says
+    nothing about present health.
+  - `battery_cycle` 60 = sum of 1 % level drops / 100 while Android ran:
+    60.9 full-equivalent discharges; 227 cable insertions.
+  - The 80 % limit is charger logic only (`batt_full_capacity`, charging off
+    at the limit, on again at limit - 2); no gauge parameter changes. Side
+    effect: the battery never reports Full. Whether the chip's internal
+    estimate needs a full charge is unknown (chip firmware).
+  - Samsung keeps no measured capacity on this tablet (all constants). The
+    chip's 71 % was read two cycles after a reset: not trusted. A true
+    figure needs a measured discharge between two rested points.
+- Kernel of 121 patches (bundle `work/kernel-74-r11`, boot c073a020,
+  vendor_boot e848689f) ON THE TABLET since 2026-12-25 16:40, with owner's
+  consent; `memtest=1` gone. First boot:
+  - splash memory: `released the boot framebuffer splash_region, 44032K`
+    at 1.11 s, MemTotal 11405440 kB (+43944); fill-and-verify of 7 GiB
+    three times OK; no bad-page or context-fault line. Whether the
+    bootloader's picture still showed: not yet asked.
+  - kernel darkening: `fod_dim` switched on by hand for this boot (off
+    again after a reboot); `fod_kernel_dim` 1; one hand test
+    `fod_mode` 1, 2 s, 0: both writes succeeded (25 and 32 ms),
+    `fod_dim_stats` `2 0 0 851 950` (no late frame; command 0.85 ms and
+    kickoff 0.95 ms after the vsync). How it LOOKS: not yet seen by anyone.
+  - `galaxy-companion-gts9p` 1.1.0.166-14 installed;
+    `galaxy-companion-hardware` came up by itself after the reboot with
+    `WAYLAND_DISPLAY` set (the -12 fix); an overlay on screen after a
+    reboot still to be confirmed by the owner.
+  Still to do on this kernel: more reboots with log checks, sleep cycles.
+- 2026-12-25, owner on the tablet with the 121-patch kernel: the
+  kernel-side darkening WORKS (no flash reported any more), the bright
+  square sits in the right place, and the fingerprint symbol appeared on the
+  lock screen after the reboot (the -12 service fix: confirmed). Complaint:
+  a black square box around the symbol while pressed (my opaque corners,
+  drawn larger than the kernel's square).
+  Built, NOT yet installed (tablet asleep): `galaxy-companion-gts9p`
+  1.1.0.166-15 (corners darkened by the kernel's own alpha, exactly the
+  kernel's square, instead of black) and `gts9p-device` 1.0.982-5
+  (tmpfiles rule that switches `fod_dim` on at boot).
+- 2026-12-25 evening: -15 and `gts9p-device` -5 installed; owner: the
+  square is mostly gone but still flashes at tap and release (the corners'
+  darkening is a compositor frame, the kernel's is not: same two-path
+  problem in small). `galaxy-companion-gts9p` 1.1.0.166-16, installed, NOT
+  yet judged: with the kernel darkening the white spot is the kernel's
+  whole square, so nothing in it depends on timing.
+- 2026-12-25 evening, kernel darkening, a fault: with `fod_dim` on, reads
+  at 16:47 matched (also after two short sleeps); after the first long
+  sleep (16:57-17:07, entered by idle) EVERY read failed (12 in a row,
+  result 32, score about 9.0M each time against 83M for a match). With
+  `fod_dim` written 0 at 17:33 (nothing else changed) the next read matched.
+  So the fault is in the kernel darkening path after a long/idle sleep;
+  cause not yet known (suspect: reader pressed while the screen was off,
+  fprintd's `fod_mode` writes failing with EPIPE, state left behind).
+  `fod_dim` is OFF on the tablet for now (by hand; the tmpfiles rule of
+  `gts9p-device` -5 would switch it on again at the next boot).
+  "Atomic commit failed: EBUSY" from KWin on brightness changes: also on
+  the two previous boots, not new with this kernel.
+- CORRECTION to the entry above (2026-12-25 evening): "the fault is in the
+  kernel darkening path" is NOT established. A review of the journal shows
+  the same failing result (32, score about 9.0M, repeated capture step) nine
+  times on the old kernels earlier the same day: it is the ordinary "no
+  match", not a dark image. Every failing read went through the
+  synchronised path without error (`fod_dim_stats` counts add up), the
+  "Broken pipe" lines also occur seconds before good reads, and no read was
+  taken with `fod_dim` off after a long sleep on this kernel. The owner had
+  said the hands might have been wet. Code review found no state left
+  behind by suspend, screen-off or failed writes. Open: three reads with
+  dry hands and `fod_dim` on, then the same after a long idle sleep.
+  `fod_dim` switched ON again for that. Patches 0122 (the synchronised
+  sequence in Samsung's command order) and 0123 (35 ms settle before the
+  panel may fade again on exit: a candidate for the release flash) are in
+  the series, compiled, NOT on the tablet; series 123 patches.
+- 2026-12-25 18:54, owner: reads work with `fod_dim` on. Journal: after a
+  58-minute sleep (17:56-18:53) the first read matched (score 83M), then
+  after two more short sleeps 2 matches and 1 ordinary miss. So the
+  kernel darkening does NOT break reads after a long sleep; the earlier
+  run of failures was not the kernel (finger condition most likely).
+- 2026-12-25, owner on `fod_dim`: the rest of the screen no longer flashes;
+  the white square is not round like Samsung's; while pressed the colours
+  change and gradients show stripes (banding: the mixer's multiply leaves
+  about 77 of 256 steps on an 8-bit output). Banding/colour: in work in the
+  kernel. `galaxy-companion-gts9p` 1.1.0.166-17 (installed, NOT judged):
+  round white spot again, the square's corners darkened by the kernel's
+  alpha from 8 ms after Presented until 20 ms after the driver starts
+  switching back.
+- Battery health: owner wants it done properly, not hidden. New package
+  `gts9p-battery-health` 0.1.0-1 (installed; in tools/build-packages.sh,
+  not in rootfs/packages.txt): `systemctl start gts9p-battery-measure`
+  measures the capacity over one discharge between two rested points
+  (25 min idle each, run down to 15 %), holding a sleep lock; result in
+  `/var/lib/gts9p-battery/results.json`. Smoke test on the tablet: starts,
+  waits for unplug, lock taken and released on stop. No run done yet.
+  Next, after a credible result: report it as `charge_full` from the driver.
+- Kernel build r11 (123 patches, with 0122/0123) passed; not bundled, not
+  on the tablet (waiting for the banding work to go into the same kernel).
+- 2026-12-25: owner on -17: the square shows for a split second before the round spot (KWin gets no frame out while the kernel switches, so the corners came after the boost). -18, installed, not judged: corners dark in the frame of the white disc.
+- Banding/colour with `fod_dim`, analysis 2026-12-25 (code and Samsung's
+  panel data, nothing run on the tablet): the mixer works in 10 bits and
+  mainline truncates to the panel's 8 without dither (dither only for 6
+  bpc). Patch 0124: PINGPONG spatial dither to 8 bits while the picture is
+  darkened (`msm.dpu_dither` 0/1/2, default 1). Patch 0125: this panel
+  (AMSA24VU05) is at 557 cd/m2 at the level the driver sends (1623), not
+  634: that was the Ultra's figure; the picture was darkened 12 % too much.
+  Series 125 patches, tree d5905a11; full build r12 started. NOT on the
+  tablet. Left alone: One UI lights the reader with level 1975 (634 cd/m2)
+  on this tablet, we use 1623; the overlay's own `FOD_NITS = 634` (only
+  used without the kernel darkening) has the same error.
+- Kernel of 125 patches (bundle `work/kernel-74-r12`, boot 13399a68; only
+  `boot` written, owner's consent) ON THE TABLET since 2026-12-25 20:01.
+  First boot: splash memory released, MemTotal 11405440 kB, no new error
+  lines against the previous boot, `fod_dim` on by the tmpfiles rule,
+  `fod_kernel_dim` 1, `dpu_dither` 1, alpha 234 at the lowest brightness
+  (was 235); one hand test fod_mode 1/1 s/0 succeeded, stats
+  `2 0 0 3345 3479` (not late; later in the frame than on the last kernel,
+  as expected with two more commands before the kickoff). Banding, colour
+  and release flash: NOT yet judged by the owner.
+- 2026-12-25 20:1x, owner on the 125-patch kernel: banding GONE (dither
+  works). Still: the rest of the screen gets a bit brighter during a read
+  (brightness 308 at the time; alpha about 160), and a box around the
+  reader on touch, sometimes the whole square, sometimes a thin border.
+  `galaxy-companion-gts9p` 1.1.0.166-19 (installed, not judged): the
+  corner square is the kernel's rectangle through the overlay's own
+  mapping (was a square 2 px larger: the thin border; output scale is
+  1.75) with an unsmoothed edge; `FOD_NITS` 557. `fod_dim_gain` set to 104
+  by hand for this boot as a first try against the brightening.
+- 2026-12-25 late, owner's tuning of `fod_dim_gain` on the 125-patch
+  kernel: at level 308 neutral between 104 (a bit brighter on touch) and
+  105 (a bit darker); at level 1085 (50 %) between 118 (brighter) and 119
+  (good). One factor does not fit both: the darkening model needs a
+  different curve for this panel (fit through the two points: as if the
+  fingerprint mode were about 727 cd/m2 with gamma 2.29). In work in the
+  kernel, together with a round hole drawn by the kernel (owner: the square
+  around the reader is to go). Gain stands at 118 by hand for
+  this boot.
+- Animated fingerprint symbols, 2026-12-25 (owner's request):
+  `galaxy-companion-gts9p` 1.1.0.166-20, installed, NOT yet seen by the
+  owner. `gts9p_lottie.py` (own renderer, checked on the laptop against all
+  nine files) draws Android's Lottie files from
+  `/etc/gts9p-fingerprint-animations/` (owner's extract; on the tablet and
+  in ignored `device/` only, never packaged): opening lock on unlock, check
+  mark elsewhere, red mark on a miss and back. The overlay learns the
+  result from fprintd's `VerifyStatus` signal; whether that signal reaches
+  a program that did not ask for the read is NOT confirmed yet (listener
+  `x810-fpsignal`, one hour, log /tmp/x810-fpsignal.log). Without it the
+  symbol simply stays still.
+- 2026-12-25, owner: the animated symbols look good (so `VerifyStatus` does
+  reach the overlay), but larger than the still symbol was. Measured: the
+  fingerprint was 1.69 times too tall (the still picture has margins). -21,
+  built, NOT installed yet (tablet asleep): whole animation at 1.78 radii,
+  fingerprint as tall as before, ring inside the reader's circle.
+- Kernel patches 0126-0129 (series 129, tree 43603c9c), 2026-12-25:
+  compiled and reviewed, NOT on the tablet; full build r13 started.
+  - 0126: the S9+ panel's own darkening table, fitted by eye to the owner's
+    gain tuning at levels 308 and 1085 (pass = 88 (level/308)^0.439);
+    `fod_dim_gain` 100 is the new neutral. Outside those levels it is
+    extrapolated.
+  - 0127-0129: round light: a small mask picture (black at the darkening's
+    alpha, transparent disc) on a spare DMA pipe, in the same commit as the
+    fill; `fod_dim_round` attribute, parameter of the same name to go back
+    to the rectangle; falls back by itself when no pipe is free.
+  - `galaxy-companion-gts9p` 1.1.0.166-22 (built, not installed): leaves the
+    corners to the kernel when `fod_dim_round` reads 1; includes the smaller
+    animations of -21.
+- 2026-12-25: `galaxy-companion-gts9p` -21 (smaller animations) installed when the tablet woke; not judged yet. Kernel r13 (129 patches, bundle `work/kernel-74-r13`, boot cdc7a2a6, only `boot` changes) built, waiting for the owner's consent.
+- Slow wake (owner, 2026-12-25 21:40), cause found in the tablet's log:
+  `irq 247: nobody cared`, `Disabling IRQ #247` while entering sleep. That
+  is the Bluetooth UART; `qcom_geni_serial_isr` refuses interrupts between
+  `uport->suspended = 1` and the port's shutdown. The resume then waited
+  4.0 s for Bluetooth (`Opcode 0x0c01`, `0x2042 failed: -110`; normal
+  wakes: about 0.01 s after the tasks thaw), and Bluetooth is dead until
+  a restart. In 2 of 16 sleeps on the last two boots, none in the nine
+  boots before. Patch 0130 removes the refusal. Whether it helps needs many
+  sleeps on the tablet; series 130, build r14 replaces r13 (never
+  installed).
+- On the tablet since 2026-12-25 21:55 (owner's consent): kernel r14 (130
+  patches, boot 0d5d4276; only `boot` written) and `galaxy-companion-gts9p`
+  -22. After the first boot: `fod_dim_gain` 100, `fod_dim_round` 1, one press
+  switched by hand without display errors in the log. NOT yet seen by the
+  owner: round light, brightness while pressed, animation size. Patch 0130
+  (slow wake) not yet proven, needs many sleeps.
+- 30 timed sleeps on kernel r14, 2026-12-25 22:00-22:08 (`rtcwake -s 9` +
+  `systemctl suspend`, 15 s per cycle, Bluetooth on): 30 of 30 slept, no
+  lost interrupt, no Bluetooth errors, longest thaw-to-exit 0.015 s. With
+  the owner's two before: 32 without the fault that had hit 2 of 16.
+- Owner, same evening: the animation has the right size (-21/-22). The white
+  disc stays on after the finger is lifted: the driver blocks 0.6-0.9 s in
+  the capture and comparison without looking at the finger. Fix in
+  `gts9p-fingerprint` -4 (patch 0004: a thread watches the finger; light off
+  on release or once the image is taken; no change to secure commands):
+  installed 2026-12-25 22:16, effect not seen by the owner yet.
+- Reader ready after a wake: 1.7-3.6 s, median about 2.5 s (32 wakes);
+  8-9 s the first time after a boot, because the secure stack starts with
+  the first request. Cause of the 2.5 s not measured yet.
+- Reader start measured without sleep (three runs): Claim 0.65-0.75 s (secure
+  session opened anew), VerifyStart 0.15-0.2 s, together about 0.95 s. The
+  rest of the 2.5 s after a wake is still open; fprintd closes the session
+  at every suspend. `ubuntu-gts9u-fingerprint-secure` is not enabled at
+  boot, hence the 8 s for the first use.
+- Owner, 2026-12-25 22:17, kernel r14: the light is properly round and the rest of the screen keeps its brightness while pressed (which brightness levels were tried was not said).
+- Owner on -4, 2026-12-25 22:18: disc still stayed on, without the boost.
+  Log: a tap of 66 ms, over before the panel switched; the driver dropped
+  the light request without announcing it, so the overlay kept its white
+  disc. Installed the same evening, NOT yet seen by the owner:
+  - `gts9p-fingerprint` -5: the end of such a request is announced;
+    `galaxy-companion-gts9p` -23: the disc also goes when no boost follows
+    within 0.6 s.
+  - `gts9p-device` 1.0.982-6: lock screen asks for the reader every 0.2 s
+    instead of 1 s (one recorded wake: 1.2 s passed before the first call to
+    fprintd, then 0.8 s Claim and 0.3 s VerifyStart); `pam_fprintd
+    timeout=85` instead of 30 (after a timeout the reader was away for about
+    4 s); `gts9p-fingerprint-start.timer` starts the secure transport 25 s
+    after boot (owner's wish), not yet tried with a restart.
+- Owner, 2026-12-25 22:36: works (disc goes with the finger, short taps
+  included). Log: reader ready 1.49-1.66 s after five wakes (median 1.57;
+  before about 2.5); light off on "finger lifted" and "image taken" both
+  seen. Start after boot not tried yet.
+- Decision of the owner: the first login after a boot takes the password, no
+  finger at plasmalogin. As installed: only `sudo`, `polkit-1` and
+  `kde-fingerprint` (lock screen) use `pam_fprintd`. But the test phase's
+  autologin is still on, so a boot currently asks for nothing.
+  Owner, same evening: autologin stays on until the final release; turn it off there.

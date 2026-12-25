@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] tcpm-use-retained-sink-data-role
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/tcpm-use-retained-sink-data-role.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/usb/typec/tcpm/tcpm.c | 18 ++++++++++++++++--
+ include/linux/usb/tcpm.h      |  7 +++++++
+ 2 files changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/typec/tcpm/tcpm.c b/drivers/usb/typec/tcpm/tcpm.c
+index a4b0baab7a1469979e8b3a4e767a140e2723fb79..f8334a10c6c8c57af6708b606ffcacc0a141f40c 100644
+--- a/drivers/usb/typec/tcpm/tcpm.c
++++ b/drivers/usb/typec/tcpm/tcpm.c
+@@ -5254,7 +5254,9 @@ static void tcpm_src_detach(struct tcpm_port *port)
+ 
+ static int tcpm_snk_attach(struct tcpm_port *port)
+ {
++	enum typec_data_role data_role = tcpm_data_role_for_sink(port);
+ 	int ret;
++	bool retained_dfp;
+ 
+ 	if (port->attached)
+ 		return 0;
+@@ -5266,8 +5268,18 @@ static int tcpm_snk_attach(struct tcpm_port *port)
+ 
+ 	tcpm_enable_auto_vbus_discharge(port, true);
+ 
++	retained_dfp = port->tcpc->adopt_retained_source_ufp &&
++		       data_role == TYPEC_DEVICE &&
++		       port->tcpc->consume_retained_sink_dfp &&
++		       port->tcpc->consume_retained_sink_dfp(port->tcpc);
++	if (retained_dfp) {
++		tcpm_log(port,
++			 "Restoring DFP for retained Source/UFP attachment");
++		data_role = TYPEC_HOST;
++	}
++
+ 	ret = tcpm_set_roles(port, true, TYPEC_STATE_USB,
+-			     TYPEC_SINK, tcpm_data_role_for_sink(port));
++			     TYPEC_SINK, data_role);
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -6170,7 +6182,9 @@ static void run_state_machine(struct tcpm_port *port)
+ 		if (port->pd_capable)
+ 			tcpm_set_charge(port, false);
+ 		tcpm_set_roles(port, port->self_powered, TYPEC_STATE_USB, TYPEC_SINK,
+-			       tcpm_data_role_for_sink(port));
++			       port->tcpc->adopt_retained_source_ufp &&
++			       port->data_role == TYPEC_HOST ?
++			       TYPEC_HOST : tcpm_data_role_for_sink(port));
+ 		/*
+ 		 * VBUS may or may not toggle, depending on the adapter.
+ 		 * If it doesn't toggle, transition to SNK_HARD_RESET_SINK_ON
+diff --git a/include/linux/usb/tcpm.h b/include/linux/usb/tcpm.h
+index 8ddee93f2e227b705074d01abcc325f5de52eae9..f26d6c976adbe03bc1b95fa66bf286d0e57fc40e 100644
+--- a/include/linux/usb/tcpm.h
++++ b/include/linux/usb/tcpm.h
+@@ -141,6 +141,13 @@ struct tcpc_dev {
+ 	 */
+ 	bool adopt_retained_source_ufp;
+ 
++	/*
++	 * Return true once when the controller retained a Sink/DFP role over a
++	 * reboot.  This lets an opt-in TCPM port restore the matching data role
++	 * before a still-powered Source/UFP dock sends any PD message.
++	 */
++	bool (*consume_retained_sink_dfp)(struct tcpc_dev *dev);
++
+ 	int (*init)(struct tcpc_dev *dev);
+ 	int (*get_vbus)(struct tcpc_dev *dev);
+ 	int (*get_current_limit)(struct tcpc_dev *dev);

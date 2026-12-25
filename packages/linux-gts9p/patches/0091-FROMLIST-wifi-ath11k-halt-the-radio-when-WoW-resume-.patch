@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wei Zhang <wei.zhang@oss.qualcomm.com>
+Date: Thu, 17 Dec 2026 11:05:37 +0800
+Subject: [PATCH] FROMLIST: wifi: ath11k: halt the radio when WoW resume fails
+
+If the firmware goes into error state while the device is suspended with
+WoW, ath11k_hif_resume() fails in ath11k_wow_op_resume():
+
+  mhi mhi0: Did not enter M0 state, MHI state: M3, PM state: SYS ERROR Detect
+  ath11k_pci 0000:01:00.0: failed to resume mhi: -5
+  ath11k_pci 0000:01:00.0: firmware crashed: MHI_CB_EE_RDDM
+  ath11k_pci 0000:01:00.0: failed to resume hif: -5
+
+ath11k_wow_op_resume() then changes the state from ON to RESTARTING and
+returns 1, so that mac80211 restarts the hardware. The firmware itself
+is reloaded by the reset work queued on the RDDM notification, which
+runs in parallel with the mac80211 resume path. Unlike the crash
+recovery in ath11k_core_post_reconfigure_recovery(),
+ath11k_wow_op_resume() does not call ath11k_core_halt() first, so the
+stale host state of the old firmware instance is never torn down.
+
+The vdevs, peers and arvifs of the old firmware instance are therefore
+kept. When the interface is brought up again after the firmware is
+reloaded, ath11k_mac_op_add_interface() clears an arvif that is still
+linked in ar->arvifs and links it a second time, which corrupts the
+list:
+
+  list_add corruption. next->prev should be prev
+  kernel BUG at lib/list_debug.c:29!
+  Call trace:
+   __list_add_valid_or_report+0x70/0xd0
+   ath11k_mac_op_add_interface+0x368/0xa00 [ath11k]
+   drv_add_interface+0x64/0x2b0 [mac80211]
+   ieee80211_do_open+0x51c/0x6d8 [mac80211]
+   ieee80211_open+0xb4/0xc8 [mac80211]
+
+On this device, this panic is only reached once the IRQ imbalance fixed
+by the next patch is gone, because until then the recovery already fails
+at the HTT connect. Fixing the IRQ imbalance alone would expose it, so
+this patch has to be applied first.
+
+Call ath11k_core_halt() when changing the state, as the crash recovery
+does.
+
+Tested-on: QCA6698AQ hw2.1 PCI WLAN.HSP.1.1-04866.5-QCAHSPSWPL_V1_V2_SILICONZ_IOE-1
+
+Fixes: ba9177fcef21 ("ath11k: Add basic WoW functionalities")
+Link: https://lore.kernel.org/linux-wireless/20261217030538.2426787-2-wei.zhang@oss.qualcomm.com/
+Signed-off-by: Wei Zhang <wei.zhang@oss.qualcomm.com>
+
+Origin: https://github.com/qualcomm-linux/kernel-topics, branch
+tech/net/ath, commit e5ddfb62853dadd756e133e292429aedff6e65ea, not in
+mainline v7.4
+---
+ drivers/net/wireless/ath/ath11k/wow.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/net/wireless/ath/ath11k/wow.c b/drivers/net/wireless/ath/ath11k/wow.c
+index d6c2725903cc32a4c73821dede3de34b107b42af..1cde779bb34dd9fdf791ce4a19b86e0b32899b45 100644
+--- a/drivers/net/wireless/ath/ath11k/wow.c
++++ b/drivers/net/wireless/ath/ath11k/wow.c
+@@ -837,6 +837,7 @@ int ath11k_wow_op_resume(struct ieee80211_hw *hw)
+ 		switch (ar->state) {
+ 		case ATH11K_STATE_ON:
+ 			ar->state = ATH11K_STATE_RESTARTING;
++			ath11k_core_halt(ar);
+ 			ret = 1;
+ 			break;
+ 		case ATH11K_STATE_OFF:

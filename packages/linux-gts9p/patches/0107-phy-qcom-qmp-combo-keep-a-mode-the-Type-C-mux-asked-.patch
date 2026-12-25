@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] phy: qcom: qmp-combo: keep a mode the Type-C mux asked for
+ while it could not be applied
+
+qmp_combo_typec_mux_set() returns without recording the requested mode in
+two cases: while the DP PHY is still powered ("delaying switch"), and
+while no PHY is initialised.  Nothing applies the mode later.  As long as
+the USB controller keeps its PHY initialised this only costs a later mux
+event, but with runtime PM of the controller the PHY is torn down and
+brought up again in between:
+
+  monitor in a four-lane mode       -> DP-only
+  monitor removed, mux back to USB  -> dropped, DP still powered
+  controller runtime suspends       -> PHY exit
+  cable attached, role switch       -> controller resumes, PHY init in
+                                       the stale DP-only mode
+  qcom-qmp-combo-phy 88e8000.phy: phy initialization timed-out
+  phy phy-88e8000.phy.2: phy init failed --> -110
+
+The mux event of the new attach comes after the role switch and is dropped
+too (no PHY initialised), so every later resume fails the same way.
+
+Record the mode when no PHY is initialised, and keep a delayed one for the
+next initialisation from scratch.
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-combo.c | 35 +++++++++++++++++++++--
+ 1 file changed, 33 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+index 49d6123a77546f6accd5b359c66d893108a259f0..838f923a9461245b4eca73014227dc045f65bd6a 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -2627,6 +2627,9 @@ struct qmp_combo {
+ 	struct mutex phy_mutex;
+ 	int init_count;
+ 	enum qmpphy_mode qmpphy_mode;
++	/* a mode the Type-C mux asked for while it could not be applied */
++	enum qmpphy_mode pending_mode;
++	bool mode_pending;
+ 
+ 	struct phy *usb_phy;
+ 	enum phy_mode phy_mode;
+@@ -4099,6 +4102,16 @@ static int qmp_combo_com_init(struct qmp_combo *qmp, bool force)
+ 	if (!force && qmp->init_count++)
+ 		return 0;
+ 
++	/*
++	 * First user after everything was off: the DP PHY is not in use, so a
++	 * mode change that had to wait for it can be applied now.
++	 */
++	if (!force && qmp->mode_pending) {
++		if (qmp->qmpphy_mode != QMPPHY_MODE_USB4)
++			qmp->qmpphy_mode = qmp->pending_mode;
++		qmp->mode_pending = false;
++	}
++
+ 	if (qmp->aon_toggle)
+ 		aon_toggle = qmp->aon_toggle;
+ 	else
+@@ -4527,6 +4540,7 @@ static int qmp_combo_reconfigure_phy(struct qmp_combo *qmp, enum qmpphy_mode new
+ 	qmp_combo_com_exit(qmp, true);
+ 
+ 	qmp->qmpphy_mode = new_mode;
++	qmp->mode_pending = false;
+ 
+ 	/* Now everything's powered down, power up the right PHYs */
+ 	qmp_combo_com_init(qmp, true);
+@@ -5166,17 +5180,34 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
+ 
+ 	if (new_mode == qmp->qmpphy_mode) {
+ 		dev_dbg(qmp->dev, "typec_mux_set: same qmpphy mode, bail out\n");
++		qmp->mode_pending = false;
+ 		return 0;
+ 	}
+ 
+ 	if (qmp->qmpphy_mode != QMPPHY_MODE_USB3_ONLY && qmp->dp_powered_on) {
++		/*
++		 * Remember the mode: if no further mux event comes before the
++		 * PHY is initialised the next time, qmp_combo_com_init() uses
++		 * it.  Without this a USB controller that initialises the PHY
++		 * after a DP-only session finds the USB3 PHY in reset.
++		 */
+ 		dev_dbg(qmp->dev, "typec_mux_set: DP PHY is still in use, delaying switch\n");
++		qmp->pending_mode = new_mode;
++		qmp->mode_pending = true;
+ 		return 0;
+ 	}
+ 
+-	/* The mux still receives Type-C events, even if all PHYs are uninitialized */
+-	if (!qmp->init_count)
++	qmp->mode_pending = false;
++
++	/*
++	 * The mux still receives Type-C events, even if all PHYs are
++	 * uninitialized: there is no hardware to reprogram then, but the next
++	 * initialisation has to use the new mode.
++	 */
++	if (!qmp->init_count) {
++		qmp->qmpphy_mode = new_mode;
+ 		return 0;
++	}
+ 
+ 	return qmp_combo_reconfigure_phy(qmp, new_mode);
+ }

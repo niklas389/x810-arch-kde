@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] usb: typec: sm5714_usbpd: put SinkTxOK on the wire
+
+set_cc() applied the same Rp (otg_rp, stock Rp80) for every Rp value TCPM
+asked for.  In a PD 3.0 contract TCPM signals SinkTxOK with Rp 3.0 A and
+SinkTxNG with Rp 1.5 A; a sink may start a message sequence only while it
+sees SinkTxOK.  With the fixed Rp it never does.
+
+A USB-C monitor with its own supply (PD identity 2109:0103) shows this: it
+enters DisplayPort alternate mode, then wants VCONN and the power source
+role before it raises HPD.  Samsung's kernel gets VCONN_Swap 0.7 s and
+PR_Swap 1.4 s after the DisplayPort configuration, HPD follows 0.3 s after
+the swap.  Here neither request ever came and HPD stayed low.  With Rp330
+forced through otg_rp=2 the same sequence runs and the monitor shows
+3840x2160@60.
+
+Select Rp330 when TCPM asks for RP_3_0 and keep the stock value otherwise.
+The board's source PDO is 900 mA, so TCPM asks for RP_3_0 only as SinkTxOK,
+for a PD 3.0 partner in a contract, where Rp no longer states a current
+limit.  RP_DEF and RP_1_5 are unchanged: TCPM sets RP_1_5 (SinkTxNG) before
+it knows whether the partner speaks PD at all, and Rp180 drops passive OTG
+adapters on this controller.
+---
+ drivers/usb/typec/tcpm/sm5714_usbpd.c | 26 ++++++++++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/typec/tcpm/sm5714_usbpd.c b/drivers/usb/typec/tcpm/sm5714_usbpd.c
+index 4a5c46ba2a6c0d180f0e1d0a71017a28ec4839d7..d662fecefa6b49e42404efdccf7f6eaf5373fd97 100644
+--- a/drivers/usb/typec/tcpm/sm5714_usbpd.c
++++ b/drivers/usb/typec/tcpm/sm5714_usbpd.c
+@@ -376,6 +376,28 @@ static int sm5714_usbpd_get_cc(struct tcpc_dev *tcpc,
+ 	return 0;
+ }
+ 
++/*
++ * Rp selection for CC_CNTL1 bits 5:4: 0 is Rp80 (default USB current), 1 is
++ * Rp180 (1.5 A), 2 is Rp330 (3.0 A).
++ *
++ * The board's source PDO is 900 mA, so TCPM asks for RP_DEF until there is a
++ * PD contract.  It asks for RP_3_0 only as the PD 3.0 collision-avoidance
++ * signal SinkTxOK, in a contract with a PD 3.0 partner, and for RP_1_5 as
++ * SinkTxNG.  SinkTxOK has to reach the wire: a PD 3.0 sink must not start a
++ * message sequence without it, and a monitor that wants to become the power
++ * source before it raises HPD then never sends its VCONN_Swap and PR_Swap.
++ * Rp carries no current limit once a contract exists, so 3.0 A is safe there.
++ * RP_DEF and RP_1_5 keep the stock advertisement (see otg_rp): TCPM also
++ * sets RP_1_5 before it knows whether the partner speaks PD.
++ */
++static unsigned int sm5714_usbpd_rp_sel(enum typec_cc_status cc)
++{
++	if (cc == TYPEC_CC_RP_3_0)
++		return 2;
++
++	return otg_rp & 3;
++}
++
+ static int sm5714_usbpd_set_cc(struct tcpc_dev *tcpc,
+ 			       enum typec_cc_status cc)
+ {
+@@ -459,7 +481,7 @@ static int sm5714_usbpd_set_cc(struct tcpc_dev *tcpc,
+ 			ret = regmap_update_bits(sm->regmap,
+ 						 SM5714_REG_CC_CNTL1,
+ 						 GENMASK(5, 4),
+-						 (otg_rp & 3) << 4);
++						 sm5714_usbpd_rp_sel(cc) << 4);
+ 			break;
+ 		}
+ 		if (sm->pr_swap_snk_to_src) {
+@@ -478,7 +500,7 @@ static int sm5714_usbpd_set_cc(struct tcpc_dev *tcpc,
+ 
+ 		/* No natural DRP attachment exists: force source/DFP. */
+ 		ret = regmap_write(sm->regmap, SM5714_REG_CC_CNTL1,
+-				   0x49 | ((otg_rp & 3) << 4));
++				   0x49 | (sm5714_usbpd_rp_sel(cc) << 4));
+ 		if (!ret)
+ 			ret = regmap_write(sm->regmap, SM5714_REG_CC_CNTL3,
+ 					   0x81);

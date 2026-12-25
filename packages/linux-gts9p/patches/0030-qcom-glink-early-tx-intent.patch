@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] qcom-glink-early-tx-intent
+
+Description in the patch file:
+
+    rpmsg: qcom_glink: allow an early remote intent request
+
+    Some downstream CDSP firmware enters its first power collapse while the
+    FastRPC driver is still probing its IOMMU context banks.  Such firmware does
+    not publish an unsolicited FastRPC receive intent, so the first transmission
+    then has to request one after the DSP is already asleep.
+
+    Allow an opt-in channel property to request one remote receive intent as soon
+    as the two-sided GLINK channel is open, before the rpmsg driver's probe runs.
+    The ordinary send path consumes the cached intent later.  Boards without the
+    property retain the existing behaviour.
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/qcom-glink-early-tx-intent.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/rpmsg/qcom_glink_native.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/drivers/rpmsg/qcom_glink_native.c b/drivers/rpmsg/qcom_glink_native.c
+index f848ab46161d170ac82d906782ff473d3e63f490..42225fa3ddcee86f60d702bf2ed6fb387d8a9b9c 100644
+--- a/drivers/rpmsg/qcom_glink_native.c
++++ b/drivers/rpmsg/qcom_glink_native.c
+@@ -221,6 +221,9 @@ static const struct rpmsg_endpoint_ops glink_endpoint_ops;
+ #define NATIVE_CTS_SIG			BIT(30)
+ 
+ static void qcom_glink_rx_done_work(struct work_struct *work);
++static int qcom_glink_request_intent(struct qcom_glink *glink,
++				     struct glink_channel *channel,
++				     size_t size);
+ 
+ static struct glink_channel *qcom_glink_alloc_channel(struct qcom_glink *glink,
+ 						      const char *name)
+@@ -1328,6 +1331,7 @@ static struct rpmsg_endpoint *qcom_glink_create_ept(struct rpmsg_device *rpdev,
+ 	struct rpmsg_endpoint *ept;
+ 	const char *name = chinfo.name;
+ 	int cid;
++	u32 early_intent_size;
+ 	int ret;
+ 	unsigned long flags;
+ 
+@@ -1348,6 +1352,16 @@ static struct rpmsg_endpoint *qcom_glink_create_ept(struct rpmsg_device *rpdev,
+ 			return NULL;
+ 	}
+ 
++	if (!glink->intentless &&
++	    !of_property_read_u32(rpdev->dev.of_node,
++				  "qcom,early-tx-intent", &early_intent_size)) {
++		ret = qcom_glink_request_intent(glink, channel,
++						 early_intent_size);
++		if (ret)
++			dev_warn(&rpdev->dev,
++				 "early remote intent request failed: %d\n", ret);
++	}
++
+ 	ept = &channel->ept;
+ 	ept->rpdev = rpdev;
+ 	ept->cb = cb;

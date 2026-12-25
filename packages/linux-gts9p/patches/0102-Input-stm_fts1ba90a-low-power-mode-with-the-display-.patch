@@ -1,0 +1,269 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Input: stm_fts1ba90a: low-power mode with the display off,
+ high sensitivity
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus 200e349 kernel/drivers/stm_fts1ba90a.c
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+
+The driver as upstream has it at that commit: display_lowpower (follows the panel: low-power mode, double tap armed, while the display is off) and high_sensitivity (Android's touch sensitivity setting).
+
+[x810: this series' own change, the IRQ kept off between fts_suspend() and fts_resume(), is carried over into the new suspend and resume code.]
+---
+ drivers/input/touchscreen/stm_fts1ba90a.c | 168 +++++++++++++++++++++-
+ 1 file changed, 165 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/input/touchscreen/stm_fts1ba90a.c b/drivers/input/touchscreen/stm_fts1ba90a.c
+index 2b7628f180c5a5d398b649e3090a2f844773ad7f..101ef9d64c118b570d10246cc72308edb72c778b 100644
+--- a/drivers/input/touchscreen/stm_fts1ba90a.c
++++ b/drivers/input/touchscreen/stm_fts1ba90a.c
+@@ -28,6 +28,8 @@
+ #include <linux/regulator/consumer.h>
+ #include <linux/workqueue.h>
+ 
++#include <drm/drm_panel.h>
++
+ #define FTS_CMD_READ_ONE_EVENT		0x60
+ #define FTS_CMD_READ_ALL_EVENT		0x61
+ #define FTS_CMD_CLEAR_ALL_EVENT		0x62
+@@ -122,6 +124,14 @@ struct fts_ts {
+ 	struct input_dev *gestures;
+ 	struct completion resumed;
+ 	bool lowpower;
++
++	/* high_sensitivity changed: send the touch function mask */
++	struct work_struct function_work;
++
++	/* display off while awake, see fts_panel_disabling() */
++	struct drm_panel_follower follower;
++	bool panel_off;
++	bool scan_off;
+ };
+ 
+ /* Log every touch-controller event (for low-power mode bring-up). */
+@@ -212,6 +222,8 @@ static int fts_set_scan(struct fts_ts *ts, bool on)
+ 	return fts_write(ts, cmd, sizeof(cmd));
+ }
+ 
++static int fts_write_functions(struct fts_ts *ts);
++
+ static int fts_start(struct fts_ts *ts)
+ {
+ 	struct device *dev = &ts->client->dev;
+@@ -237,9 +249,62 @@ static int fts_start(struct fts_ts *ts)
+ 	if (ret)
+ 		return ret;
+ 
++	fts_write_functions(ts);
+ 	return fts_set_scan(ts, true);
+ }
+ 
++/*
++ * Touch functions (stock fts_set_touch_function: 0x30 + a 16-bit mask, little
++ * endian).  The stock driver sets 0x61 at probe; Android's "Touch
++ * sensitivity" switch (sec_cmd glove_mode, for screen protectors and gloves)
++ * adds BIT(3).  This driver used to leave the controller's power-on mask.
++ */
++#define FTS_CMD_SET_FUNCTION		0x30
++#define FTS_FUNCTION_DEFAULT		0x0061
++#define FTS_FUNCTION_GLOVE		BIT(3)
++
++static struct fts_ts *fts_instance;
++static bool high_sensitivity;
++
++static int fts_write_functions(struct fts_ts *ts)
++{
++	u16 mask = FTS_FUNCTION_DEFAULT |
++		   (READ_ONCE(high_sensitivity) ? FTS_FUNCTION_GLOVE : 0);
++	const u8 buf[] = { FTS_CMD_SET_FUNCTION, mask & 0xff, mask >> 8 };
++	int ret = fts_write(ts, buf, sizeof(buf));
++
++	if (ret)
++		dev_warn(&ts->client->dev, "cannot set touch functions %#x: %d\n", mask, ret);
++	return ret;
++}
++
++static void fts_function_work(struct work_struct *work)
++{
++	struct fts_ts *ts = container_of(work, struct fts_ts, function_work);
++
++	/* asleep or powered off: sent again when it starts scanning */
++	if (!ts->powered_off && !READ_ONCE(ts->lowpower) && !ts->scan_off)
++		fts_write_functions(ts);
++}
++
++static int high_sensitivity_set(const char *val, const struct kernel_param *kp)
++{
++	int ret = param_set_bool(val, kp);
++	struct fts_ts *ts = READ_ONCE(fts_instance);
++
++	if (!ret && ts)
++		schedule_work(&ts->function_work);
++	return ret;
++}
++
++static const struct kernel_param_ops high_sensitivity_ops = {
++	.set = high_sensitivity_set,
++	.get = param_get_bool,
++};
++module_param_cb(high_sensitivity, &high_sensitivity_ops, &high_sensitivity, 0644);
++MODULE_PARM_DESC(high_sensitivity,
++		 "Increased touch sensitivity, for screen protectors and gloves (Android's Touch sensitivity)");
++
+ /* True when this contact belongs to the fingerprint target. */
+ static bool fts_fod_filter(struct fts_ts *ts, unsigned int tid,
+ 			   unsigned int action, u16 x, u16 y)
+@@ -474,6 +539,8 @@ static void fts_power_off(void *data)
+ {
+ 	struct fts_ts *ts = data;
+ 
++	WRITE_ONCE(fts_instance, NULL);
++	cancel_work_sync(&ts->function_work);
+ 	cancel_work_sync(&ts->resume_work);
+ 	if (!ts->powered_off)
+ 		regulator_bulk_disable(ARRAY_SIZE(ts->supplies), ts->supplies);
+@@ -561,6 +628,8 @@ static void fts_leave_lowpower(struct fts_ts *ts)
+ 	WRITE_ONCE(ts->lowpower, false);
+ 	complete_all(&ts->resumed);
+ 	ret = fts_set_opmode(ts, FTS_OPMODE_NORMAL);
++	if (!ret)
++		fts_write_functions(ts);
+ 	if (!ret)
+ 		ret = fts_set_scan(ts, true);
+ 	if (ret)
+@@ -612,6 +681,11 @@ static int fts_suspend(struct device *dev)
+ 	flush_work(&ts->resume_work);
+ 	if (ts->powered_off)
+ 		return 0;
++	if (ts->lowpower) {
++		/* Display off already: stay; the IRQ waits for the resume again. */
++		reinit_completion(&ts->resumed);
++		return 0;
++	}
+ 	if (READ_ONCE(double_tap_wake)) {
+ 		/* Contacts in progress end here, as with the power off below. */
+ 		for (i = 0; i < FTS_MAX_FINGERS; i++) {
+@@ -666,8 +740,12 @@ static int fts_resume(struct device *dev)
+ {
+ 	struct fts_ts *ts = dev_get_drvdata(dev);
+ 
+-	if (READ_ONCE(ts->lowpower))
+-		fts_leave_lowpower(ts);
++	if (READ_ONCE(ts->lowpower)) {
++		if (ts->panel_off)
++			complete_all(&ts->resumed);	/* display still off: stay */
++		else
++			fts_leave_lowpower(ts);
++	}
+ 	if (ts->irq_parked) {
+ 		/* What was touched while asleep is not input. */
+ 		ts->irq_parked = false;
+@@ -681,6 +759,79 @@ static int fts_resume(struct device *dev)
+ 
+ static DEFINE_SIMPLE_DEV_PM_OPS(fts_pm_ops, fts_suspend, fts_resume);
+ 
++/*
++ * Display off while the system stays awake: without this the controller
++ * kept scanning at full rate behind a dark panel, interrupting ~6 times a
++ * second, which kept its I2C controller (and the XO clock) on.  With
++ * display_lowpower it follows the panel: low-power mode with only the
++ * double tap armed (or scanning stopped when double tap to wake is off)
++ * before the panel turns off, as Android does, and back to normal once it
++ * is on.  Default off, under test.
++ */
++static bool display_lowpower;
++module_param(display_lowpower, bool, 0644);
++MODULE_PARM_DESC(display_lowpower,
++		 "Low-power mode while the display is off (default: off, under test)");
++
++static void fts_end_contacts(struct fts_ts *ts)
++{
++	int i;
++
++	for (i = 0; i < FTS_MAX_FINGERS; i++) {
++		input_mt_slot(ts->input, i);
++		input_mt_report_slot_inactive(ts->input);
++	}
++	input_mt_sync_frame(ts->input);
++	input_sync(ts->input);
++}
++
++static int fts_panel_disabling(struct drm_panel_follower *follower)
++{
++	struct fts_ts *ts = container_of(follower, struct fts_ts, follower);
++
++	if (!READ_ONCE(display_lowpower))
++		return 0;
++	flush_work(&ts->resume_work);
++	if (ts->powered_off || ts->lowpower || ts->scan_off)
++		return 0;
++	fts_end_contacts(ts);
++	if (READ_ONCE(double_tap_wake)) {
++		if (fts_enter_lowpower(ts))
++			return 0;
++		/* Awake: the I2C controller is there, the IRQ need not wait. */
++		complete_all(&ts->resumed);
++	} else {
++		if (fts_set_scan(ts, false))
++			return 0;
++		ts->scan_off = true;
++	}
++	ts->panel_off = true;
++	return 0;
++}
++
++static int fts_panel_enabled(struct drm_panel_follower *follower)
++{
++	struct fts_ts *ts = container_of(follower, struct fts_ts, follower);
++
++	if (!ts->panel_off)
++		return 0;
++	ts->panel_off = false;
++	if (ts->lowpower)
++		fts_leave_lowpower(ts);
++	if (ts->scan_off) {
++		ts->scan_off = false;
++		fts_write_functions(ts);
++		if (fts_set_scan(ts, true))
++			dev_warn(&ts->client->dev, "cannot restart scanning\n");
++	}
++	return 0;
++}
++
++static const struct drm_panel_follower_funcs fts_panel_follower_funcs = {
++	.panel_disabling = fts_panel_disabling,
++	.panel_enabled = fts_panel_enabled,
++};
++
+ static int fts_probe(struct i2c_client *client)
+ {
+ 	struct device *dev = &client->dev;
+@@ -693,6 +844,7 @@ static int fts_probe(struct i2c_client *client)
+ 	ts->client = client;
+ 	mutex_init(&ts->fod_lock);
+ 	INIT_WORK(&ts->resume_work, fts_resume_work);
++	INIT_WORK(&ts->function_work, fts_function_work);
+ 	init_completion(&ts->resumed);
+ 	complete_all(&ts->resumed);
+ 	i2c_set_clientdata(client, ts);
+@@ -748,7 +900,17 @@ static int fts_probe(struct i2c_client *client)
+ 	if (ret)
+ 		return ret;
+ 
+-	return input_register_device(ts->input);
++	if (drm_is_panel_follower(dev)) {
++		ts->follower.funcs = &fts_panel_follower_funcs;
++		ret = devm_drm_panel_add_follower(dev, &ts->follower);
++		if (ret)
++			return dev_err_probe(dev, ret, "cannot follow the panel\n");
++	}
++
++	ret = input_register_device(ts->input);
++	if (!ret)
++		WRITE_ONCE(fts_instance, ts);
++	return ret;
+ }
+ 
+ static const struct of_device_id fts_of_match[] = {

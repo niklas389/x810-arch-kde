@@ -1,0 +1,16 @@
+[Unit]
+Description=Build the speaker tuning from Samsung's table on this tablet
+ConditionPathExists=!/var/lib/gts9p-arch/speakers.conf
+RequiresMountsFor=/var/lib
+After=gts9p-arch-firstboot.service systemd-tmpfiles-setup.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/gts9p-speaker-tuning --vendor /var/lib/gts9p-arch/speakers.conf
+ExecStart=/usr/bin/ln -sfn /var/lib/gts9p-arch/speakers.conf /etc/gts9p-audio/speakers.conf
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

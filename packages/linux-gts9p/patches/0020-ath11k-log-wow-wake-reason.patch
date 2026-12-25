@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ath11k-log-wow-wake-reason
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/ath11k-log-wow-wake-reason.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/net/wireless/ath/ath11k/wmi.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath11k/wmi.c b/drivers/net/wireless/ath/ath11k/wmi.c
+index 08fd6795ed9e719d4a44948b642c4e5630a1685a..95cd98f20ac8c34763e52f9c3532e62504fbb60c 100644
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -8618,8 +8618,9 @@ static int ath11k_wmi_tlv_wow_wakeup_host_parse(struct ath11k_base *ab,
+ 	switch (tag) {
+ 	case WMI_TAG_WOW_EVENT_INFO:
+ 		memcpy(ev, ptr, sizeof(*ev));
+-		ath11k_dbg(ab, ATH11K_DBG_WMI, "wow wakeup host reason %d %s\n",
+-			   ev->wake_reason, wow_reason(ev->wake_reason));
++		/* Logged always: which event woke the host from WoW sleep. */
++		ath11k_info(ab, "wow wakeup host reason %d %s\n",
++			    ev->wake_reason, wow_reason(ev->wake_reason));
+ 		break;
+ 
+ 	case WMI_TAG_ARRAY_BYTE:

@@ -1,0 +1,226 @@
+# Galaxy Companion for KDE Plasma
+
+A Kirigami window for [Galaxy Companion](https://github.com/kat1ewolf/galaxy-companion),
+the hardware settings application of the Galaxy Tab S9 Linux ports. Upstream's
+window is GTK 4 / libadwaita; this one is Qt Quick, for Plasma.
+
+Only the window is new. Everything it reads and changes goes through
+upstream's own Python modules, device profiles, session service, privileged
+helpers and polkit actions, imported from where the `galaxy-companion-gts9p`
+package installs them (`/usr/lib/galaxy-companion`). Nothing of upstream is
+copied or modified here, so that package stays installed as the provider of
+the logic.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `galaxy-companion-kde` | Launcher; runs installed or from this directory |
+| `galaxy_companion_kde/main.py` | Creates the application and registers the bridges with QML |
+| `galaxy_companion_kde/pages.py` | The pages and the condition each is shown under |
+| `galaxy_companion_kde/*_bridge.py` | One `QObject` for each page: properties, slots and signals for QML |
+| `galaxy_companion_kde/hardware_service.py` | The state of upstream's session service, and whether it runs |
+| `galaxy_companion_kde/settings_bridge.py` | Upstream's GSettings (`io.github.agcarbajo.GalaxyCompanion`, in dconf) |
+| `galaxy_companion_kde/keys.py` | The on-screen keyboard and key combinations of "Simulate a key" |
+| `galaxy_companion_kde/background.py`, `helper.py`, `polling.py` | Reads off the GUI thread, `pkexec` runs, refresh while a page is on screen |
+| `galaxy_companion_kde/i18n.py` | Upstream's translation tables, in the language Plasma shows |
+| `qml/` | `Main.qml` (window and sidebar), one file for each page, and the parts pages share |
+| `tests/` | Tests that need no tablet |
+
+The bridges are QML singletons of the module `GalaxyCompanion`: `App`,
+`Preferences`, `Hardware`, `Actions`, `Home`, `Pen`, `CoverKeyboard`, `Sound`,
+`SpeakerProtection`, `System`, `Dualboot`, `Fingerprint`, `Battery`, `Sensors`,
+`Developer`.
+
+Upstream's logic answers through GLib's main loop (GSettings, D-Bus proxies,
+`GLib.idle_add`, `Gio.Subprocess`). Qt runs that loop on Linux, so the modules
+are used as they are; the window refuses to start if Qt was built without it
+or `QT_NO_GLIB` would turn it off.
+
+## Package
+
+`packages/galaxy-companion-kde` installs this directory from the checkout:
+
+| Installed | From |
+|---|---|
+| `/usr/bin/galaxy-companion-kde` | `galaxy-companion-kde` |
+| `/usr/lib/galaxy-companion-kde/galaxy_companion_kde/` | `galaxy_companion_kde/` |
+| `/usr/share/galaxy-companion-kde/qml/` | `qml/` |
+| `/usr/share/applications/galaxy-companion-kde.desktop` | `galaxy-companion-kde.desktop` (`OnlyShowIn=KDE`) |
+
+Upstream's GTK launcher is hidden on Plasma by `packages/galaxy-companion-gts9p`
+itself, which adds `NotShowIn=KDE;` to upstream's desktop entry when it
+repacks it. The GTK window stays installed and reachable as `galaxy-companion`.
+
+It depends on `galaxy-companion-gts9p` (logic, session service, helpers,
+polkit actions, icons, device profiles, settings schema), `pyside6`,
+`qt6-declarative`, `kirigami`, `kirigami-addons`, `qqc2-desktop-style`,
+`breeze-icons`, `python-gobject`, `glib2`, `dconf` and `polkit`. Written against
+PySide6 6.12, Kirigami 6.33 and Kirigami Addons 1.16.
+
+## Running it
+
+Installed: "Galaxy Companion" in the application launcher, or
+`galaxy-companion-kde`. From a checkout on the tablet:
+
+    ./galaxy-companion-kde
+
+`GALAXY_COMPANION_PAGE=battery ./galaxy-companion-kde` opens on a page.
+
+Away from the tablet, upstream's package can be anywhere:
+`GALAXY_COMPANION_LIB` names the directory holding its `galaxy_companion`
+package, `GSETTINGS_SCHEMA_DIR` a directory with its compiled settings schema,
+and `GALAXY_COMPANION_DEVICE=gts9pwifi` picks the device profile.
+
+The window needs upstream's session service,
+`galaxy-companion-hardware.service` (a systemd user unit, started over D-Bus
+when the window asks for it). The S Pen, Cover keyboard, System and Sound
+pages say so when it does not run, and what does not work without it.
+
+## What is ported
+
+| Page | What it has |
+|---|---|
+| Home | The device, its picture and model, and the system summary |
+| S Pen | Picture and state of the pen, its information and battery, touch rejection and digitizer switches, remote features and mode, an action for the button and each air gesture, pointer mode, and a box to try the pen in (pressure, tilt, button) |
+| Cover keyboard | The connected cover, the compatible covers, "Forget" for a remembered cover, an action for every special key, "Restore defaults" |
+| Sound & vibration | Equalizer presets and bands, speaker protection status, vibration for notifications |
+| System | Torch and its brightness, an action for a double press and a hold of each hardware button, increased touch sensitivity, screen colours (Vivid or Natural, with `gts9p-display-calibration`), USB data |
+| Dualboot | The saved systems with "On next restart" / "Restart now" / "Keep this system", the storage shares, restart into recovery or Download mode, switching without the password, factory reset |
+| Fingerprint | The fingers fprintd has, adding one (finger chooser, progress, cancel), testing, deleting, the diagnostics log, the overlay switch |
+| Battery | Level and readings, charger, fast charging, charge limit, double tap to wake, Wi-Fi in sleep, details |
+| Sensors | Compass, accelerometer, gyroscope, magnetometer and ambient light, read while the page is on screen |
+| Developer | USB and wireless debugging with the allowed computers, revoking them, deep sleep |
+| About | Versions, the device profile and its features, credits |
+
+An action is chosen in a dialog: the list of actions, and for three of them a
+second step: an installed application (with a search), a key combination
+(an on-screen keyboard, or the keys pressed on a real one), or a command.
+
+Not ported, because they do not apply to the Arch image of the Tab S9+:
+
+| Page | Upstream's condition, kept as it is |
+|---|---|
+| LED | the device has a notification LED |
+| Android apps, Subsystems | `dnf` is installed (FEX and Droidloom come from Fedora packages) |
+| Updates | the system is Ubuntu or Debian |
+| Other | a Bixby key, or a charge limit on a device without a battery page |
+| GNOME | lists GNOME Shell extensions; left out altogether |
+
+Where one of the first four conditions holds anyway, the page is in the
+sidebar and says that it is not part of this window.
+
+Also not ported: the search over all settings (upstream collects the rows of
+every page it has built; this window builds a page when it is opened), the
+on-screen-keyboard vibration settings (they are for GNOME Shell's keyboard),
+the cover keyboard's diagnostics window, and the S Pen and cover lines of
+upstream's About window (the two pages show the same). From upstream 1.1.0:
+the bug report and the panel's refresh rate on the Developer page, and the
+fingerprint data warning with its Developer options (the fingerprint reader
+is not in use here).
+
+## Where it differs from the GTK window
+
+- **Language.** Upstream speaks a language only if GNOME Shell's translation
+  for it is installed, which on a Plasma system means always English. This
+  window follows the locale (`i18n.py`). The texts upstream does not have are
+  English only: the notes about the session service, about a missing
+  fingerprint reader, and those named below.
+- **Errors are shown.** Where upstream silently puts a switch back, this
+  window also says why, with the helper's own message, in a notification at
+  the bottom of the window. Two prompts that were dismissed stay silent, as
+  upstream's are: USB data and the factory reset.
+- **The session service.** Upstream's pages are empty or inert without it;
+  here they say that it does not run.
+- **Battery changes** always run `galaxy-companion-charge-limit` through
+  `pkexec`. Upstream's window asks its session service when that runs, and the
+  service runs the same helper. The saved choices are read again every two
+  seconds while the page is on screen.
+- **Speaker protection** is on the Sound page; upstream has it on its
+  Developer page. The Developer page is shown for debugging or deep sleep
+  only.
+- **System.** The USB data row ends "Applies only while Linux runs."
+  (upstream: "…while Fedora runs.").
+- **Sensors.** Upstream's sentence about GNOME's automatic brightness is left
+  out. The streams are upstream's own `SensorStream` (`Gio.Subprocess`), not
+  a `QProcess`: it already parses and smooths the readings.
+- **Dualboot.** Upstream has no confirmation window for a switch or a
+  special restart: its polkit password is the confirmation, and "Switch
+  systems without the password" removes that too. Here every one of them asks
+  first and says what is written and whether the device restarts (our own
+  texts, English in every language); the description of the password switch
+  is ours for the same reason. The factory reset asks with upstream's text.
+  Also different: while something is being written every button of the page
+  is disabled, and after a failure the helper's reason stays on screen above
+  upstream's "It did not finish" line, which replaced it upstream. The
+  systems are read when the page is opened (one password prompt unless
+  switching without the password is on), not when the window starts.
+- **Factory reset.** Upstream shows the row when its helper is installed.
+  The helper refuses without GNOME Initial Setup, which the Arch image does
+  not have, so the row is shown only when `/usr/libexec/gnome-initial-setup`
+  exists too. It comes back by itself with a first-time setup the helper
+  accepts.
+- **Fingerprint.** When fprintd has no reader, or does not run, the page says
+  that in place of the list; upstream shows its general "could not complete
+  the request" text. There is no link to GNOME Settings' Users panel, and the
+  page does not watch the lock screen (upstream stops an operation when
+  GNOME's screen locks). Closing the window cancels a running operation first.
+- **S Pen.** The test box draws from the window's tablet events. "Show the
+  pen when it goes back in" has a note that the panel is drawn by a GNOME
+  Shell extension.
+- **Actions.** The whole row opens the chooser. The command dialog starts
+  empty unless the row has a command (upstream fills in whatever the row's
+  target is, an application's desktop file included). An application's icon
+  comes from Breeze where upstream's name is not in it.
+- **Slow reads** (the fuel gauge, UPower, `amixer`, adb's state) run off the
+  GUI thread.
+
+## What is GNOME-only in upstream
+
+These are parts of the `galaxy-companion-gts9p` package that this window uses
+or sits beside and that do nothing, or the wrong thing, on Plasma. None is
+replaced here.
+
+| Upstream | What it needs | On Plasma |
+|---|---|---|
+| `galaxy_companion/gnome.py`; the service's `gnome.enable_defaults_once` | GNOME Shell extensions | Skipped by the service itself when `gnome-shell` is not installed |
+| Shell extensions `spen-dock@agcarbajo.github.io`, `dualboot@…`, `flashlight@…`, `galaxy-companion-haptics@agcarbajo` | GNOME Shell | Not loaded. The pen panel (`pen-dock-popup`), the quick-settings toggles and on-screen-keyboard vibration do not exist |
+| `galaxy-companion-enable-haptics`, `galaxy-companion-haptics-enable.service` | `org.gnome.shell` settings | Nothing to enable |
+| `galaxy-companion-adb-agent` | `org.gnome.ScreenSaver` for the lock state | Cannot tell that the screen is locked when a computer asks for USB debugging or file access |
+| `led_engine.py` | `org.gnome.ScreenSaver`, `org.gnome.Mutter.IdleMonitor` | No LED on this tablet |
+| `fingerprint_page.py` | `org.gnome.ScreenSaver`, GNOME Settings | Not used; see above |
+| `keyboard_diagnostics.py` | `org.gnome.desktop.peripherals.touchpad`, `dpkg-query` | Not ported |
+| `i18n.py` | GNOME Shell's translation catalogue to pick the language | Replaced by the locale in this window; the service's own texts stay English |
+| The service's default key actions | `org.gnome.Settings.desktop`, `org.gnome.Nautilus.desktop`, upstream's own desktop entry | The defaults of Settings and Fn + F1 name applications the image does not have, and the Galaxy AI key opens the GTK window; choose others on the Cover keyboard page |
+| The service's notification vibration | `eavesdrop='true'` on `org.freedesktop.Notifications` | dbus-broker, Arch's bus, does not deliver eavesdropped calls: probably no vibration |
+| `galaxy-companion-factory-reset` | `/usr/libexec/gnome-initial-setup` | Refuses to schedule a reset; the row is hidden |
+| `idle_refresh.py`, `galaxy-companion-idle-refresh` (1.1.0): 30 Hz while the screen is idle | `org.gnome.Mutter.IdleMonitor`, `org.gnome.Mutter.DisplayConfig`, `org.gnome.SessionManager` | Not ported; the Arch package leaves the service out. The kernel side (`msm.seamless_refresh`) is there, and KWin switches between the panel's refresh rates itself |
+| The session service's slower poll with the display off (1.1.0) | `org.gnome.Mutter.DisplayConfig` `PowerSaveMode` | Stays at once a second on Plasma |
+
+## Tests
+
+    GALAXY_COMPANION_LIB=/usr/lib/galaxy-companion \
+        python3 -m unittest discover -s tests -t .
+
+They need PySide6, Kirigami, Breeze's icons and upstream's package, but no
+tablet and no screen. The files upstream's modules read are created in a
+temporary directory (`tests/fake_tablet.py`); the privileged helper, the
+session service, the boot helpers, fprintd's client and the sensor streams
+are stand-ins, and the settings are kept in memory. No helper of the tablet
+is run, and nothing is sent to a fingerprint reader.
+
+What they cover: every bridge against the fake tablet; the tables this window
+repeats from upstream's GTK modules (which cannot be imported without GTK)
+against upstream's source; that every translated text is one upstream has and
+every icon exists; and the window itself, loaded without a screen: every page
+at 1400×876, 876×1400 and 420×760 without a warning from these files, and the
+taps that matter (a confirmation before USB debugging, deep sleep, the factory
+reset and deleting a fingerprint; a switch that goes back after a refusal;
+choosing an action, an application and a key; a system switch; the pen's test
+box).
+
+`COMPANION_KDE_SCREENSHOTS=<directory>` also saves a picture of every page.
+
+## License
+
+MIT, like upstream.

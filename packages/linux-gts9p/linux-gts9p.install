@@ -1,9 +1,10 @@
 # gts9p-kernel-install checks model, sizes, magic and hashes, saves the old
 # images, writes, reads back, and does nothing off the tablet or in a chroot.
+# Only this package's own kernel is written: other trees under
+# /usr/lib/modules (an older kernel, one installed by hand) are left alone.
 post_install() {
-  for d in /usr/lib/modules/*/android; do
-    [ -f "$d/SHA256SUMS" ] || continue
-    k=${d%/android}; /usr/libexec/gts9p-kernel-install "${k##*/}" || echo "boot partitions NOT updated"
-  done
+  k=${1%-*}-x810
+  [ -f "/usr/lib/modules/$k/android/SHA256SUMS" ] || { echo "no boot set for $k"; return 0; }
+  /usr/libexec/gts9p-kernel-install "$k" || echo "boot partitions NOT updated"
 }
-post_upgrade() { post_install; }
+post_upgrade() { post_install "$1"; }

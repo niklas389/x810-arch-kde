@@ -18,3 +18,84 @@ this repository bind-mounted at /x810):
     /x810/rootfs/build-rootfs.sh /out /new /out/rootfs.tar.zst
 
 The image has no user and a locked root account; the installer will add one.
+
+`build-packages.sh` installs what each package needs to build. Two things it
+does not do:
+
+- `networkmanager` (Arch's package with one patch, see its PKGBUILD) needs
+  `openresolv` to build, which conflicts with `systemd-resolvconf`: if the
+  builder has that, remove it first (`pacman -Rdd systemd-resolvconf`). The
+  build takes long under qemu, and its LTO links need memory: on the laptop
+  (16 threads, 30 GB) the unrestricted build ran out. Limit it, for example
+  `taskset -c 0-5 tools/rootless-builder.sh bash -c '/x810/tools/build-packages.sh /out networkmanager'`.
+- When upstream's RPMs change: `tools/verify-upstream.sh DIR` checks each
+  one's hash and signature. It needs `rpmkeys` (Arch: `rpm-tools`), which the
+  x86_64 kernel builder can have installed.
+
+## Without sudo (used on the Arch laptop, 2026-12-23)
+
+Needs `qemu-user-static-binfmt`, an `/etc/subuid` range and util-linux 2.39+.
+
+    tools/rootless-builder.sh setup ArchLinuxARM-aarch64-latest.tar.gz
+    tools/rootless-builder.sh bash      # "root" in work/builder; repo at /x810
+
+Inside, run the same commands as above; `/out` is `work/out`, `/new` is `work/new`.
+Run `tools/fetch-ultra-files.sh` on the laptop first: without it the image has no sound.
+
+## Kernel
+
+`linux-gts9p` is our own build: mainline Linux at a pinned tag plus the patch
+series in `packages/linux-gts9p/patches` (see its README.md), configured by
+`packages/linux-gts9p/config`. It is cross-compiled with clang in a second,
+x86-64 builder system and packaged afterwards; makepkg does not compile it.
+
+    # once: an x86-64 Arch system in work/kbuilder
+    X810_BUILDER=$PWD/work/kbuilder X810_STRIP=1 tools/rootless-builder.sh setup archlinux-bootstrap-x86_64.tar.zst
+    X810_BUILDER=$PWD/work/kbuilder tools/rootless-builder.sh pacman -Syu base-devel clang llvm lld bc dtc pahole cpio git python openssl kmod rsync lz4 libelf android-tools
+
+    # kernel, device tree and modules, from a clean checkout of the pinned tag
+    X810_BUILDER=$PWD/work/kbuilder tools/rootless-builder.sh bash -c \
+      'X810_MODULE_SIGNING_KEY=/x810/work/keys/x810-module-signing.pem /x810/tools/build-kernel-series.sh /kwork74/NAME'
+    # boot images, into work/kernel-series
+    tools/bundle-kernel.sh work/kbuilder/kwork74/NAME/out
+    # the package
+    tools/rootless-builder.sh bash -c '/x810/tools/build-packages.sh /out linux-gts9p'
+
+- The module signing key (`work/keys/x810-module-signing.pem`, ignored by
+  git) must stay secret and must stay the same for as long as modules built
+  earlier are to load. Without `X810_MODULE_SIGNING_KEY` the build makes a new
+  one in its work directory.
+- `tools/build-kernel-series.sh` needs nothing outside the repository and is
+  what a CI job can run. `tools/bundle-kernel.sh` cannot run there yet: the
+  initial ramdisk and the tablet's Bluetooth firmware in the vendor ramdisk
+  come from the boot set of the last image build (`work/new`).
+- On the tablet the package's install step writes only the boot partitions
+  that differ, after checking and saving them (`gts9p-kernel-install`).
+- `tools/build-kernel.sh` is the earlier route: upstream's own build script
+  on Linux 7.2.9 (the kernel of upstream's release 931), kept as the known
+  good fallback in `work/kernel-own`.
+
+## Installation ZIP for TWRP
+
+    [ANDROID_PERCENT=50] tools/make-install-zip.sh USER [~/.ssh/id_ed25519.pub]
+
+adds the account to `work/new`, makes the ext4 image, packs it with the boot
+set and upstream's installer, and makes the storage-split ZIP, in `device/install/` (personal, not in git).
+The initial password is in `device/install/CREDENTIALS.txt`.
+
+## Getting in without screen or Wi-Fi
+
+The image runs a USB network gadget: plug the tablet into a computer, which
+gets an address by DHCP, then `ssh USER@10.66.0.1`. It replaces upstream's
+adb/MTP gadget (`gts9p-usb-gadget`, masked): the tablet has one USB device
+controller. `touch /etc/x810/no-usb-net` turns it off.
+
+## TWRP for One UI 8/9 firmware
+
+The stock TWRP image resets on this firmware (docs/STATUS.md). The patched one
+is made from it with magiskboot (from the Magisk APK) and
+`tools/patch-twrp-tzfix.py`:
+
+    magiskboot unpack TWRP-gts9p-V2.img          # in an empty directory
+    tools/patch-twrp-tzfix.py .
+    magiskboot repack TWRP-gts9p-V2.img TWRP-gts9p-V2-tzfix.img

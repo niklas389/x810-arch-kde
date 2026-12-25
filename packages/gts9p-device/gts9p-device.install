@@ -7,4 +7,21 @@ post_install() {
   sed -n 's/^enable //p' /usr/lib/systemd/user-preset/80-gts9p.preset | while read -r u; do
     [ -e "/usr/lib/systemd/user/$u" ] && systemctl --global enable "$u" 2>/dev/null || :
   done
+  _lockscreen
+}
+
+# The pacman hook does this after plasma-desktop changes; here for the case
+# that plasma-desktop is already installed.
+_lockscreen() {
+  [ -f /usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/LockScreenUi.qml ] &&
+    /usr/libexec/gts9p-lockscreen-fingerprint || :
+}
+
+post_upgrade() {
+  _lockscreen
+  # Services added after the first release: enable them once, on the upgrade
+  # that brings them.
+  if [ "$(vercmp "$2" 1.0.935-6)" -lt 0 ]; then
+    systemctl enable gts9p-speaker-tuning.service 2>/dev/null || :
+  fi
 }

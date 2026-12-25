@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] set-mi2s-codec-dai-format
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/set-mi2s-codec-dai-format.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ sound/soc/qcom/sc8280xp.c | 53 ++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 52 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/qcom/sc8280xp.c b/sound/soc/qcom/sc8280xp.c
+index 874b4a19c78ac3f4f4626df6742d03c88d792e21..189268c52fc06331ad1bf26c90cc20c766c3b31f 100644
+--- a/sound/soc/qcom/sc8280xp.c
++++ b/sound/soc/qcom/sc8280xp.c
+@@ -101,6 +101,9 @@ struct qcom_snd_soc_common {
+ 	int (*snd_prepare)(struct snd_pcm_substream *substream);
+ };
+ 
++/* 48 kHz, 16 bit, 2 channels - the rate the BE hw_params fixup pins. */
++#define MI2S_BCLK_RATE		1536000
++
+ struct sc8280xp_snd_data {
+ 	bool stream_prepared[AFE_PORT_MAX];
+ 	struct snd_soc_card *card;
+@@ -500,8 +503,56 @@ static void sc8280xp_snd_exit(struct snd_soc_pcm_runtime *rtd)
+ 	}
+ }
+ 
++static bool sc8280xp_is_mi2s(int dai_id)
++{
++	switch (dai_id) {
++	case PRIMARY_MI2S_RX ... QUATERNARY_MI2S_TX:
++	case QUINARY_MI2S_RX ... QUINARY_MI2S_TX:
++		return true;
++	default:
++		return false;
++	}
++}
++
++/*
++ * sc8280xp_snd_init() tells the CPU side that the LPASS provides bit clock and
++ * frame sync on MI2S, but the codec side was never told anything: an I2S codec
++ * kept its reset default format, and - more importantly - was never given the
++ * bit clock rate it has to lock its PLL to, so it produced no audio at all.
++ * AudioReach programs the I2S port itself, so the CPU DAI needs no sysclk here
++ * (q6apm has no .set_sysclk and returns -ENOTSUPP); the codec does.
++ */
++static int sc8280xp_snd_startup(struct snd_pcm_substream *substream)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++	struct snd_soc_dai *codec_dai;
++	int i, ret;
++
++	if (sc8280xp_is_mi2s(cpu_dai->id)) {
++		for_each_rtd_codec_dais(rtd, i, codec_dai) {
++			ret = snd_soc_dai_set_fmt(codec_dai,
++						  SND_SOC_DAIFMT_CBC_CFC |
++						  SND_SOC_DAIFMT_I2S |
++						  SND_SOC_DAIFMT_NB_NF);
++			if (ret && ret != -ENOTSUPP)
++				return dev_err_probe(rtd->dev, ret,
++						     "failed to set codec fmt\n");
++
++			ret = snd_soc_dai_set_sysclk(codec_dai, 0,
++						     MI2S_BCLK_RATE,
++						     SND_SOC_CLOCK_IN);
++			if (ret && ret != -ENOTSUPP)
++				return dev_err_probe(rtd->dev, ret,
++						     "failed to set codec sysclk\n");
++		}
++	}
++
++	return qcom_snd_sdw_startup(substream);
++}
++
+ static const struct snd_soc_ops sc8280xp_be_ops = {
+-	.startup = qcom_snd_sdw_startup,
++	.startup = sc8280xp_snd_startup,
+ 	.shutdown = qcom_snd_sdw_shutdown,
+ 	.hw_params = sc8280xp_snd_hw_params,
+ 	.hw_free = sc8280xp_snd_hw_free,

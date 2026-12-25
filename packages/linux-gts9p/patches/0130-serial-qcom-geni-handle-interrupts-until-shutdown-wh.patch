@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] serial: qcom-geni: handle interrupts until shutdown when
+ suspending
+
+uart_suspend_port() sets uport->suspended first and stops the port
+afterwards; the interrupt stays enabled until ->shutdown() disables it.
+The handler returned IRQ_NONE in between without touching the hardware.
+The interrupt is level triggered, so one that arrives there, such as from
+the end of the cancelled receive command, is raised again and again, until
+the core gives up:
+
+  irq 247: nobody cared (try booting with the "irqpoll" option)
+  Disabling IRQ #247
+
+and the port is dead until the next boot. On the Galaxy Tab S9+ this is
+the Bluetooth controller's UART. It happened in 2 of 16 suspends, and the
+resume then waited 4 seconds for the controller's answers.
+
+The check is not needed to keep the handler off an unpowered port: the
+interrupt is requested with IRQ_NOAUTOEN, enabled at the end of
+->startup() and disabled in ->shutdown() before the runtime PM reference
+is dropped. Remove it, so that the handler acknowledges what it is
+called for.
+---
+ drivers/tty/serial/qcom_geni_serial.c | 3 ---
+ 1 file changed, 3 deletions(-)
+
+diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_geni_serial.c
+index 8ea43b29491574301c96e8165d1c33dd507ab83e..77941e23dee7b3bab5b752f2f7b9dba2a2705ab4 100644
+--- a/drivers/tty/serial/qcom_geni_serial.c
++++ b/drivers/tty/serial/qcom_geni_serial.c
+@@ -1210,9 +1210,6 @@ static irqreturn_t qcom_geni_serial_isr(int isr, void *dev)
+ 	struct tty_port *tport = &uport->state->port;
+ 	struct qcom_geni_serial_port *port = to_dev_port(uport);
+ 
+-	if (uport->suspended)
+-		return IRQ_NONE;
+-
+ 	uart_port_lock(uport);
+ 
+ 	s_irq_status = readl(uport->membase + SE_GENI_S_IRQ_STATUS);

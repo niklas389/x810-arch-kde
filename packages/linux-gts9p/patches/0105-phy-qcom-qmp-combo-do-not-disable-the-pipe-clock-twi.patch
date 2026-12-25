@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] phy: qcom: qmp-combo: do not disable the pipe clock twice
+ when USB power-on fails
+
+qmp_combo_com_init() enables the pipe clock and qmp_combo_com_exit()
+disables it.  qmp_combo_usb_power_on() also disabled it when the PHY did
+not come up, and its callers then call qmp_combo_com_exit(), or keep the
+common part initialised and call it later:
+
+  qcom-qmp-combo-phy 88e8000.phy: phy initialization timed-out
+  gcc_usb3_prim_phy_pipe_clk already disabled
+  WARNING: drivers/clk/clk.c:1259 at clk_core_disable+0xb8/0x220
+   qmp_combo_com_exit+0x58/0xa4
+   qmp_combo_usb_init+0x88/0xc0
+  gcc_usb3_prim_phy_pipe_clk already unprepared
+
+Leave the clock to the two functions that own it.
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-combo.c | 11 +++++------
+ 1 file changed, 5 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+index 61d8b7a5ce8f91b0d6ba2ada288ee401fd5a1727..a63d5ff3ddab56ba0d40ba7521eae78caf629a95 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -4406,16 +4406,15 @@ static int qmp_combo_usb_power_on(struct phy *phy)
+ 	ret = readl_poll_timeout(status, val, !(val & PHYSTATUS), 200,
+ 			PHY_INIT_COMPLETE_TIMEOUT);
+ 	if (ret) {
++		/*
++		 * The pipe clock belongs to qmp_combo_com_init() and
++		 * qmp_combo_com_exit(): leave it to them.
++		 */
+ 		dev_err(qmp->dev, "phy initialization timed-out\n");
+-		goto err_disable_pipe_clk;
++		return ret;
+ 	}
+ 
+ 	return 0;
+-
+-err_disable_pipe_clk:
+-	clk_disable_unprepare(qmp->pipe_clk);
+-
+-	return ret;
+ }
+ 
+ static int qmp_combo_usb_power_off(struct phy *phy)

@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] irqchip-its-msi-wake
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/irqchip-its-msi-wake.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/irqchip/irq-gic-its-msi-parent.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/irqchip/irq-gic-its-msi-parent.c b/drivers/irqchip/irq-gic-its-msi-parent.c
+index b2b9d2068bb1420a47b8409e9f3f8e74b64113c1..b7b6fd749dcc68e5c805da5c27d09bcef09f66ea 100644
+--- a/drivers/irqchip/irq-gic-its-msi-parent.c
++++ b/drivers/irqchip/irq-gic-its-msi-parent.c
+@@ -274,6 +274,13 @@ static bool its_init_dev_msi_info(struct device *dev, struct irq_domain *domain,
+ 		 */
+ 		info->ops->msi_prepare = its_pci_msi_prepare;
+ 		info->ops->msi_teardown = its_msi_teardown;
++		/*
++		 * LPIs need no wake setup: an armed one wakes the system
++		 * from s2idle like any interrupt (galaxy-tab-s9: WCN6855
++		 * WoW under Qualcomm DRV).  Without this enable_irq_wake()
++		 * fails with -ENXIO; drivers opt in per vector.
++		 */
++		info->chip->flags |= IRQCHIP_SKIP_SET_WAKE;
+ 		break;
+ 	case DOMAIN_BUS_DEVICE_MSI:
+ 	case DOMAIN_BUS_WIRED_TO_MSI:

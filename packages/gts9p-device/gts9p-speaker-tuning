@@ -1,0 +1,250 @@
+#!/usr/bin/python3 -I
+"""Build the "Speakers" filter graph from Samsung's own speaker tuning.
+
+Reads SoundBoosterParam.txt, the tuning table of Samsung's SoundBooster effect
+(Android vendor partition, /vendor/etc), and writes a PipeWire filter graph in
+the shape WirePlumber expects (53-gts9p-speakers.conf). The table is Samsung's:
+it stays on the device and is never part of this repository or its packages.
+
+What is taken from the table (rows xLH, xLA, xL: the effect's default mode;
+set A is the left channel, set B the right one):
+
+  high-pass  the 4th-order Butterworth high-pass                    exact
+  EQ         the ten parametric bands per channel                   exact
+  dynamics   per-band make-up gain and full-scale ceiling           approximated
+  limiter    the output ceiling                                     approximated
+
+Samsung compresses in twelve bands with its own curve, in the frequency
+domain. Here LSP's eight-band compressor stands in: every band gets Samsung's
+make-up gain below -35 dBFS and reaches Samsung's ceiling at full scale. The
+two channels share one set of dynamics (the mean of both sets). Samsung's
+broadband boost for quiet signals ("PreDRC") is left out.
+
+usage: gts9p-speaker-tuning [--vendor | TABLE] OUTPUT
+  --vendor  read the table from Android's vendor partition (read-only mount)
+"""
+
+import math
+import os
+import sys
+import tempfile
+
+RATE = 48000.0          # the rate Samsung's filters are designed for
+EQ_BANDS = 10
+USER_BANDS = (125, 250, 500, 1000, 2000, 4000, 8000, 16000)
+# Upper edges of Samsung's twelve compressor bands, Hz (fixed in its code).
+EDGES = (150, 375, 656, 938, 1219, 1781, 3000, 4969, 7031, 9000, 10969)
+# Its bands grouped into LSP's eight.
+GROUPS = ((0,), (1,), (2,), (3, 4), (5, 6), (7,), (8, 9), (10, 11))
+KNEE_DB = -35.0         # below this level Samsung's curve is plain make-up gain
+PROVISION = '/usr/libexec/gts9p-firmware-provision'
+VENDOR_TABLE = 'etc/SoundBoosterParam.txt'
+
+
+class TuningError(Exception):
+    pass
+
+
+def read_rows(text):
+    rows = {}
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.split(',')]
+        if len(cells) < 2 or not cells[0]:
+            continue
+        try:
+            rows[cells[0]] = [float(c) for c in cells[1:] if c != '']
+        except ValueError:
+            raise TuningError(f'row {cells[0]}: not a number')
+    return rows
+
+
+def row(rows, tag, length):
+    values = rows.get(tag)
+    if values is None or len(values) < length:
+        raise TuningError(f'row {tag} is missing or short')
+    return values
+
+
+def peaking_q(freq, width):
+    """Q of an RBJ peaking filter whose bandwidth Samsung gives in Hz."""
+    low, high = freq - width / 2, freq + width / 2
+    if low <= 0 or high >= RATE / 2:
+        raise TuningError(f'EQ band {freq:g} Hz: width {width:g} Hz out of range')
+    octaves = math.log2(high / low)
+    w0 = 2 * math.pi * freq / RATE
+    return 1 / (2 * math.sinh(math.log(2) / 2 * octaves * w0 / math.sin(w0)))
+
+
+def channel(rows, letter):
+    """High-pass frequency, EQ bands and compressor bands of one set."""
+    hp = row(rows, letter + 'LH', 2)
+    eq = row(rows, letter + 'LA', 1 + 4 * EQ_BANDS)
+    main = row(rows, letter + 'L', 56)
+    bands = []
+    if eq[0]:
+        for i in range(EQ_BANDS):
+            kind, freq, width, gain = eq[1 + 4 * i:5 + 4 * i]
+            if kind != 1:
+                raise TuningError(f'row {letter}LA: filter type {kind:g} is not handled')
+            if not -20 <= gain <= 20:
+                raise TuningError(f'row {letter}LA: gain {gain:g} dB out of range')
+            if gain:
+                bands.append((freq, peaking_q(freq, width), gain))
+    if not 20 <= hp[1] <= 500:
+        raise TuningError(f'row {letter}LH: high-pass {hp[1]:g} Hz out of range')
+    if not main[0]:
+        raise TuningError(f'row {letter}L: dynamics are switched off')
+    dynamics = {'gain': main[1:13], 'ceiling': main[13:25],
+                'attack': main[25:37], 'release': main[37:49],
+                'out_ceiling': main[53]}
+    return {'highpass': hp[1] if hp[0] else None, 'eq': bands, 'dynamics': dynamics}
+
+
+def shared_dynamics(left, right):
+    """Eight compressor bands from the mean of both channels' twelve."""
+    def mean(key, members):
+        values = [side['dynamics'][key][m] for side in (left, right) for m in members]
+        return sum(values) / len(values)
+
+    bands = []
+    for members in GROUPS:
+        gain, ceiling = mean('gain', members), mean('ceiling', members)
+        if not (0 <= gain <= 12 and -40 <= ceiling <= 0):
+            raise TuningError('compressor gain or ceiling out of range')
+        # Make-up gain up to the knee, then a straight line to the ceiling.
+        rise = ceiling - (KNEE_DB + gain)
+        if rise <= 0:
+            raise TuningError('compressor ceiling below its knee')
+        bands.append({'ratio': max(1.0, -KNEE_DB / rise), 'makeup': gain,
+                      'attack': mean('attack', members),
+                      'release': mean('release', members)})
+    out = min(left['dynamics']['out_ceiling'], right['dynamics']['out_ceiling'])
+    return bands, min(out, -1.0)
+
+
+def linear(db):
+    return 10 ** (db / 20)
+
+
+def graph(left, right):
+    nodes, chain = [], {'L': [], 'R': []}
+
+    def biquad(label, name, side, **control):
+        text = ' '.join(f'{key} = {value:.4f}' for key, value in control.items())
+        nodes.append(f'{{ type = builtin label = {label} name = {name}{side} '
+                     f'control = {{ {text} }} }}')
+        chain[side].append(f'{name}{side}')
+
+    # The user's equalizer (gts9p-speaker-eq.lua sets u1..u8), flat by default.
+    for i, freq in enumerate(USER_BANDS, 1):
+        for side in 'LR':
+            biquad('bq_peaking', f'u{i}', side, Freq=freq, Q=1.41, Gain=0.0)
+    for side, tuning in (('L', left), ('R', right)):
+        for i, (freq, q, gain) in enumerate(tuning['eq'], 1):
+            biquad('bq_peaking', f's{i}', side, Freq=freq, Q=q, Gain=gain)
+        if tuning['highpass']:
+            # Two sections make the 4th-order Butterworth.
+            biquad('bq_highpass', 'hpa', side, Freq=tuning['highpass'], Q=0.5412)
+            biquad('bq_highpass', 'hpb', side, Freq=tuning['highpass'], Q=1.3066)
+
+    bands, out_ceiling = shared_dynamics(left, right)
+    control = ['mode = 1']
+    edges = [EDGES[members[-1]] for members in GROUPS[:-1]]
+    for i, band in enumerate(bands):
+        if i:
+            control.append(f'cbe_{i} = 1 sf_{i} = {edges[i - 1]:.1f}')
+        control.append(f'ce_{i} = 1 al_{i} = {linear(KNEE_DB):.5f} cr_{i} = {band["ratio"]:.3f} '
+                       f'at_{i} = {band["attack"]:.1f} rt_{i} = {band["release"]:.1f} '
+                       f'kn_{i} = 0.5 mk_{i} = {linear(band["makeup"]):.4f}')
+    nodes.append('{ type = lv2 plugin = "http://lsp-plug.in/plugins/lv2/mb_compressor_stereo" '
+                 'name = mbc\n              control = { ' + '\n                          '.join(control)
+                 + ' } }')
+    nodes.append('{ type = lv2 plugin = "http://lsp-plug.in/plugins/lv2/limiter_stereo" name = lim\n'
+                 f'              control = {{ enabled = 1 g_in = 1.0 g_out = 1.0 th = {linear(out_ceiling):.4f} '
+                 'lk = 5.0 at = 2.0 rt = 50.0 alr = 0 } }')
+
+    links = []
+    for side, port in (('L', 'l'), ('R', 'r')):
+        names = chain[side]
+        for a, b in zip(names, names[1:]):
+            links.append(f'{{ output = "{a}:Out" input = "{b}:In" }}')
+        links.append(f'{{ output = "{names[-1]}:Out" input = "mbc:in_{port}" }}')
+        links.append(f'{{ output = "mbc:out_{port}" input = "lim:in_{port}" }}')
+
+    pad = '\n            '
+    return f'''{{
+    # Generated by /usr/libexec/gts9p-speaker-tuning from Samsung's speaker tuning
+    # table on this tablet. Do not edit or share: run the tool again instead.
+    node.description = "Speakers"
+    media.name       = "Speakers"
+    filter.graph = {{
+        nodes = [
+            {pad.join(nodes)}
+        ]
+        links = [
+            {pad.join(links)}
+        ]
+        inputs  = [ "{chain['L'][0]}:In" "{chain['R'][0]}:In" ]
+        outputs = [ "lim:out_l" "lim:out_r" ]
+    }}
+    capture.props = {{
+        node.name        = "gts9p-speakers"
+        media.class      = Audio/Sink
+        audio.channels   = 2
+        audio.position   = [ FL FR ]
+        priority.session = 2000
+        device.icon-name = "audio-speakers"
+    }}
+    playback.props = {{
+        node.name          = "gts9p-speakers-out"
+        node.description   = "Speakers (tuning output)"
+        target.object      = "alsa_output.platform-sound.HiFi__Speaker__sink"
+        node.dont-fallback = true
+        node.passive       = true
+        audio.channels     = 2
+        audio.position     = [ FL FR ]
+    }}
+}}
+'''
+
+
+def vendor_table():
+    """The table from Android's vendor partition, mounted read-only."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader('provision', PROVISION)
+    spec = importlib.util.spec_from_loader('provision', loader)
+    provision = importlib.util.module_from_spec(spec)
+    loader.exec_module(provision)
+    helpers = provision.load_partition_helpers()
+    with helpers.Mount('super', extent=helpers.super_extent('vendor')) as root:
+        with open(os.path.join(str(root), VENDOR_TABLE), encoding='ascii') as f:
+            return f.read()
+
+
+def main(argv):
+    if len(argv) != 3 or argv[1] in ('-h', '--help'):
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        if argv[1] == '--vendor':
+            text = vendor_table()
+        else:
+            with open(argv[1], encoding='ascii') as f:
+                text = f.read()
+        rows = read_rows(text)
+        conf = graph(channel(rows, 'A'), channel(rows, 'B'))
+    except (OSError, UnicodeError, TuningError) as e:
+        print(f'gts9p-speaker-tuning: {e}', file=sys.stderr)
+        return 1
+    directory = os.path.dirname(os.path.abspath(argv[2]))
+    os.makedirs(directory, exist_ok=True)
+    with tempfile.NamedTemporaryFile('w', dir=directory, delete=False) as tmp:
+        tmp.write(conf)
+        os.fchmod(tmp.fileno(), 0o644)
+    os.replace(tmp.name, argv[2])
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

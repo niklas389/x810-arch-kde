@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Measure the battery's present capacity (one discharge, no sleep meanwhile)
+Documentation=man:systemd-inhibit(1)
+
+[Service]
+Type=simple
+# The gauge is not read while the tablet sleeps: no sleep until the run ends.
+# The lock goes with the service, also when it is stopped or fails.
+ExecStart=/usr/bin/systemd-inhibit --what=sleep --who=gts9p-battery-measure \
+    --why="measuring the battery's capacity" /usr/bin/gts9p-battery-measure run
+StateDirectory=gts9p-battery
+ProtectSystem=strict
+ReadWritePaths=/run
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes

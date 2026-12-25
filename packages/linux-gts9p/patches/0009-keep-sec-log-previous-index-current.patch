@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] keep-sec-log-previous-index-current
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/keep-sec-log-previous-index-current.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/soc/qcom/samsung-gts9uwifi-sec-log.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/soc/qcom/samsung-gts9uwifi-sec-log.c b/drivers/soc/qcom/samsung-gts9uwifi-sec-log.c
+index c63c0140848e1d9aba23c57ff93612a58238a6aa..0682b693f77d399d8538a8f1d0a314d7deb86090 100644
+--- a/drivers/soc/qcom/samsung-gts9uwifi-sec-log.c
++++ b/drivers/soc/qcom/samsung-gts9uwifi-sec-log.c
+@@ -55,8 +55,17 @@ static void notrace gts9uwifi_sec_log_write(struct console *console,
+ 	if (first != count)
+ 		memcpy(log->header->data, text + first, count - first);
+ 
+-	/* Match the downstream ring: index is monotonically increasing. */
+-	WRITE_ONCE(log->header->index, index + count);
++	/*
++	 * Match the downstream ring: index is monotonically increasing.  Keep
++	 * previous_index current as well.  Samsung's boot path normally snapshots
++	 * it on a firmware-driven reset, but a manual key reboot from a mainline
++	 * panic bypasses that step.  Recovery uses previous_index as the length of
++	 * /proc/last_kmsg, so updating it here preserves the mainline stream in
++	 * both cases.
++	 */
++	index += count;
++	WRITE_ONCE(log->header->index, index);
++	WRITE_ONCE(log->header->previous_index, index);
+ }
+ 
+ static int gts9uwifi_sec_log_probe(struct platform_device *pdev)

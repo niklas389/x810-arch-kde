@@ -1,0 +1,501 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/panel: samsung-ana38407: refresh rate switching and the
+ panel's 60 Hz drive
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus 200e349 kernel/drivers/panel-samsung-ana38407.c
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+
+The driver as upstream has it at that commit: refresh rates through the panel's own VRR modes (switch_mode), its real 60 Hz drive with Samsung's gamma offsets from brightness 320 up (firmware file samsung/ana38407-amsa24vu05-glut60.bin, optional), and the panel_refresh and panel_drive attributes.
+---
+ .../gpu/drm/panel/panel-samsung-ana38407.c    | 354 +++++++++++++++++-
+ 1 file changed, 338 insertions(+), 16 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index 8c7bcb08037295e1647beb171b6ce6a481423e04..571e2bb94b3380a57f7edbdeb45b56b694219f07 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -21,6 +21,7 @@
+ 
+ #include <linux/backlight.h>
+ #include <linux/delay.h>
++#include <linux/firmware.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+@@ -78,6 +79,8 @@ struct ana38407_desc {
+ 	bool tsp_sync_b9_0e;
+ 	/* DA/DB/DC as the bootloader reads them (cmdline lcd_id). */
+ 	u8 expected_id[3];
++	/* modes[0] also at the panel's lower refresh rates (ana38407_refresh) */
++	bool phs_rates;
+ };
+ 
+ struct ana38407 {
+@@ -95,6 +98,13 @@ struct ana38407 {
+ 	bool enabled;
+ 	bool fod_mode;
+ 	bool fod_circle;
++	/* panel refresh in Hz (see ana38407_refresh) */
++	unsigned int refresh;
++	/* the DDIC is in its 60 Hz drive ("NS"): brightness needs GLUT rows */
++	bool ns;
++	/* 60 Hz gamma offsets (samsung/ana38407-amsa24vu05-glut60.bin) */
++	const struct firmware *glut;
++	bool glut_tried;
+ 	u8 id[3];
+ 	char cell_id[23];
+ };
+@@ -177,6 +187,11 @@ static int ana38407_write_brightness_locked(struct ana38407 *ctx, u16 brightness
+ 	return ret;
+ }
+ 
++static const u8 *ana38407_glut_row(struct ana38407 *ctx, u16 wrdisbv, bool hbm);
++static void ana38407_write_glut(struct ana38407 *ctx,
++				struct mipi_dsi_multi_context *dsi_ctx,
++				const u8 *row);
++
+ static int ana38407_write_fod_locked(struct ana38407 *ctx, bool enable)
+ {
+ 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+@@ -186,6 +201,11 @@ static int ana38407_write_fod_locked(struct ana38407 *ctx, bool enable)
+ 
+ 	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	/* 60 Hz drive: the gamma offsets of the HBM (or normal) level */
++	if (ctx->ns)
++		ana38407_write_glut(ctx, &dsi_ctx,
++				    enable ? ana38407_glut_row(ctx, ANA38407_FOD_BRIGHTNESS, true)
++					   : ana38407_glut_row(ctx, ctx->user_brightness, false));
+ 	if (enable) {
+ 		/* Revision-D optical FOD + FlatZ sequence from Samsung's panel data. */
+ 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0xe0);
+@@ -209,6 +229,207 @@ static int ana38407_write_fod_locked(struct ana38407 *ctx, bool enable)
+ 	return dsi_ctx.accum_err;
+ }
+ 
++/*
++ * Refresh rate, from VRR_SETTING and GLUT_SETTING in Samsung's panel data.
++ * The host timing stays the 120 Hz one (the modes only lengthen the vertical
++ * front porch), so the change needs no mode-set.
++ *
++ *  - "PHS" (0x60 = 0x00): the DDIC keeps its 120 Hz drive and repeats each
++ *    frame DD + 1 times.  Same gamma as at 120 Hz, but no power saved: the
++ *    OLED is still driven 120 times a second.
++ *  - "HS" at 60 Hz (0x60 = 0x10, B9 AA AA AA AA): the DDIC really drives at
++ *    60 Hz (30 Hz: every frame twice).  Its gamma then needs an offset for
++ *    the brightness level (GLUT, EB/EC), from the stock panel data converted
++ *    by scripts/gts9p/make-panel-glut.py.  Without that file 60/30 Hz fall
++ *    back to PHS.
++ */
++static const struct {
++	unsigned int hz;
++	u8 phs_skip;	/* DD in the 120 Hz drive */
++	s8 ns_skip;	/* DD in the 60 Hz drive, -1: PHS only */
++} ana38407_refresh[] = {
++	{ 120, 0x00, -1 }, { 60, 0x01, 0x00 }, { 30, 0x03, 0x01 },
++	{ 24, 0x04, -1 }, { 10, 0x0b, -1 },
++};
++
++/*
++ * At low brightness the 60 Hz drive tints the picture cyan (seen at WRDISBV
++ * 20-160, gone at 320), and the GLUT offsets change nothing visible (the
++ * level's row, none and the full-brightness row all looked the same).  Use
++ * it from 320 up, back to frame repeat below 280.
++ */
++#define ANA38407_NS_ENTER	320
++#define ANA38407_NS_LEAVE	280
++
++#define ANA38407_GLUT_FW	"samsung/ana38407-amsa24vu05-glut60.bin"
++#define ANA38407_GLUT_HDR	9
++#define ANA38407_GLUT_EB	110
++#define ANA38407_GLUT_EC	82
++#define ANA38407_GLUT_NORMAL	256	/* levels 0..255; HBM levels follow */
++
++static int ana38407_refresh_index(unsigned int hz)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(ana38407_refresh); i++)
++		if (ana38407_refresh[i].hz == hz)
++			return i;
++	return -EINVAL;
++}
++
++static int ana38407_refresh_skip(unsigned int hz)
++{
++	int i = ana38407_refresh_index(hz);
++
++	return i < 0 ? i : ana38407_refresh[i].phs_skip;
++}
++
++static unsigned int ana38407_glut_levels(const struct firmware *fw)
++{
++	unsigned int n;
++
++	if (!fw || fw->size < ANA38407_GLUT_HDR || memcmp(fw->data, "A38G", 4) ||
++	    fw->data[4] != 1 || fw->data[7] != ANA38407_GLUT_EB ||
++	    fw->data[8] != ANA38407_GLUT_EC)
++		return 0;
++	n = fw->data[5] | fw->data[6] << 8;
++	if (n <= ANA38407_GLUT_NORMAL || fw->size != ANA38407_GLUT_HDR + n * 2 +
++	    n * (ANA38407_GLUT_EB + ANA38407_GLUT_EC))
++		return 0;
++	return n;
++}
++
++/* Loaded on the first 60 Hz request (process context), kept until removal. */
++static bool ana38407_glut_ready(struct ana38407 *ctx)
++{
++	if (!ctx->glut_tried) {
++		ctx->glut_tried = true;
++		if (request_firmware(&ctx->glut, ANA38407_GLUT_FW, &ctx->dsi->dev))
++			ctx->glut = NULL;
++		if (ctx->glut && !ana38407_glut_levels(ctx->glut)) {
++			dev_warn(&ctx->dsi->dev, "%s: not a gamma offset table\n",
++				 ANA38407_GLUT_FW);
++			release_firmware(ctx->glut);
++			ctx->glut = NULL;
++		}
++		if (!ctx->glut)
++			dev_info(&ctx->dsi->dev, "no %s: 60/30 Hz repeat frames at the 120 Hz drive\n",
++				 ANA38407_GLUT_FW);
++	}
++	return ctx->glut;
++}
++
++/* The GLUT row for a WRDISBV value: the highest level at or below it. */
++static const u8 *ana38407_glut_row(struct ana38407 *ctx, u16 wrdisbv, bool hbm)
++{
++	const u8 *data = ctx->glut->data;
++	unsigned int n = ana38407_glut_levels(ctx->glut);
++	unsigned int first = hbm ? ANA38407_GLUT_NORMAL : 0;
++	unsigned int last = hbm ? n : ANA38407_GLUT_NORMAL;
++	unsigned int i, level = first;
++
++	for (i = first; i < last; i++) {
++		u16 w = data[ANA38407_GLUT_HDR + 2 * i] |
++			data[ANA38407_GLUT_HDR + 2 * i + 1] << 8;
++
++		if (w > wrdisbv)
++			break;
++		level = i;
++	}
++	return data + ANA38407_GLUT_HDR + 2 * n +
++	       level * (ANA38407_GLUT_EB + ANA38407_GLUT_EC);
++}
++
++/* GLUT_SETTING: the 60 Hz offsets for the brightness, or none (120 Hz). */
++static void ana38407_write_glut(struct ana38407 *ctx,
++				struct mipi_dsi_multi_context *dsi_ctx,
++				const u8 *row)
++{
++	u8 eb[1 + ANA38407_GLUT_EB] = { 0xeb };
++	u8 ec[1 + ANA38407_GLUT_EC] = { 0xec };
++
++	if (row) {
++		memcpy(eb + 1, row, ANA38407_GLUT_EB);
++		memcpy(ec + 1, row + ANA38407_GLUT_EB, ANA38407_GLUT_EC);
++	}
++	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x91, 0xeb);
++	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, eb, sizeof(eb));
++	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, ec, sizeof(ec));
++	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xeb, 0x02);
++	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x26, 0x93);
++	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x93, 0x20);
++}
++
++/* Test: 0 the level's row, 1 no offsets, 2 the full-brightness row. */
++static int ns_glut;
++module_param(ns_glut, int, 0644);
++MODULE_PARM_DESC(ns_glut, "Test: 60 Hz gamma offsets: 0 per level, 1 none, 2 full brightness's");
++
++static const u8 *ana38407_current_glut_row(struct ana38407 *ctx)
++{
++	if (READ_ONCE(ns_glut) == 1)
++		return NULL;
++	if (READ_ONCE(ns_glut) == 2)
++		return ana38407_glut_row(ctx, ANA38407_MAX_BRIGHTNESS, false);
++	if (ctx->fod_mode)
++		return ana38407_glut_row(ctx, ANA38407_FOD_BRIGHTNESS, true);
++	return ana38407_glut_row(ctx, ctx->user_brightness, false);
++}
++
++/* With the 60 Hz drive on, before every brightness write (BRIGHTNESS_SETTING). */
++static int ana38407_update_glut_locked(struct ana38407 *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	unsigned long mode_flags = ctx->dsi->mode_flags;
++
++	if (!ctx->ns)
++		return 0;
++	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	ana38407_write_glut(ctx, &dsi_ctx, ana38407_current_glut_row(ctx));
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++	ctx->dsi->mode_flags = mode_flags;
++	return dsi_ctx.accum_err;
++}
++
++static int ana38407_write_refresh_locked(struct ana38407 *ctx, unsigned int hz)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	unsigned long mode_flags = ctx->dsi->mode_flags;
++	int i = ana38407_refresh_index(hz);
++	bool ns;
++	u8 skip;
++
++	if (i < 0)
++		return i;
++	ns = ana38407_refresh[i].ns_skip >= 0 && ana38407_glut_ready(ctx) &&
++	     (ctx->fod_mode || ctx->user_brightness >=
++	      (ctx->ns ? ANA38407_NS_LEAVE : ANA38407_NS_ENTER));
++	skip = ns ? ana38407_refresh[i].ns_skip : ana38407_refresh[i].phs_skip;
++
++	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0x5a, 0x5a);
++	/* gamma first, as in BRIGHTNESS_SETTING */
++	if (ns != ctx->ns || ns) {
++		ctx->ns = ns;
++		ana38407_write_glut(ctx, &dsi_ctx, ns ? ana38407_current_glut_row(ctx) : NULL);
++	}
++	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x60, ns ? 0x10 : 0x00);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x13, 0xdd);
++	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0xdd, skip);
++	/* revision D on (both panels) */
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x10, 0xb9);
++	if (ns)
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb9, 0xaa, 0xaa, 0xaa, 0xaa);
++	else
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb9, 0x80, 0x00, 0x00, 0x00);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0xa5, 0xa5);
++	ctx->dsi->mode_flags = mode_flags;
++	return dsi_ctx.accum_err;
++}
++
+ static int ana38407_generic_write(struct ana38407 *ctx, const u8 *data,
+ 				  size_t len)
+ {
+@@ -473,6 +694,10 @@ static int ana38407_enable(struct drm_panel *panel)
+ 	ret = dsi_ctx.accum_err;
+ 	if (!ret)
+ 		ctx->enabled = true;
++	/* the DDIC comes out of sleep at its 120 Hz default */
++	if (!ret && ctx->refresh != 120 &&
++	    ana38407_write_refresh_locked(ctx, ctx->refresh))
++		dev_warn(&ctx->dsi->dev, "cannot restore %u Hz\n", ctx->refresh);
+ 
+ out_unlock:
+ 	mutex_unlock(&ctx->lock);
+@@ -564,6 +789,7 @@ static int ana38407_unprepare(struct drm_panel *panel)
+ 	ret = ana38407_sleep_in(ctx);
+ 	ctx->enabled = false;
+ 	ctx->prepared = false;
++	ctx->ns = false;	/* the DDIC starts again in its 120 Hz drive */
+ 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+ 	regulator_bulk_disable(ARRAY_SIZE(ana38407_supplies), ctx->supplies);
+ 
+@@ -604,6 +830,11 @@ static const struct drm_display_mode amsa46as02_modes[] = {
+  * front porch -> sync start, pulse width -> sync end, back porch -> total,
+  * as for the AMSA46AS02 above.  wqxga120hs, wqxga60hs, wqxga30hs.
+  */
++/*
++ * One timing; the lower rates are the panel's own ("PHS", see
++ * ana38407_refresh), offered as the same mode with a longer vertical front
++ * porch (ana38407_get_modes) so that DRM can switch without a mode-set.
++ */
+ static const struct drm_display_mode amsa24vu05_modes[] = {
+ 	{	/* 120 Hz */
+ 		.clock = (2800 + 64 + 64 + 48) * (1752 + 48 + 64 + 48) * 120 / 1000,
+@@ -612,20 +843,6 @@ static const struct drm_display_mode amsa24vu05_modes[] = {
+ 		.vdisplay = 1752, .vsync_start = 1752 + 48, .vsync_end = 1752 + 48 + 64,
+ 		.vtotal = 1752 + 48 + 64 + 48,
+ 	},
+-	{	/* 60 Hz */
+-		.clock = (2800 + 256 + 256 + 148) * (1752 + 255 + 256 + 129) * 60 / 1000,
+-		.hdisplay = 2800, .hsync_start = 2800 + 256, .hsync_end = 2800 + 256 + 256,
+-		.htotal = 2800 + 256 + 256 + 148,
+-		.vdisplay = 1752, .vsync_start = 1752 + 255, .vsync_end = 1752 + 255 + 256,
+-		.vtotal = 1752 + 255 + 256 + 129,
+-	},
+-	{	/* 30 Hz */
+-		.clock = (2800 + 512 + 428 + 256) * (1752 + 512 + 512 + 512) * 30 / 1000,
+-		.hdisplay = 2800, .hsync_start = 2800 + 512, .hsync_end = 2800 + 512 + 428,
+-		.htotal = 2800 + 512 + 428 + 256,
+-		.vdisplay = 1752, .vsync_start = 1752 + 512, .vsync_end = 1752 + 512 + 512,
+-		.vtotal = 1752 + 512 + 512 + 512,
+-	},
+ };
+ 
+ static const struct ana38407_desc amsa46as02_desc = {
+@@ -653,6 +870,7 @@ static const struct ana38407_desc amsa24vu05_desc = {
+ 	.slice_width = 1400,
+ 	.slice_height = 73,
+ 	.tsp_sync_b9_0e = false,
++	.phs_rates = true,
+ 	/*
+ 	 * Revision E on the owner's X810 (XBL: lcd_id 0x800005).  The panel
+ 	 * data's "REVISION DtoZ" branches are the ones this driver sends.
+@@ -681,13 +899,53 @@ static int ana38407_get_modes(struct drm_panel *panel,
+ 		count++;
+ 	}
+ 
++	/* 60/30/24/10 Hz: vtotal x 2/4/5/12, the extra lines in the front porch */
++	for (i = 1; desc->phs_rates && i < ARRAY_SIZE(ana38407_refresh); i++) {
++		const struct drm_display_mode *base = &desc->modes[0];
++		unsigned int n = 120 / ana38407_refresh[i].hz;
++		u16 extra = base->vtotal * (n - 1);
++
++		mode = drm_mode_duplicate(connector->dev, base);
++		if (!mode)
++			continue;
++		mode->vsync_start += extra;
++		mode->vsync_end += extra;
++		mode->vtotal += extra;
++		mode->type = DRM_MODE_TYPE_DRIVER;
++		mode->width_mm = desc->width_mm;
++		mode->height_mm = desc->height_mm;
++		drm_mode_set_name(mode);
++		drm_mode_probed_add(connector, mode);
++		count++;
++	}
++
+ 	connector->display_info.width_mm = desc->width_mm;
+ 	connector->display_info.height_mm = desc->height_mm;
+ 
+ 	return count;
+ }
+ 
++/* drm_panel_funcs.switch_mode: one of the phs_rates modes, no mode-set */
++static int ana38407_switch_mode(struct drm_panel *panel,
++				const struct drm_display_mode *mode)
++{
++	struct ana38407 *ctx = to_ana38407(panel);
++	unsigned int hz = drm_mode_vrefresh(mode);
++	int ret = 0;
++
++	if (!ctx->desc->phs_rates || ana38407_refresh_skip(hz) < 0)
++		return 0;
++	mutex_lock(&ctx->lock);
++	if (ctx->refresh != hz && ctx->prepared && ctx->enabled)
++		ret = ana38407_write_refresh_locked(ctx, hz);
++	if (!ret)
++		ctx->refresh = hz;	/* also applied when the panel is enabled */
++	mutex_unlock(&ctx->lock);
++	return ret;
++}
++
+ static const struct drm_panel_funcs ana38407_panel_funcs = {
++	.switch_mode = ana38407_switch_mode,
+ 	.prepare = ana38407_prepare,
+ 	.enable = ana38407_enable,
+ 	.disable = ana38407_disable,
+@@ -704,8 +962,22 @@ static int ana38407_bl_update(struct backlight_device *bl)
+ 
+ 	mutex_lock(&ctx->lock);
+ 	ctx->user_brightness = brightness;
+-	if (ctx->prepared && !ctx->fod_mode)
+-		ret = ana38407_write_brightness_locked(ctx, brightness);
++	if (ctx->prepared && !ctx->fod_mode) {
++		bool want_ns = brightness >= (ctx->ns ? ANA38407_NS_LEAVE : ANA38407_NS_ENTER);
++
++		/*
++		 * At 60/30 Hz, crossing the brightness threshold switches the
++		 * drive (and its gamma); otherwise the level's gamma offsets
++		 * come first.
++		 */
++		if (ctx->enabled && want_ns != ctx->ns &&
++		    ana38407_refresh[ana38407_refresh_index(ctx->refresh)].ns_skip >= 0)
++			ret = ana38407_write_refresh_locked(ctx, ctx->refresh);
++		else
++			ret = ana38407_update_glut_locked(ctx);
++		if (!ret)
++			ret = ana38407_write_brightness_locked(ctx, brightness);
++	}
+ 	mutex_unlock(&ctx->lock);
+ 
+ 	return ret;
+@@ -784,6 +1056,40 @@ static ssize_t fod_mode_store(struct device *dev,
+ 	return ret ? ret : count;
+ }
+ 
++/* Test: the panel's own refresh, without a mode-set (see ana38407_refresh). */
++static ssize_t panel_refresh_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
++
++	return sysfs_emit(buf, "%u\n", ctx->refresh);
++}
++
++static ssize_t panel_refresh_store(struct device *dev,
++				   struct device_attribute *attr,
++				   const char *buf, size_t count)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
++	unsigned int hz;
++	int ret;
++
++	ret = kstrtouint(buf, 10, &hz);
++	if (ret)
++		return ret;
++	if (ana38407_refresh_skip(hz) < 0)
++		return -EINVAL;
++
++	mutex_lock(&ctx->lock);
++	if (!ctx->prepared || !ctx->enabled)
++		ret = -EPIPE;
++	else
++		ret = ana38407_write_refresh_locked(ctx, hz);
++	if (!ret)
++		ctx->refresh = hz;
++	mutex_unlock(&ctx->lock);
++	return ret ? ret : count;
++}
++
+ static ssize_t fod_circle_show(struct device *dev,
+ 			       struct device_attribute *attr, char *buf)
+ {
+@@ -874,8 +1180,22 @@ static DEVICE_ATTR_RW(fod_circle);
+ static DEVICE_ATTR_RO(fod_ready);
+ static DEVICE_ATTR_RO(fod_brightness);
+ static DEVICE_ATTR_RO(cell_id);
++/* readable by everyone (Galaxy Companion's developer page), set by root */
++static DEVICE_ATTR(panel_refresh, 0644, panel_refresh_show, panel_refresh_store);
++
++/* The DDIC's drive: 120 (frames repeated below 120 Hz) or 60 (its 60 Hz drive). */
++static ssize_t panel_drive_show(struct device *dev,
++				struct device_attribute *attr, char *buf)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
++
++	return sysfs_emit(buf, "%u\n", ctx->ns ? 60 : 120);
++}
++static DEVICE_ATTR_RO(panel_drive);
+ 
+ static struct attribute *ana38407_bl_attrs[] = {
++	&dev_attr_panel_refresh.attr,
++	&dev_attr_panel_drive.attr,
+ 	&dev_attr_fod_mode.attr,
+ 	&dev_attr_fod_circle.attr,
+ 	&dev_attr_fod_ready.attr,
+@@ -1001,6 +1321,7 @@ static int ana38407_probe(struct mipi_dsi_device *dsi)
+ 	mutex_init(&ctx->lock);
+ 	INIT_DELAYED_WORK(&ctx->fod_watchdog, ana38407_fod_watchdog_work);
+ 	ctx->user_brightness = ANA38407_MAX_BRIGHTNESS;
++	ctx->refresh = 120;
+ 
+ 	dsi->lanes = 4;
+ 	dsi->format = MIPI_DSI_FMT_RGB888;
+@@ -1053,6 +1374,7 @@ static void ana38407_remove(struct mipi_dsi_device *dsi)
+ 		dev_err(&dsi->dev, "failed to detach from DSI host: %d\n", ret);
+ 
+ 	drm_panel_remove(&ctx->panel);
++	release_firmware(ctx->glut);
+ }
+ 
+ static const struct of_device_id ana38407_of_match[] = {

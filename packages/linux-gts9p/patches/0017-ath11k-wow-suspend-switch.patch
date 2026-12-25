@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ath11k-wow-suspend-switch
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/ath11k-wow-suspend-switch.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/net/wireless/ath/ath11k/core.c | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
+index 766ae27306f43dc9cca00c3e91d47734e7d07e6f..31b157d713abae7fd5f5cb2916205bdf40b2c1dc 100644
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2643,6 +2643,18 @@ int ath11k_core_pre_init(struct ath11k_base *ab)
+ }
+ EXPORT_SYMBOL(ath11k_core_pre_init);
+ 
++/*
++ * The default suspend powers the chip down and boots its firmware again at
++ * resume, which takes ~1.6 s of every system resume (on the Galaxy Tab S9+,
++ * ~90 % of it).  WoW suspend keeps the firmware running; upstream chooses it
++ * only for the laptops in ath11k_pm_quirk_table.  wow_suspend chooses it
++ * for this device at each suspend.
++ */
++static bool wow_suspend;
++module_param(wow_suspend, bool, 0644);
++MODULE_PARM_DESC(wow_suspend,
++		 "Suspend with the firmware kept running (WoW) instead of powering the chip down (default: off, under test)");
++
+ static int ath11k_core_pm_notify(struct notifier_block *nb,
+ 				 unsigned long action, void *nouse)
+ {
+@@ -2651,7 +2663,8 @@ static int ath11k_core_pm_notify(struct notifier_block *nb,
+ 
+ 	switch (action) {
+ 	case PM_SUSPEND_PREPARE:
+-		ab->actual_pm_policy = ab->pm_policy;
++		ab->actual_pm_policy = READ_ONCE(wow_suspend) ?
++				       ATH11K_PM_WOW : ab->pm_policy;
+ 		break;
+ 	case PM_HIBERNATION_PREPARE:
+ 		ab->actual_pm_policy = ATH11K_PM_DEFAULT;

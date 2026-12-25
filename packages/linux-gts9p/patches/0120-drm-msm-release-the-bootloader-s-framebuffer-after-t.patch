@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm: release the bootloader's framebuffer after the
+ takeover
+
+The bootloader shows its picture from a reserved-memory region, 43 MiB
+on the SM8550 Samsung tablets.  The MDSS binding lets the MDSS node name
+it ("memory-region: ... the splash memory region set up by the
+bootloader"), but nothing gives the memory back once the driver owns the
+display, as the vendor kernel does after its hand-over.
+
+Release it in msm_drm_kms_init(), after the firmware framebuffer devices
+are removed.  Two users have to be gone before that:
+
+- The display hardware, which scans the region out with the bootloader's
+  configuration.  msm_mdss asserts the MDSS core reset in its probe,
+  before the KMS device is created; after it no pipe has a source
+  address.  So the region is only released when the MDSS node has
+  "resets".  (With an IOMMU the hardware has lost the physical pages
+  earlier, when the SMMU driver took its streams over.)
+- A firmware framebuffer driver drawing into it: removed by
+  aperture_remove_all_conflicting_devices() just before.
+
+Only a region that the kernel maps and that nothing else manages is
+released (no "no-map", "reusable" or "compatible"), only if every page
+of it is still reserved, and once per boot, whatever happens to the
+probe afterwards.  The pages go back one by one with
+free_reserved_page(), which a modular build can use; memblock's own list
+and the "reserved" line in /proc/iomem keep the range, as they do for
+the vendor kernel.
+---
+ drivers/gpu/drm/msm/msm_kms.c | 67 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 67 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/msm_kms.c b/drivers/gpu/drm/msm/msm_kms.c
+index e5d0ea62944847074c39eac9580914b55455a02e..cec718071294105fed6333b8ea6b378c132bd384 100644
+--- a/drivers/gpu/drm/msm/msm_kms.c
++++ b/drivers/gpu/drm/msm/msm_kms.c
+@@ -7,6 +7,9 @@
+ 
+ #include <linux/aperture.h>
+ #include <linux/kthread.h>
++#include <linux/mm.h>
++#include <linux/of.h>
++#include <linux/of_reserved_mem.h>
+ #include <linux/sched/mm.h>
+ #include <uapi/linux/sched/types.h>
+ 
+@@ -260,6 +263,68 @@ void msm_drm_kms_uninit(struct device *dev)
+ 		kms->funcs->destroy(kms);
+ }
+ 
++/*
++ * Give the memory of the bootloader's picture back to the system.
++ *
++ * The MDSS node names it with "memory-region".  Until the display hardware
++ * is reset it scans the picture out with the bootloader's configuration, and
++ * a firmware framebuffer driver may draw into it; so the region has to stay
++ * reserved up to here.  Now both are over: the MDSS driver asserts the MDSS
++ * core reset in its probe, before this device exists, and the caller has just
++ * removed the firmware framebuffer devices.  Without that reset the hardware
++ * may go on reading the region until the first commit, and it is left alone.
++ *
++ * Only a region the kernel maps and nothing else manages can be released:
++ * not "no-map", not "reusable", no "compatible".
++ */
++static void msm_kms_release_boot_fb(struct device *dev)
++{
++	static bool released;
++	struct device *mdss_dev = dev->parent;
++	struct reserved_mem *rmem;
++	unsigned long pfn, start, end;
++
++	if (released || !mdss_dev || !mdss_dev->of_node)
++		return;
++
++	if (!of_property_present(mdss_dev->of_node, "resets"))
++		return;
++
++	struct device_node *np __free(device_node) =
++		of_parse_phandle(mdss_dev->of_node, "memory-region", 0);
++	if (!np)
++		return;
++
++	if (of_property_present(np, "no-map") ||
++	    of_property_present(np, "reusable") ||
++	    of_property_present(np, "compatible"))
++		return;
++
++	rmem = of_reserved_mem_lookup(np);
++	if (!rmem || !rmem->size || rmem->ops)
++		return;
++
++	start = PFN_UP(rmem->base);
++	end = PFN_DOWN(rmem->base + rmem->size);
++
++	for (pfn = start; pfn < end; pfn++) {
++		if (!pfn_valid(pfn) || !PageReserved(pfn_to_page(pfn))) {
++			dev_warn(dev, "boot framebuffer %pOFn is not reserved memory, kept\n",
++				 np);
++			return;
++		}
++	}
++
++	/* Once only: after this the pages belong to somebody else. */
++	released = true;
++
++	for (pfn = start; pfn < end; pfn++)
++		free_reserved_page(pfn_to_page(pfn));
++
++	dev_info(dev, "released the boot framebuffer %pOFn, %luK\n", np,
++		 (end - start) << (PAGE_SHIFT - 10));
++}
++
+ int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv)
+ {
+ 	struct msm_drm_private *priv = dev_get_drvdata(dev);
+@@ -273,6 +338,8 @@ int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv)
+ 	if (ret)
+ 		return ret;
+ 
++	msm_kms_release_boot_fb(dev);
++
+ 	ret = msm_disp_snapshot_init(ddev);
+ 	if (ret) {
+ 		DRM_DEV_ERROR(dev, "msm_disp_snapshot_init failed ret = %d\n", ret);

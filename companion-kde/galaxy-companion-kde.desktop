@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Galaxy Companion
+Comment=S Pen, battery, sound and other hardware settings for this Galaxy device
+Exec=galaxy-companion-kde
+Icon=io.github.agcarbajo.GalaxyCompanion
+Categories=Qt;KDE;Settings;HardwareSettings;
+Keywords=samsung;galaxy;tablet;battery;charge;equalizer;speakers;
+OnlyShowIn=KDE;
+StartupNotify=true

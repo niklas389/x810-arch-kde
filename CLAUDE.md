@@ -10,6 +10,10 @@ boot with One UI. Start with docs/STATUS.md and docs/PLAN.md.
   Tablet data goes to `device/` (ignored).
 - "Works" means seen on the tablet. Keep VM, upstream and on-device results
   apart in docs/STATUS.md.
-- Upstream clones: kat1ewolf/fedora-galaxy-tab-s9-plus (docs/hardware-status.md,
+- Upstream clones (in `work/upstream/`, ignored): kat1ewolf/fedora-galaxy-tab-s9-plus (docs/hardware-status.md,
   docs/porting-log.md, configs/twrp/) and iamSlightlyWind/x810-btwdroid.
 - After changing packages or rootfs: rebuild and run rootfs/check-rootfs.sh.
+- Fingerprint: the HwVault trusted app has destructive, partly irreversible
+  commands. Read docs/FINGERPRINT-TODO.md first. Only its allowlisted read-only
+  commands may ever be sent; never weaken `check-hwvault-commands` or the
+  allowlist patch in `packages/gts9p-fingerprint` to make something build or run.

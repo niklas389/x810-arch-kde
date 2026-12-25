@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm/dpu: clean the pipeline up when a command mode
+ encoder is disabled
+
+dpu_encoder_phys_cmd_disable() only disables the tear check and unbinds
+the interface from its pingpong.  Unlike the video and writeback
+encoders it does not call dpu_encoder_helper_phys_cleanup(), so the
+interface and the DSC encoders stay set in CTL_INTF_ACTIVE and
+CTL_DSC_ACTIVE, the DSC blocks stay enabled and bound, and the
+pingpongs stay in DSC mode.
+
+With one display this goes unnoticed: MDSS loses power after the last
+CRTC is disabled, and the next enable programs the same blocks in the
+same way.  With a second display it does not.  On the Galaxy Tab S9+
+(SM8550, command mode DSI panel with DSC on INTF_1, DisplayPort on
+INTF_0), switching the panel off while a monitor stays on makes the
+resource manager give CTL_0, the mixers 0/1 and the pingpongs 0/1 to
+the DisplayPort CRTC in the same commit.  dpu_hw_ctl_intf_cfg_v1() ORs
+INTF_0 into what the panel left behind, and no flush on that CTL ever
+completes:
+
+  [drm:dpu_encoder_phys_vid_wait_for_commit_done] *ERROR* vblank timeout
+  [drm:dpu_encoder_helper_report_irq_timeout] *ERROR* irq timeout id=37,
+      intf_mode=INTF_MODE_VIDEO intf=0 wb=-1, pp=0, intr=0
+
+The monitor shows a solid colour.  After it is unplugged the panel
+comes back on the same blocks and fails as well (kickoff and CTL start
+timeouts, DSI FIFO errors) until a reboot.
+
+Call the helper, which also does the unbinding that was open coded
+here.
+---
+ .../drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c  | 19 ++++++++++---------
+ 1 file changed, 10 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+index 45079ee59cf674fa0556082c7f3045a563812469..e9f99a23864d2cc6a41e111c5ca9add5c6b4b40c 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+@@ -538,7 +538,6 @@ static void dpu_encoder_phys_cmd_disable(struct dpu_encoder_phys *phys_enc)
+ {
+ 	struct dpu_encoder_phys_cmd *cmd_enc =
+ 		to_dpu_encoder_phys_cmd(phys_enc);
+-	struct dpu_hw_ctl *ctl;
+ 
+ 	if (phys_enc->enable_state == DPU_ENC_DISABLED) {
+ 		DPU_ERROR_CMDENC(cmd_enc, "already disabled\n");
+@@ -566,14 +565,16 @@ static void dpu_encoder_phys_cmd_disable(struct dpu_encoder_phys *phys_enc)
+ 			phys_enc->hw_pp->ops.disable_tearcheck(phys_enc->hw_pp);
+ 	}
+ 
+-	if (phys_enc->hw_intf->ops.bind_pingpong_blk) {
+-		phys_enc->hw_intf->ops.bind_pingpong_blk(
+-				phys_enc->hw_intf,
+-				PINGPONG_NONE);
+-
+-		ctl = phys_enc->hw_ctl;
+-		ctl->ops.update_pending_flush_intf(ctl, phys_enc->hw_intf->idx);
+-	}
++	/*
++	 * Tear the pipeline down as the video and writeback encoders do.
++	 * Unbinding the interface alone leaves it and the DSC encoders active
++	 * in the CTL, and the pingpongs in DSC mode.  That goes unnoticed while
++	 * MDSS loses power with its last display, but not when another CRTC is
++	 * handed these blocks while MDSS stays on: DisplayPort, taking over
++	 * CTL and pingpongs of a panel that was switched off, inherits the
++	 * state and never completes a flush.
++	 */
++	dpu_encoder_helper_phys_cleanup(phys_enc);
+ 
+ 	phys_enc->enable_state = DPU_ENC_DISABLED;
+ }

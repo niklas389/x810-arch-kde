@@ -1,0 +1,37 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Switch the built-in screen between Plasma's default colours and the profile
+# built from Samsung's "Natural" tuning (gts9p-display-calibration.service).
+# Run it inside the Plasma session; KWin remembers the choice.
+profile=/var/lib/gts9p-display/panel-natural.icc
+output=${GTS9P_PANEL_OUTPUT:-DSI-1}
+
+case ${1:-} in
+on)
+	if [ ! -r "$profile" ]; then
+		echo "gts9p-display-calibration: $profile is missing; build it with" >&2
+		echo "  sudo systemctl start gts9p-display-calibration.service" >&2
+		exit 1
+	fi
+	# The path alone does not switch: the source has to be set as well.
+	exec kscreen-doctor "output.$output.iccprofile.$profile" \
+		"output.$output.colorProfileSource.ICC"
+	;;
+off)
+	exec kscreen-doctor "output.$output.colorProfileSource.sRGB"
+	;;
+status)
+	state=$(kscreen-doctor -o | sed 's/\x1b\[[0-9;]*m//g' |
+		sed -n "/^Output: [0-9]* $output /,/^Output: [0-9]* [^ ]* /p")
+	if printf '%s\n' "$state" | grep -q 'Color profile source: ICC' &&
+		printf '%s\n' "$state" | grep -qF "ICC profile: $profile"; then
+		echo on
+	else
+		echo off
+	fi
+	;;
+*)
+	echo "usage: gts9p-display-calibration on|off|status" >&2
+	exit 2
+	;;
+esac

@@ -1,0 +1,6 @@
+# x810: lock when the tablet sleeps or the screen has been off for a while.
+[Daemon]
+Autolock=true
+LockOnResume=true
+Timeout=5
+LockGrace=5

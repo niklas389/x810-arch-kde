@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Input: stm_fts1ba90a: keep the IRQ off during system sleep
+
+Unless it is powered off (sleep_power_off) or in its low-power mode
+(double_tap_wake), the controller keeps scanning through system sleep.  A
+touch then raises its level-triggered IRQ while the I2C controller is
+suspended: the handler's read fails with -EACCES, the line stays asserted
+and the handler runs again at once.  geni_i2c logs every attempt:
+
+  geni_i2c a90000.i2c: error turning SE resources:-13
+
+Seen on the SM-X810 in the suspend/resume cycle that
+ubuntu-gts9u-panel-coldboot-recover runs a few seconds into every boot,
+before anything has set sleep_power_off: 219 lines in one boot of 7.2.9,
+9481 and 14755 in two boots of 7.4.  The lines are printed on the console
+when it resumes, which is what the screen shows during boot, and the cycle
+takes two to three seconds longer.
+
+Disable the IRQ in fts_suspend() in every case, end the contacts in
+progress, and in fts_resume() drop what the controller queued meanwhile
+before the IRQ is enabled again.  The two existing modes behave as before.
+
+Not part of kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+ drivers/input/touchscreen/stm_fts1ba90a.c | 24 ++++++++++++++++++++---
+ 1 file changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/input/touchscreen/stm_fts1ba90a.c b/drivers/input/touchscreen/stm_fts1ba90a.c
+index 8f6b3135c06a858f22fc35395439bd14fdd9351d..2b7628f180c5a5d398b649e3090a2f844773ad7f 100644
+--- a/drivers/input/touchscreen/stm_fts1ba90a.c
++++ b/drivers/input/touchscreen/stm_fts1ba90a.c
+@@ -116,6 +116,7 @@ struct fts_ts {
+ 	/* system sleep, see fts_suspend() */
+ 	struct work_struct resume_work;
+ 	bool powered_off;
++	bool irq_parked;
+ 
+ 	/* double tap to wake, see fts_suspend() */
+ 	struct input_dev *gestures;
+@@ -623,18 +624,29 @@ static int fts_suspend(struct device *dev)
+ 			return 0;
+ 		/* Fall back to the usual behaviour if the controller refused. */
+ 	}
+-	if (!READ_ONCE(sleep_power_off))
+-		return 0;
+ 
++	/*
++	 * From here on the I2C controller may be suspended.  The controller
++	 * keeps scanning unless it is powered off, and its level-triggered IRQ
++	 * would then be handled by reads that fail and leave it asserted: tens
++	 * of thousands of "error turning SE resources" a second from geni_i2c.
++	 * Keep the IRQ off until fts_resume().
++	 */
+ 	disable_irq(ts->client->irq);
+ 
+-	/* Contacts in progress end here; the controller forgets them. */
++	/* Contacts in progress end here; their release would not be read. */
+ 	for (i = 0; i < FTS_MAX_FINGERS; i++) {
+ 		input_mt_slot(ts->input, i);
+ 		input_mt_report_slot_inactive(ts->input);
+ 	}
+ 	input_mt_sync_frame(ts->input);
+ 	input_sync(ts->input);
++
++	if (!READ_ONCE(sleep_power_off)) {
++		ts->irq_parked = true;
++		return 0;
++	}
++
+ 	mutex_lock(&ts->fod_lock);
+ 	if (ts->fod_slots) {
+ 		ts->fod_slots = 0;
+@@ -656,6 +668,12 @@ static int fts_resume(struct device *dev)
+ 
+ 	if (READ_ONCE(ts->lowpower))
+ 		fts_leave_lowpower(ts);
++	if (ts->irq_parked) {
++		/* What was touched while asleep is not input. */
++		ts->irq_parked = false;
++		fts_drain_events(ts);
++		enable_irq(ts->client->irq);
++	}
+ 	if (ts->powered_off)
+ 		schedule_work(&ts->resume_work);
+ 	return 0;

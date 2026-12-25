@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] qcom-pas-handover-grace
+
+Description in the patch file:
+
+    remoteproc: qcom: add optional PAS handover grace period
+
+    Some downstream firmware boots the RPMSG transport before userspace can open
+    its persistent FastRPC endpoint. Keep the remoteproc proxy resources and ICC
+    vote for an opt-in grace period so the listener can attach before the first
+    firmware power collapse. Platforms without the property are unchanged.
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/qcom-pas-handover-grace.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/remoteproc/qcom_q6v5_pas.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pas.c
+index c201d95a672dc61f5e2f5f9be9a71402f7ebd7eb..8d3f72c5c7689896880d8c9d8113bbb5024e4829 100644
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -113,6 +113,7 @@ struct qcom_pas {
+ 	unsigned int smem_host_id;
+ 	bool decrypt_shutdown;
+ 	const char *info_name;
++	u32 handover_delay_ms;
+ 
+ 	const struct firmware *firmware;
+ 	const struct firmware *dtb_firmware;
+@@ -420,6 +421,9 @@ static void qcom_pas_handover(struct qcom_q6v5 *q6v5)
+ {
+ 	struct qcom_pas *pas = container_of(q6v5, struct qcom_pas, q6v5);
+ 
++	if (pas->handover_delay_ms)
++		msleep(pas->handover_delay_ms);
++
+ 	if (pas->px_supply)
+ 		regulator_disable(pas->px_supply);
+ 	if (pas->cx_supply)
+@@ -961,6 +965,8 @@ static int qcom_pas_probe(struct platform_device *pdev)
+ 	pas->smem_host_id = desc->smem_host_id;
+ 	pas->decrypt_shutdown = desc->decrypt_shutdown;
+ 	pas->proxy_pd_performance_states = desc->proxy_pd_performance_states;
++	of_property_read_u32(pdev->dev.of_node, "qcom,handover-delay-ms",
++			     &pas->handover_delay_ms);
+ 	pas->region_assign_idx = desc->region_assign_idx;
+ 	pas->region_assign_count = min_t(int, MAX_ASSIGN_COUNT, desc->region_assign_count);
+ 	pas->region_assign_vmid = desc->region_assign_vmid;

@@ -15,13 +15,17 @@ here=$(cd "$(dirname "$0")" && pwd)
 [ "$new" != / ] || exit 1
 
 (cd "$pkgs" && rm -f x810.db* x810.files* && repo-add -q x810.db.tar.zst ./*.pkg.tar.zst)
-conf=$(mktemp); cleanup() { umount -R "$new"/{proc,sys,dev,run} 2>/dev/null || :; rm -f "$conf"; }
+# tuned stays for tuned-ppd (Plasma's power profiles, the tablet's tuning);
+# its GTK profile editor is not wanted on Plasma.
+noextract='usr/bin/tuned-gui usr/share/applications/tuned-gui.desktop usr/share/man/man8/tuned-gui.8.gz usr/lib/python3*/site-packages/tuned/gtk/*'
+conf=$(mktemp); cleanup() { local m; for m in proc sys dev run; do umount -R "$new/$m" 2>/dev/null || umount -R -l "$new/$m" 2>/dev/null || :; done; rm -f "$conf"; }
 trap cleanup EXIT
 cat > "$conf" <<EOF
 [options]
 Architecture = aarch64
 ParallelDownloads = 4
 DisableSandbox
+NoExtract = $noextract
 SigLevel = Required DatabaseOptional
 LocalFileSigLevel = Optional
 [x810]
@@ -36,8 +40,9 @@ Include = /etc/pacman.d/mirrorlist
 EOF
 
 mkdir -p "$new"/{var/lib/pacman,var/log,etc,proc,sys,dev,run,tmp}; chmod 1777 "$new/tmp"
-mount -t proc proc "$new/proc"; mount -t sysfs -o ro sysfs "$new/sys"
-mount --bind /dev "$new/dev"; mount -t tmpfs tmpfs "$new/run"
+# In a user namespace sysfs cannot be mounted: bind the host's instead.
+mount -t proc proc "$new/proc"; mount -t sysfs -o ro sysfs "$new/sys" 2>/dev/null || mount --rbind /sys "$new/sys"
+mount --rbind /dev "$new/dev"; mount -t tmpfs tmpfs "$new/run"
 mapfile -t list < <(sed 's/#.*//' "$here/packages.txt" | tr -s ' ' '\n' | sed '/^$/d')
 pac=(pacman --config "$conf" -r "$new" --cachedir /var/cache/pacman/pkg --noconfirm)
 for try in 1 2 3 4 5; do # mirrors drop connections; finished files are kept
@@ -48,9 +53,18 @@ done
 
 inroot() { chroot "$new" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 "$@"; }
 cp -a "$here/overlay/." "$new/"
+# Sound topology and socinfo from the SM-X910 release (tools/fetch-ultra-files.sh).
+if [ -d "$here/../work/ultra-files" ]; then cp -r --no-preserve=ownership "$here/../work/ultra-files/." "$new/"
+else echo "WARNING: no work/ultra-files: the image will have no sound (tools/fetch-ultra-files.sh)" >&2; fi
 cp /etc/pacman.d/mirrorlist "$new/etc/pacman.d/mirrorlist"
 # Our packages replace these; -Syu must not pull Arch's builds or kernel.
 sed -i 's/^#\?IgnorePkg.*/IgnorePkg = linux-aarch64 linux-aarch64-rc/' "$new/etc/pacman.conf"
+sed -i "s|^#\\?NoExtract.*|NoExtract = $noextract|" "$new/etc/pacman.conf"
+grep -q '^NoExtract = usr/bin/tuned-gui ' "$new/etc/pacman.conf"
+# The tablet's kernel has no Landlock: drop only that part of pacman's download
+# sandbox (the unprivileged user and the syscall filter stay).
+sed -i '/^DisableSandbox$/d' "$new/etc/pacman.conf"
+grep -q '^DisableSandboxFilesystem' "$new/etc/pacman.conf" || sed -i 's/^\[options\]/[options]\nDisableSandboxFilesystem/' "$new/etc/pacman.conf"
 rm -rf "$new/etc/pacman.d/gnupg" # per-machine secret: x810-pacman-init makes it
 echo 'LABEL=UBTS9U_UFS / ext4 defaults 0 1' > "$new/etc/fstab"
 echo x810 > "$new/etc/hostname"; ln -sf /usr/share/zoneinfo/Europe/Berlin "$new/etc/localtime"
@@ -58,11 +72,14 @@ sed -i 's/^#\(en_US.UTF-8 UTF-8\|de_DE.UTF-8 UTF-8\)/\1/' "$new/etc/locale.gen";
 echo LANG=en_US.UTF-8 > "$new/etc/locale.conf"; echo KEYMAP=de > "$new/etc/vconsole.conf"
 # firstboot would wait forever on a console nobody can see (no keyboard).
 ln -sf /dev/null "$new/etc/systemd/system/systemd-firstboot.service"
-inroot systemctl enable NetworkManager.service bluetooth.service sddm.service tuned.service tuned-ppd.service systemd-timesyncd.service x810-pacman-init.service
+inroot systemctl enable NetworkManager.service bluetooth.service plasmalogin.service tuned.service tuned-ppd.service systemd-timesyncd.service x810-pacman-init.service \
+  sshd.service systemd-networkd.service x810-usb-net.service
+# networkd only has the USB gadget: never wait for it at boot.
+inroot systemctl disable systemd-networkd-wait-online.service 2>/dev/null || :
 echo uninitialized > "$new/etc/machine-id"
 inroot passwd -l root >/dev/null
 rm -rf "$new"/var/cache/pacman/pkg/* "$new"/etc/ssh/ssh_host_*
 
 "$here/check-rootfs.sh" "$new"
 cleanup; trap - EXIT
-[ -z "$out" ] || { tar --xattrs --acls --numeric-owner -C "$new" -cf - . | zstd -T0 -10 -f -o "$out"; sha256sum "$out"; }
+[ -z "$out" ] || { tar --xattrs --acls --numeric-owner --one-file-system -C "$new" -cf - . | zstd -T0 -10 -f -o "$out"; sha256sum "$out"; }

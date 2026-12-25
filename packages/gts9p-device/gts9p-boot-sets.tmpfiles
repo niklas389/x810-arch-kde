@@ -1,0 +1,5 @@
+# The saved boot sets are written to the boot partitions by a privileged
+# switch.  The installer in the recovery creates them with open permissions.
+z /var/lib/gts9u-boot-sets 0755 root root -
+z /var/lib/gts9u-boot-sets/* 0755 root root -
+z /var/lib/gts9u-boot-sets/*/* 0644 root root -

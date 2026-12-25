@@ -1,0 +1,172 @@
+libfprint el721: switch the light off when the finger is lifted
+
+The capture blocks the driver's main loop until the comparison is done, and
+the panel's light stayed on for that long after the finger was gone. A
+thread now watches the touch state during the capture. The light also goes
+off once the image is taken, before the comparison.
+
+A finger that only taps is gone before the panel is switched. The request
+was dropped then, but its end not announced, and the desktop's white disc
+stayed. Announce it. No command to the trusted applications changes.
+
+--- a/packaging/libfprint/el721.c
++++ b/packaging/libfprint/el721.c
+@@ -225,7 +225,10 @@
+ static gboolean
+ udfps_light (FpiDeviceEl721 *self, gboolean enabled, GError **error)
+ {
+-  gboolean announcing_release = !enabled && self->udfps_lit;
++  /* Also a request that ends before the panel's boost, by a finger that only
++   * tapped: the desktop has drawn its white disc for it already. */
++  gboolean announcing_release = !enabled &&
++                                (self->udfps_lit || self->light_requested);
+ 
+   if (announcing_release)
+     {
+@@ -504,9 +507,69 @@
+   return ok;
+ }
+ 
++/* A capture blocks the main loop for as long as the trusted application reads
++ * the sensor and compares, 0.6 to 0.9 s.  Meanwhile this thread watches the
++ * finger and switches the light off when it is lifted, or as soon as the
++ * image is taken (image_taken).  Nothing else touches the light
++ * between start and stop. */
++#define EL721_LIGHT_WATCH_US (5 * 1000)
++
++typedef struct
++{
++  FpiDeviceEl721 *self;
++  GThread *thread;
++  gint image_taken;
++  gint stop;
++} El721LightWatch;
++
++static gpointer
++light_watch_thread (gpointer data)
++{
++  El721LightWatch *watch = data;
++
++  while (!g_atomic_int_get (&watch->stop))
++    {
++      gboolean pressed = TRUE, released = FALSE;
++      gboolean taken = g_atomic_int_get (&watch->image_taken);
++      guint x, y;
++      guint64 sequence;
++
++      if (taken ||
++          (read_fod_state (&pressed, &released, &x, &y, &sequence, NULL) &&
++           released))
++        {
++          udfps_light (watch->self, FALSE, NULL);
++          g_message ("EL721 light off during capture: %s",
++                     taken ? "image taken" : "finger lifted");
++          break;
++        }
++      g_usleep (EL721_LIGHT_WATCH_US);
++    }
++  return NULL;
++}
++
++static void
++light_watch_start (El721LightWatch *watch, FpiDeviceEl721 *self)
++{
++  *watch = (El721LightWatch) { .self = self };
++  /* Without the thread the light goes off after the capture, as before. */
++  watch->thread = g_thread_try_new ("el721-light", light_watch_thread, watch, NULL);
++}
++
++/* Before anything else uses the light's state again.  May be called twice. */
++static void
++light_watch_stop (El721LightWatch *watch)
++{
++  g_atomic_int_set (&watch->stop, TRUE);
++  if (watch->thread)
++    g_thread_join (watch->thread);
++  watch->thread = NULL;
++}
++
+ static gboolean
+ handle_enroll_do (FpiDeviceEl721 *self, GError **error)
+ {
++  El721LightWatch watch = { 0 };
+   El721Reply reply = { 0 };
+   El721Reply final = { 0 };
+   g_autoptr(GBytes) template = NULL;
+@@ -534,6 +597,7 @@
+   g_string_append_printf (protocol, "%u:0:%u", EL721_OP_WAIT_INTERRUPT,
+                           self->enroll_arm_status);
+   self->enroll_armed = FALSE;
++  light_watch_start (&watch, self);
+ 
+   /* The TA calls fpsec_do_get_image_only BEFORE returning opcode 87.
+    * Splitting at 87 cannot defer acquisition until RELEASE. Complete the
+@@ -598,6 +662,7 @@
+                    "EL721 EnrollDo returned unknown opcode %u", reply.opcode);
+       goto fail;
+     }
++  light_watch_stop (&watch);
+   if (!terminal)
+     {
+       g_set_error_literal (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_GENERAL,
+@@ -722,6 +787,7 @@
+   return TRUE;
+ 
+ fail:
++  light_watch_stop (&watch);
+   el721_reply_clear (&reply);
+   el721_reply_clear (&final);
+   return FALSE;
+@@ -736,12 +802,20 @@
+   gint32 temperature;
+   gboolean terminal = FALSE;
+   g_autoptr(GString) steps = g_string_new ("4");
++  gint64 started = g_get_monotonic_time ();
++  El721LightWatch watch = { 0 };
++  /* With another entry to compare the next capture follows at once and needs
++   * the light; then only a lifted finger ends it. */
++  gboolean last_entry = self->gallery.current + 1 >= self->gallery.entries->len;
++
++  light_watch_start (&watch, self);
+   for (guint step = 0; step < EL721_CAPTURE_STEPS_MAX; step++)
+     {
+       if (!el721_qtee_identify_do (self->qtee, self->opcode, &reply, error))
+         goto fail;
+       self->opcode = reply.opcode;
+-      g_string_append_printf (steps, ",%u:%u", reply.opcode, reply.result);
++      g_string_append_printf (steps, ",%u:%u@%" G_GINT64_FORMAT "ms", reply.opcode,
++                              reply.result, (g_get_monotonic_time () - started) / 1000);
+       if (reply.result || reply.opcode == 0)
+         { terminal = TRUE; break; }
+       if (reply.opcode == EL721_OP_NOTIFY_DOWN)
+@@ -757,8 +831,12 @@
+           if (!el721_qtee_control_op (self->qtee, 87, &touch_flags, 1, 0, error))
+             goto fail;
+         }
+-      else if (reply.opcode != EL721_OP_CAPTURE_SUCCESS &&
+-               reply.opcode != EL721_OP_ACQUIRED_EVENT)
++      else if (reply.opcode == EL721_OP_CAPTURE_SUCCESS)
++        {
++          if (last_entry)
++            g_atomic_int_set (&watch.image_taken, TRUE);
++        }
++      else if (reply.opcode != EL721_OP_ACQUIRED_EVENT)
+         {
+           g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_GENERAL,
+                        "EL721 IdentifyDo returned unexpected opcode %u", reply.opcode);
+@@ -766,6 +844,7 @@
+         }
+       el721_reply_clear (&reply);
+     }
++  light_watch_stop (&watch);
+   if (!terminal)
+     {
+       g_set_error_literal (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_GENERAL,
+@@ -835,6 +914,7 @@
+   self->action_started = g_get_monotonic_time ();
+   return TRUE;
+ fail:
++  light_watch_stop (&watch);
+   el721_reply_clear (&reply);
+   el721_reply_clear (&final);
+   return FALSE;

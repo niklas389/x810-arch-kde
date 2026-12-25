@@ -1,0 +1,571 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm/dpu: drm_panel_dim_sync(): leave a disc bright
+
+The mixer's colour fill knows rectangles only.  Cover the corners between
+the disc and the rectangle with a small picture of the CRTC's own: black
+with the alpha of the darkening outside the disc, transparent in it, and
+the steps between for the pixels on the edge.  It is as large as the
+rectangle, begins where the fill ends, and is staged below the fill and
+above every plane in the same commit, so it comes and goes in the same
+frame.  Later commits of user space stage it again.
+
+It needs an SSPP.  One of the DMA kind is reserved in the atomic check,
+after the planes have been given theirs, and only as long as the picture
+is darkened; so it is not taken from user space's planes, and with none
+free, or with a plane on the last stage, the whole rectangle stays bright
+as before.  That is only possible with virtual planes, the default, where
+SSPPs are given out per commit.
+
+The memory, two pictures of 256x256 (512 KiB), is allocated with the
+first use and kept: one is drawn while the other may be on the display.
+Rectangles larger than that stay rectangles.
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c  | 197 ++++++++++++++++++++++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h  |   8 +
+ drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c   |   3 +
+ drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h   |  22 +++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c |  86 ++++++++++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_plane.h |   4 +
+ drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c    |  31 ++++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h    |   7 +
+ 8 files changed, 358 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 6e0d37c468b494cf6489f01e43b0adfdaacd6c8d..d3d53a50588e82d2c9f8dd0fa434920bdc1cb9de 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -25,6 +25,7 @@
+ #include <drm/drm_vblank.h>
+ #include <drm/drm_self_refresh_helper.h>
+ 
++#include "msm_gem.h"
+ #include "dpu_kms.h"
+ #include "dpu_hw_lm.h"
+ #include "dpu_hw_ctl.h"
+@@ -436,6 +437,55 @@ static void _dpu_crtc_blend_setup_pipe(struct drm_crtc *crtc,
+ 		mixer[lm_idx].lm_ctl->ops.update_pending_flush_sspp(mixer[lm_idx].lm_ctl, sspp_idx);
+ }
+ 
++/* The last stage a plane can have (dpu_plane.c), below the fill's. */
++static u32 _dpu_crtc_dim_mask_stage(struct dpu_kms *dpu_kms)
++{
++	return dpu_kms->catalog->caps->max_mixer_blendstages - 1;
++}
++
++/*
++ * &drm_panel_dim_req.disc: a picture of the CRTC's own over dim_keep, black
++ * with the darkening's alpha around the disc and transparent in it.  The
++ * fill of _dpu_crtc_blend_setup_dim() begins where it ends, and both take
++ * the same part of the picture away.  Staged with every commit, like the
++ * planes, as long as the picture is darkened.
++ */
++static void _dpu_crtc_blend_setup_dim_mask(struct drm_crtc *crtc,
++					   struct dpu_crtc_state *cstate,
++					   struct dpu_hw_stage_cfg *stage_cfg,
++					   unsigned long *active_fetch,
++					   unsigned long *active_pipes)
++{
++	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
++	struct dpu_hw_sspp *sspp = cstate->dim_sspp;
++	u32 stage = _dpu_crtc_dim_mask_stage(dpu_kms);
++	u32 pitch = DPU_DIM_MASK_SIZE * sizeof(u32);
++	int i;
++
++	dpu_plane_setup_dim_mask(dpu_kms, sspp, &cstate->dim_keep,
++				 dpu_kms->dim_mask.iova +
++				 cstate->dim_mask * pitch * DPU_DIM_MASK_SIZE,
++				 pitch, drm_mode_vrefresh(&crtc->state->adjusted_mode));
++
++	set_bit(sspp->idx, active_fetch);
++	set_bit(sspp->idx, active_pipes);
++	stage_cfg->stage[stage][0] = sspp->idx;
++	stage_cfg->multirect_index[stage][0] = DPU_SSPP_RECT_SOLO;
++
++	for (i = 0; i < cstate->num_mixers; i++) {
++		struct dpu_crtc_mixer *mixer = &cstate->mixers[i];
++
++		mixer->lm_ctl->ops.update_pending_flush_sspp(mixer->lm_ctl, sspp->idx);
++		/* premultiplied, as in _dpu_crtc_setup_blend_cfg() */
++		mixer->hw_lm->ops.setup_blend_config(mixer->hw_lm, stage,
++						     DRM_BLEND_ALPHA_OPAQUE, 0,
++						     DPU_BLEND_FG_ALPHA_FG_CONST |
++						     DPU_BLEND_BG_ALPHA_FG_PIXEL |
++						     DPU_BLEND_BG_INV_ALPHA);
++		mixer->mixer_op_mode |= BIT(stage);
++	}
++}
++
+ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
+ 	struct dpu_crtc *dpu_crtc, struct dpu_crtc_mixer *mixer,
+ 	struct dpu_hw_stage_cfg *stage_cfg)
+@@ -504,6 +554,10 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
+ 		}
+ 	}
+ 
++	if (cstate->dim_alpha && cstate->dim_sspp)
++		_dpu_crtc_blend_setup_dim_mask(crtc, cstate, stage_cfg,
++					       active_fetch, active_pipes);
++
+ 	if (ctl->ops.set_active_fetch_pipes)
+ 		ctl->ops.set_active_fetch_pipes(ctl, active_fetch);
+ 
+@@ -1770,6 +1824,86 @@ static struct drm_panel *dpu_crtc_panel(const struct drm_crtc_state *crtc_state)
+ 	return NULL;
+ }
+ 
++/* &drm_panel_dim_req.disc needs SSPPs that are given out per commit. */
++static bool dpu_crtc_panel_can_dim_disc(const struct drm_rect *keep)
++{
++	return dpu_use_virtual_planes && drm_rect_visible(keep) &&
++	       drm_rect_width(keep) <= DPU_DIM_MASK_SIZE &&
++	       drm_rect_height(keep) <= DPU_DIM_MASK_SIZE;
++}
++
++/* Called with the panel's host_lock (drm_panel_dim_sync()). */
++static int dpu_crtc_dim_mask_alloc(struct dpu_kms *dpu_kms)
++{
++	struct dpu_dim_mask *mask = &dpu_kms->dim_mask;
++	struct drm_gem_object *bo;
++	void *vaddr;
++	u64 iova;
++
++	if (mask->bo)
++		return 0;
++
++	vaddr = msm_gem_kernel_new(dpu_kms->dev,
++				   2 * DPU_DIM_MASK_SIZE * DPU_DIM_MASK_SIZE * sizeof(u32),
++				   MSM_BO_SCANOUT | MSM_BO_WC, dpu_kms->base.vm,
++				   &bo, &iova);
++	if (IS_ERR(vaddr)) {
++		DPU_ERROR("no memory for the darkening's mask: %pe\n", vaddr);
++		return PTR_ERR(vaddr);
++	}
++
++	msm_gem_object_set_name(bo, "dim_mask");
++	mask->vaddr = vaddr;
++	mask->iova = iova;
++	mask->bo = bo;
++
++	return 0;
++}
++
++/*
++ * Draw the picture for @req, in the one of the two that the last commit did
++ * not use: dpu_crtc_panel_dim_sync() waits for the frame of its commit, so
++ * the other has left the display.  With the CRTC's mutex held.
++ */
++static bool dpu_crtc_dim_mask_draw(struct drm_crtc *crtc,
++				   struct dpu_crtc_state *cstate,
++				   const struct drm_panel_dim_req *req)
++{
++	struct dpu_dim_mask *mask = &_dpu_crtc_get_kms(crtc)->dim_mask;
++	int w = drm_rect_width(&req->keep), h = drm_rect_height(&req->keep);
++	int radius = min(req->disc, 2 * DPU_DIM_MASK_SIZE) * 8;
++	int x, y;
++	u32 *line;
++
++	/* one stage configuration, for a pair of mixers */
++	if (cstate->num_mixers > PIPES_PER_STAGE)
++		return false;
++	if (!mask->crtc)
++		mask->crtc = crtc;
++	if (mask->crtc != crtc)
++		return false;
++
++	cstate->dim_mask = !to_dpu_crtc_state(crtc->state)->dim_mask;
++	line = mask->vaddr + cstate->dim_mask * DPU_DIM_MASK_SIZE * DPU_DIM_MASK_SIZE;
++
++	for (y = 0; y < h; y++, line += DPU_DIM_MASK_SIZE) {
++		for (x = 0; x < w; x++) {
++			/* from the centre to the pixel's, in half pixels */
++			int dx = 2 * x + 1 - w, dy = 2 * y + 1 - h;
++			/* and to the edge of the disc, in 1/16 pixel */
++			int out = (int)int_sqrt((dx * dx + dy * dy) * 64) - radius;
++			/* how much of the pixel is outside, of 16 */
++			u32 cover = clamp(out + 8, 0, 16);
++
++			line[x] = DIV_ROUND_CLOSEST(req->alpha * cover, 16) << 24;
++		}
++	}
++	/* the pictures are write-combined: out before the registers */
++	wmb();
++
++	return true;
++}
++
+ /*
+  * drm_panel_dim_sync(): a commit of the panel's CRTC that changes nothing
+  * but the darkening.  It takes its turn among the commits of user space,
+@@ -1782,17 +1916,24 @@ static int dpu_crtc_panel_dim_sync(struct drm_panel *panel, void *host,
+ 				   struct drm_panel_dim_req *req)
+ {
+ 	struct drm_device *dev = host;
++	struct msm_drm_private *priv = dev->dev_private;
+ 	struct drm_modeset_acquire_ctx ctx;
+ 	struct drm_atomic_commit *state;
+ 	struct drm_crtc_state *crtc_state;
+ 	struct dpu_crtc_state *cstate;
+ 	struct drm_crtc *crtc, *found;
++	bool disc;
+ 	int ret;
+ 
+ 	state = drm_atomic_commit_alloc(dev);
+ 	if (!state)
+ 		return -ENOMEM;
+ 
++	/* before the modeset locks: it allocates and maps memory once */
++	disc = req->alpha && req->disc &&
++	       dpu_crtc_panel_can_dim_disc(&req->keep) &&
++	       !dpu_crtc_dim_mask_alloc(to_dpu_kms(priv->kms));
++
+ 	drm_modeset_acquire_init(&ctx, 0);
+ 	state->acquire_ctx = &ctx;
+ 
+@@ -1827,9 +1968,11 @@ static int dpu_crtc_panel_dim_sync(struct drm_panel *panel, void *host,
+ 	cstate->dim_alpha = req->alpha;
+ 	cstate->dim_keep = req->keep;
+ 	cstate->dim_req = req;
++	cstate->dim_disc = disc && dpu_crtc_dim_mask_draw(found, cstate, req);
+ 
+ 	ret = drm_atomic_commit(state);
+ 	if (!ret) {
++		req->round = to_dpu_crtc_state(found->state)->dim_sspp;
+ 		to_dpu_crtc_state(found->state)->dim_req = NULL;
+ 		to_dpu_crtc(found)->dim_req = NULL;
+ 		/*
+@@ -1857,6 +2000,7 @@ static int dpu_crtc_panel_dim_sync(struct drm_panel *panel, void *host,
+ 
+ static const struct drm_panel_host_funcs dpu_crtc_panel_host_funcs = {
+ 	.dim_sync = dpu_crtc_panel_dim_sync,
++	.can_dim_disc = dpu_crtc_panel_can_dim_disc,
+ };
+ 
+ /**
+@@ -1911,6 +2055,52 @@ static void dpu_crtc_check_seamless(struct drm_crtc *crtc,
+ 	}
+ }
+ 
++/*
++ * An SSPP for the picture of &drm_panel_dim_req.disc, after the planes have
++ * got theirs (@reassigned: again, all of the CRTC's were released), so that
++ * no commit of this CRTC fails for it.  Without one, or with a plane on its
++ * blend stage, the rectangle stays bright until a commit that finds both.
++ */
++static int dpu_crtc_assign_dim_mask(struct drm_crtc *crtc,
++				    struct drm_crtc_state *crtc_state,
++				    bool reassigned)
++{
++	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc_state);
++	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
++	const struct drm_plane_state *pstate;
++	struct dpu_global_state *global_state;
++	struct drm_plane *plane;
++	bool want = cstate->dim_alpha && cstate->dim_disc;
++
++	if (reassigned)
++		cstate->dim_sspp = NULL;
++
++	if (want) {
++		drm_atomic_crtc_state_for_each_plane_state(plane, pstate, crtc_state) {
++			if (pstate->visible && to_dpu_plane_state(pstate)->stage >=
++			    _dpu_crtc_dim_mask_stage(dpu_kms))
++				want = false;
++		}
++	}
++
++	if (want == !!cstate->dim_sspp)
++		return 0;
++
++	global_state = dpu_kms_get_global_state(crtc_state->state);
++	if (IS_ERR(global_state))
++		return PTR_ERR(global_state);
++
++	if (want) {
++		cstate->dim_sspp = dpu_rm_reserve_dma_sspp(&dpu_kms->rm,
++							   global_state, crtc);
++	} else {
++		dpu_rm_release_sspp(global_state, crtc, cstate->dim_sspp);
++		cstate->dim_sspp = NULL;
++	}
++
++	return 0;
++}
++
+ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
+ 		struct drm_atomic_commit *state)
+ {
+@@ -1925,6 +2115,7 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
+ 	int rc = 0;
+ 
+ 	bool needs_dirtyfb = dpu_crtc_needs_dirtyfb(crtc_state);
++	bool reassigned = false;
+ 
+ 	dpu_crtc_check_seamless(crtc, state, crtc_state);
+ 
+@@ -1934,6 +2125,7 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
+ 	 */
+ 	if (!crtc_state->active || drm_atomic_crtc_needs_modeset(crtc_state)) {
+ 		cstate->dim_alpha = 0;
++		cstate->dim_disc = false;
+ 		cstate->dim_req = NULL;
+ 	}
+ 
+@@ -1951,8 +2143,13 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
+ 			rc = dpu_crtc_assign_planes(crtc, crtc_state);
+ 		if (rc < 0)
+ 			return rc;
++		reassigned = dpu_use_virtual_planes;
+ 	}
+ 
++	rc = dpu_crtc_assign_dim_mask(crtc, crtc_state, reassigned);
++	if (rc < 0)
++		return rc;
++
+ 	if (!crtc_state->enable || !drm_atomic_crtc_effectively_active(crtc_state)) {
+ 		DRM_DEBUG_ATOMIC("crtc%d -> enable %d, active %d, skip atomic_check\n",
+ 				crtc->base.id, crtc_state->enable,
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+index 9a2eb912880b8991f9d39d11dd0994743c309034..88aad81254ab54e5b28841a857a5a1353fbd9885 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+@@ -228,6 +228,14 @@ struct dpu_crtc_state {
+ 	u8 dim_alpha;
+ 	struct drm_rect dim_keep;
+ 	struct drm_panel_dim_req *dim_req;
++	/*
++	 * &drm_panel_dim_req.disc: the corners of dim_keep are darkened too,
++	 * by picture dim_mask of dpu_kms.dim_mask, which dim_sspp fetches
++	 * (NULL: none was free, dim_keep stays bright as a whole).
++	 */
++	bool dim_disc;
++	u8 dim_mask;
++	struct dpu_hw_sspp *dim_sspp;
+ 
+ 	bool bw_control;
+ 	bool bw_split_vote;
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index 745ebba43a6edbd7b10c637b993b3d7b5ddaddf6..e3d82d677d6450fce022d019f18de026f9c85fde 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -917,6 +917,9 @@ static void dpu_kms_destroy(struct msm_kms *kms)
+ 	if (dpu_kms->dev)
+ 		dpu_crtc_set_panel_host(dpu_kms->dev, false);
+ 
++	msm_gem_kernel_put(dpu_kms->dim_mask.bo, dpu_kms->base.vm);
++	dpu_kms->dim_mask.bo = NULL;
++
+ 	_dpu_kms_hw_destroy(dpu_kms);
+ 
+ 	msm_kms_destroy(&dpu_kms->base);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h
+index e39831a397b165064f561e18a14b4ce0ec24e7fc..da8b6744731ef5d01b435194052057e16fdb17af 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h
+@@ -56,6 +56,25 @@
+ 
+ extern bool dpu_use_virtual_planes;
+ 
++#define DPU_DIM_MASK_SIZE	256	/* pixels, both ways */
++
++/**
++ * struct dpu_dim_mask - the picture for &drm_panel_dim_req.disc
++ * @bo: two pictures of DPU_DIM_MASK_SIZE squared, ARGB8888: one can be drawn
++ *	while the other may still be scanned out.  NULL until the first use.
++ * @vaddr: their mapping for the CPU
++ * @iova: their address for the display controller
++ * @crtc: the one CRTC they are for: the first that used them
++ *
++ * Written with the mutex of @crtc held.
++ */
++struct dpu_dim_mask {
++	struct drm_gem_object *bo;
++	u32 *vaddr;
++	u64 iova;
++	struct drm_crtc *crtc;
++};
++
+ struct dpu_kms {
+ 	struct msm_kms base;
+ 	struct drm_device *dev;
+@@ -101,6 +120,9 @@ struct dpu_kms {
+ 	atomic_t bandwidth_ref;
+ 	struct icc_path *path[2];
+ 	u32 num_paths;
++
++	/* see struct dpu_dim_mask */
++	struct dpu_dim_mask dim_mask;
+ };
+ 
+ struct vsync_info {
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+index 1a471cdf767b1c431c75bd7a70fb3c8fddf5d3ff..cc4fb93f952f12092397a8955618c9554593a873 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+@@ -1462,6 +1462,92 @@ void dpu_plane_set_error(struct drm_plane *plane, bool error)
+ 	pdpu->is_error = error;
+ }
+ 
++/**
++ * dpu_plane_setup_dim_mask - set up an SSPP for the CRTC's own picture
++ * @dpu_kms: the display controller
++ * @sspp: reserved for the CRTC, no plane has it
++ * @dst: where the picture goes, in the pixels of the mode; also its size
++ * @iova: the picture, linear ARGB8888
++ * @pitch: bytes from one line to the next
++ * @frame_rate: of the mode
++ *
++ * What dpu_plane_sspp_update_pipe() does for a plane of a real-time CRTC.
++ */
++void dpu_plane_setup_dim_mask(struct dpu_kms *dpu_kms, struct dpu_hw_sspp *sspp,
++			      const struct drm_rect *dst, u64 iova, u32 pitch,
++			      int frame_rate)
++{
++	const struct dpu_perf_cfg *perf = dpu_kms->catalog->perf;
++	const struct msm_format *fmt = mdp_get_format(&dpu_kms->base,
++						      DRM_FORMAT_ARGB8888, 0);
++	u32 w = drm_rect_width(dst), h = drm_rect_height(dst);
++	struct dpu_sw_pipe pipe = {
++		.sspp = sspp,
++		.multirect_index = DPU_SSPP_RECT_SOLO,
++		.multirect_mode = DPU_SSPP_MULTIRECT_NONE,
++	};
++	struct dpu_sw_pipe_cfg cfg = {
++		.src_rect = DRM_RECT_INIT(0, 0, w, h),
++		.dst_rect = *dst,
++		.rotation = DRM_MODE_ROTATE_0,
++	};
++	struct dpu_hw_fmt_layout layout = {
++		.num_planes = 1,
++		.width = w,
++		.height = h,
++		.total_size = pitch * h,
++		.plane_addr = { lower_32_bits(iova) },
++		.plane_size = { pitch * h },
++		.plane_pitch = { pitch },
++	};
++	struct dpu_hw_qos_cfg qos = {
++		.danger_lut = perf->danger_lut_tbl[DPU_QOS_LUT_USAGE_LINEAR],
++		.safe_lut = perf->safe_lut_tbl[DPU_QOS_LUT_USAGE_LINEAR],
++		.danger_safe_en = true,
++	};
++	struct dpu_vbif_set_ot_params ot_params = {
++		.xin_id = sspp->cap->xin_id,
++		.num = sspp->idx - SSPP_NONE,
++		.width = w,
++		.height = h,
++		.frame_rate = frame_rate,
++		.rd = true,
++	};
++	struct dpu_vbif_set_qos_params qos_params = {
++		.xin_id = sspp->cap->xin_id,
++		.num = sspp->idx - SSPP_VIG0,
++		.is_rt = true,
++	};
++	bool forced_on = false;
++
++	sspp->ops.setup_sourceaddress(&pipe, &layout);
++	sspp->ops.setup_rects(&pipe, &cfg);
++	_dpu_plane_setup_scaler(&pipe, fmt, false, &cfg);
++	if (sspp->ops.setup_multirect)
++		sspp->ops.setup_multirect(&pipe);
++	sspp->ops.setup_format(&pipe, fmt, 0);
++	if (sspp->ops.setup_cdp)
++		sspp->ops.setup_cdp(&pipe, fmt,
++				    perf->cdp_cfg[DPU_PERF_CDP_USAGE_RT].rd_enable);
++
++	if (sspp->ops.setup_qos_lut) {
++		/* as _dpu_plane_calc_fill_level() for one rectangle */
++		u32 fill = dpu_kms->catalog->caps->pixel_ram_size * 2 /
++			   ((w + 32) * fmt->bpp);
++
++		qos.creq_lut = _dpu_hw_get_qos_lut(&perf->qos_lut_tbl[DPU_QOS_LUT_USAGE_LINEAR],
++						   fill);
++		sspp->ops.setup_qos_lut(sspp, &qos);
++	}
++
++	if (!_dpu_plane_sspp_clk_force_ctrl(sspp, dpu_kms->hw_mdp, true, &forced_on))
++		return;
++	dpu_vbif_set_ot_limit(dpu_kms, &ot_params);
++	dpu_vbif_set_qos_remap(dpu_kms, &qos_params);
++	if (forced_on)
++		_dpu_plane_sspp_clk_force_ctrl(sspp, dpu_kms->hw_mdp, false, &forced_on);
++}
++
+ static void dpu_plane_sspp_update_pipe(struct drm_plane *plane,
+ 				       struct dpu_sw_pipe *pipe,
+ 				       struct dpu_sw_pipe_cfg *pipe_cfg,
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.h
+index d2e7c8c25115150fb8a366695d40fd8d5f2ae78e..10b7b6f53088685049cc484fc1a5ecb5a03f4f01 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.h
+@@ -75,4 +75,8 @@ int dpu_assign_plane_resources(struct dpu_global_state *global_state,
+ 			       struct drm_plane_state **states,
+ 			       unsigned int num_planes);
+ 
++void dpu_plane_setup_dim_mask(struct dpu_kms *dpu_kms, struct dpu_hw_sspp *sspp,
++			      const struct drm_rect *dst, u64 iova, u32 pitch,
++			      int frame_rate);
++
+ #endif /* _DPU_PLANE_H_ */
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
+index 7e77d88f895920cf2b755ba22cf2cc1f69b91452..3a921d533253ca048d667f07d7e46520e23ad16d 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
+@@ -867,6 +867,37 @@ void dpu_rm_release_all_sspp(struct dpu_global_state *global_state,
+ 		ARRAY_SIZE(global_state->sspp_to_crtc_id), crtc_id);
+ }
+ 
++/**
++ * dpu_rm_reserve_dma_sspp - Reserve an SSPP that can neither scale nor convert,
++ *	if one is free
++ * @rm: DPU Resource Manager handle
++ * @global_state: private global state
++ * @crtc: DRM CRTC handle
++ */
++struct dpu_hw_sspp *dpu_rm_reserve_dma_sspp(struct dpu_rm *rm,
++					    struct dpu_global_state *global_state,
++					    struct drm_crtc *crtc)
++{
++	struct dpu_rm_sspp_requirements reqs = { };
++
++	return dpu_rm_try_sspp(rm, global_state, crtc, &reqs, SSPP_TYPE_DMA);
++}
++
++/**
++ * dpu_rm_release_sspp - Release one SSPP, if the CRTC has it
++ * @global_state: resources shared across multiple kms objects
++ * @crtc: DRM CRTC handle
++ * @sspp: the SSPP
++ */
++void dpu_rm_release_sspp(struct dpu_global_state *global_state,
++			 struct drm_crtc *crtc, const struct dpu_hw_sspp *sspp)
++{
++	uint32_t *crtc_id = &global_state->sspp_to_crtc_id[sspp->idx - SSPP_NONE];
++
++	if (*crtc_id == crtc->base.id)
++		*crtc_id = 0;
++}
++
+ static char *dpu_hw_blk_type_name[] = {
+ 	[DPU_HW_BLK_TOP] = "TOP",
+ 	[DPU_HW_BLK_SSPP] = "SSPP",
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h
+index ccd64404f12d3ca3956c8e6df7d1ffddd4f20642..8c9f97502f0e9c597146a06ee659d81bf056c90c 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h
+@@ -88,6 +88,13 @@ struct dpu_hw_sspp *dpu_rm_reserve_sspp(struct dpu_rm *rm,
+ void dpu_rm_release_all_sspp(struct dpu_global_state *global_state,
+ 			     struct drm_crtc *crtc);
+ 
++struct dpu_hw_sspp *dpu_rm_reserve_dma_sspp(struct dpu_rm *rm,
++					    struct dpu_global_state *global_state,
++					    struct drm_crtc *crtc);
++
++void dpu_rm_release_sspp(struct dpu_global_state *global_state,
++			 struct drm_crtc *crtc, const struct dpu_hw_sspp *sspp);
++
+ int dpu_rm_get_assigned_resources(struct dpu_rm *rm,
+ 	struct dpu_global_state *global_state, struct drm_crtc *crtc,
+ 	enum dpu_hw_blk_type type, struct dpu_hw_blk **blks, int blks_size);

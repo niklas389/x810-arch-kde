@@ -1,0 +1,431 @@
+#!/usr/bin/python3 -I
+"""Build a colour profile of the built-in panel from Samsung's own tuning.
+
+One UI's colour modes are tables of Samsung's colour engine (mDNIe) inside its
+display driver, msm_drm.ko in Android's vendor_boot image.  The tables are
+Samsung's: they stay on the device and are never part of this repository or
+its packages.  This tool reads them from the tablet's saved Android boot set
+and writes an ICC profile that KWin can use for the output.
+
+What is taken from the driver (table UI_NATURAL_MDNIE_1, the "Natural" screen
+mode for ordinary apps):
+
+  colours   where sRGB red, green, blue, cyan, magenta, yellow    fitted: within
+            and white land on the panel                           6 of 255
+  white     the white of that mode (the panel's own white is      exact
+            bluer); stored as the profile's calibration curves
+  tone      a 2.2 power law, the one Qualcomm's display pipeline   constant here
+            on One UI encodes for on this panel
+
+From these follow the panel's primaries and white point (a 3x3 matrix fitted
+to the seven colours), which is what the profile holds.  With it KWin is
+meant to show sRGB content as One UI's "Natural" mode does.
+
+Not covered, because a profile cannot express it or its meaning is unknown:
+the "Vivid" mode's skin-tone handling, its extra curve and its sharpening
+(tables UI_AUTO_MDNIE_*).  "show" prints what those tables hold.
+
+usage: gts9p-display-calibration-build [--image FILE | --module FILE] build OUTPUT.icc
+       gts9p-display-calibration-build [--image FILE | --module FILE] show
+  --image   a vendor_boot image (default: the saved Android boot set, then
+            the vendor_boot partition)
+  --module  an msm_drm.ko already taken out of one
+"""
+
+import datetime
+import hashlib
+import math
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+
+IMAGES = ('/var/lib/gts9u-boot-sets/android/vendor_boot.img',
+          '/dev/disk/by-partlabel/vendor_boot')
+MODULE = 'msm_drm.ko'
+PANEL_SYMBOL = 'GTS9P_ANA38407_AMSA24VU05_PDF_DATA'
+GAMMA = 2.2
+D50 = (0.9642, 1.0, 0.8249)
+D65_XY = (0.3127, 0.3290)
+SRGB_XY = ((0.64, 0.33), (0.30, 0.60), (0.15, 0.06))
+# The eight corners of the colour cube, in the order used below.
+CORNERS = {'K': (0, 0, 0), 'R': (1, 0, 0), 'G': (0, 1, 0), 'B': (0, 0, 1),
+           'C': (0, 1, 1), 'M': (1, 0, 1), 'Y': (1, 1, 0), 'W': (1, 1, 1)}
+
+
+class CalibrationError(Exception):
+    pass
+
+
+# --- Android's vendor_boot image -------------------------------------------------
+
+def ramdisks(image):
+    """The compressed vendor ramdisks of a vendor_boot image (header v3, v4)."""
+    if image[:8] != b'VNDRBOOT':
+        raise CalibrationError('not a vendor_boot image')
+    version, page = struct.unpack_from('<II', image, 8)
+    total, = struct.unpack_from('<I', image, 24)
+    header_size, dtb_size = struct.unpack_from('<II', image, 2096)
+    if version not in (3, 4) or page not in (2048, 4096, 8192, 16384):
+        raise CalibrationError(f'vendor_boot header version {version} is not handled')
+
+    def pages(n):
+        return -(-n // page) * page
+
+    start = pages(header_size)
+    if start + total > len(image):
+        raise CalibrationError('vendor_boot image is cut short')
+    if version == 3:
+        return [image[start:start + total]]
+    table_size, entries, entry_size = struct.unpack_from('<III', image, 2112)
+    table = start + pages(total) + pages(dtb_size)
+    if entry_size < 8 or entries * entry_size > table_size or table + table_size > len(image):
+        raise CalibrationError('vendor_boot ramdisk table is damaged')
+    found = []
+    for i in range(entries):
+        size, offset = struct.unpack_from('<II', image, table + i * entry_size)
+        if offset + size > total:
+            raise CalibrationError('vendor_boot ramdisk table is damaged')
+        found.append(image[start + offset:start + offset + size])
+    return found
+
+
+def unpack(blob):
+    if blob[:4] == b'\x02\x21\x4c\x18' or blob[:4] == b'\x04\x22\x4d\x18':
+        argv = ['lz4', '-dc']
+    elif blob[:2] == b'\x1f\x8b':
+        argv = ['gzip', '-dc']
+    else:
+        raise CalibrationError('ramdisk compression is not handled')
+    try:
+        done = subprocess.run(argv, input=blob, capture_output=True)
+    except OSError as e:
+        raise CalibrationError(f'{argv[0]}: {e}')
+    if done.returncode or not done.stdout:
+        raise CalibrationError(f'{argv[0]} could not unpack the ramdisk')
+    return done.stdout
+
+
+def cpio_member(archive, name):
+    """A file from a "newc" cpio archive (or several, one after another)."""
+    pos = 0
+    while pos + 110 <= len(archive):
+        if archive[pos:pos + 6] not in (b'070701', b'070702'):
+            if archive[pos] == 0:           # padding between archives
+                pos += 1
+                continue
+            raise CalibrationError('ramdisk is not a cpio archive')
+        try:
+            fields = [int(archive[pos + 6 + 8 * i:pos + 14 + 8 * i], 16) for i in range(13)]
+        except ValueError:
+            raise CalibrationError('cpio header is damaged')
+        size, name_size = fields[6], fields[11]
+        data = (pos + 110 + name_size + 3) & ~3
+        member = archive[pos + 110:pos + 110 + name_size - 1].decode('utf-8', 'replace')
+        if os.path.basename(member) == name and size:
+            return archive[data:data + size]
+        pos = (data + size + 3) & ~3
+    return None
+
+
+def module_from_image(image):
+    for blob in ramdisks(image):
+        module = cpio_member(unpack(blob), MODULE)
+        if module:
+            return module
+    raise CalibrationError(f'no {MODULE} in the image: not Android\'s vendor_boot')
+
+
+# --- the driver's tables ---------------------------------------------------------
+
+def elf_objects(module):
+    """name -> bytes of the data symbols of a 64-bit little-endian ELF object.
+    A name defined more than once maps to None."""
+    if module[:6] != b'\x7fELF\x02\x01':
+        raise CalibrationError(f'{MODULE} is not a 64-bit little-endian ELF file')
+    try:
+        shoff, = struct.unpack_from('<Q', module, 0x28)
+        shentsize, shnum = struct.unpack_from('<HH', module, 0x3a)
+        sections = [struct.unpack_from('<IIQQQQIIQQ', module, shoff + i * shentsize)
+                    for i in range(shnum)]
+        objects = {}
+        for section in sections:
+            if section[1] != 2:             # SHT_SYMTAB
+                continue
+            strings = sections[section[6]][4]
+            for at in range(section[4], section[4] + section[5], 24):
+                name, info, _other, shndx, value, size = struct.unpack_from('<IBBHQQ', module, at)
+                if info & 15 != 1 or not 0 < shndx < shnum or not size:   # STT_OBJECT
+                    continue
+                home = sections[shndx]
+                if home[1] != 1 or value + size > home[5]:                # SHT_PROGBITS
+                    continue
+                end = module.index(b'\0', strings + name)
+                key = module[strings + name:end].decode('ascii', 'replace')
+                data = module[home[4] + value:home[4] + value + size]
+                objects[key] = None if key in objects else data
+        return objects
+    except (struct.error, IndexError, ValueError):
+        raise CalibrationError(f'{MODULE} is damaged')
+
+
+def table(objects, name):
+    data = objects.get(name)
+    if data is None:
+        raise CalibrationError(f'table {name} is missing or defined twice')
+    return data
+
+
+def corners(packet, name):
+    """The eight cube corners of an mDNIe "_1" packet as 0..255 triples.
+
+    Layout (DCS command DF): [1] switches, [2..19] skin-tone detection,
+    [20..31] skin-tone red, yellow, magenta, white, [32..55] cyan/red,
+    magenta/green, yellow/blue, white/black interleaved per channel,
+    [56] a switch, [57..90] and [91..124] two curves of 17 points."""
+    if len(packet) != 125 or packet[0] != 0xdf:
+        raise CalibrationError(f'table {name} has an unknown layout')
+    out = {}
+    for i, (first, second) in enumerate(('CR', 'MG', 'YB', 'WK')):
+        six = packet[32 + 6 * i:38 + 6 * i]
+        out[first], out[second] = tuple(six[0::2]), tuple(six[1::2])
+    return out
+
+
+def curve(packet, which):
+    at = 57 + 34 * which
+    return [packet[at + 2 * i] << 8 | packet[at + 2 * i + 1] for i in range(17)]
+
+
+def read_tables(module):
+    objects = elf_objects(module)
+    if PANEL_SYMBOL not in objects:
+        raise CalibrationError('the driver is not the one of the SM-X810\'s panel')
+    bypass = corners(table(objects, 'BYPASS_MDNIE_1'), 'BYPASS_MDNIE_1')
+    if any(bypass[k] != tuple(255 * c for c in v) for k, v in CORNERS.items()):
+        raise CalibrationError('the bypass table is not neutral: unknown table layout')
+    return objects
+
+
+# --- colour arithmetic -----------------------------------------------------------
+
+def mat_mul(a, b):
+    return [[sum(a[i][k] * b[k][j] for k in range(len(b))) for j in range(len(b[0]))]
+            for i in range(len(a))]
+
+
+def mat_vec(a, v):
+    return [sum(a[i][k] * v[k] for k in range(len(v))) for i in range(len(a))]
+
+
+def transpose(a):
+    return [list(r) for r in zip(*a)]
+
+
+def inverse(m):
+    (a, b, c), (d, e, f), (g, h, i) = m
+    det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+    if abs(det) < 1e-9:
+        raise CalibrationError('the colours of the table do not span a gamut')
+    return [[(e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det],
+            [(f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det],
+            [(d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det]]
+
+
+def xy_to_xyz(xy):
+    return [xy[0] / xy[1], 1.0, (1 - xy[0] - xy[1]) / xy[1]]
+
+
+def xyz_to_xy(v):
+    total = sum(v)
+    return (v[0] / total, v[1] / total)
+
+
+def rgb_to_xyz(primaries, white):
+    """Columns: XYZ of the primaries, scaled so that their sum is `white`."""
+    p = transpose([xy_to_xyz(xy) for xy in primaries])
+    scale = mat_vec(inverse(p), xy_to_xyz(white))
+    return [[p[i][j] * scale[j] for j in range(3)] for i in range(3)]
+
+
+def linear(code):
+    return [(c / 255) ** GAMMA for c in code]
+
+
+def fit_panel(natural):
+    """The panel's linear RGB -> XYZ matrix: the least-squares fit of
+    "what the table sends for an sRGB colour shows that colour"."""
+    srgb = rgb_to_xyz(SRGB_XY, D65_XY)
+    names = [k for k in CORNERS if k != 'K']
+    panel = [linear(natural[k]) for k in names]            # n x 3
+    wanted = [mat_vec(srgb, CORNERS[k]) for k in names]    # n x 3
+    pt = transpose(panel)
+    solve = mat_mul(inverse(mat_mul(pt, panel)), pt)       # 3 x n
+    matrix = transpose(mat_mul(solve, wanted))             # XYZ rows
+    worst = max(abs(a - b) for row, want in zip(panel, wanted)
+                for a, b in zip(mat_vec(matrix, row), want))
+    return matrix, worst
+
+
+def characterise(objects):
+    natural = corners(table(objects, 'UI_NATURAL_MDNIE_1'), 'UI_NATURAL_MDNIE_1')
+    if natural['K'] != (0, 0, 0) or max(natural['W']) != 255 or min(natural['W']) < 224:
+        raise CalibrationError('the Natural table has an unexpected black or white')
+    matrix, worst = fit_panel(natural)
+    if worst > 0.03:
+        raise CalibrationError(f'the Natural table is not a plain gamut mapping (error {worst:.3f})')
+    primaries = [xyz_to_xy(col) for col in transpose(matrix)]
+    for (x, y), col in zip(primaries, transpose(matrix)):
+        # A primary on the edge of visible colours can come out of the fit a
+        # hair outside it (x + y just above 1).
+        if not (0 < x < 0.75 and 0 < y < 0.85 and x + y < 1.02 and col[1] > 0):
+            raise CalibrationError('the fitted primaries are not real colours')
+    gains = [c / 255 for c in natural['W']]
+    white_native = xyz_to_xy(mat_vec(matrix, [1, 1, 1]))
+    white = xyz_to_xy(mat_vec(matrix, linear(natural['W'])))
+    if math.dist(white, D65_XY) > 0.01:
+        raise CalibrationError(f'the Natural white ({white[0]:.4f}, {white[1]:.4f}) is not D65')
+    return {'corners': natural, 'matrix': matrix, 'error': worst, 'primaries': primaries,
+            'white_native': white_native, 'white': white, 'gains': gains}
+
+
+# --- the ICC profile -------------------------------------------------------------
+
+def s15(value):
+    return struct.pack('>i', round(value * 65536))
+
+
+def tag_text(text):
+    data = text.encode('utf-16-be')
+    return b'mluc' + bytes(4) + struct.pack('>II2s2sII', 1, 12, b'en', b'US', len(data), 28) + data
+
+
+def tag_xyz(v):
+    return b'XYZ ' + bytes(4) + b''.join(s15(c) for c in v)
+
+
+def bradford(source, target):
+    cone = [[0.8951, 0.2664, -0.1614], [-0.7502, 1.7135, 0.0367], [0.0389, -0.0685, 1.0296]]
+    s, t = mat_vec(cone, source), mat_vec(cone, target)
+    scale = [[t[i] / s[i] if i == j else 0.0 for j in range(3)] for i in range(3)]
+    return mat_mul(inverse(cone), mat_mul(scale, cone))
+
+
+def icc_profile(panel):
+    gains = panel['gains']
+    # The device the profile describes is the panel behind the calibration
+    # curves: each primary dimmed by its white gain.
+    lin = linear([255 * g for g in gains])
+    device = [[panel['matrix'][i][j] * lin[j] for j in range(3)] for i in range(3)]
+    white = mat_vec(device, [1, 1, 1])
+    device = [[c / white[1] for c in row] for row in device]
+    white = [c / white[1] for c in white]
+    chad = bradford(white, D50)
+    colorants = transpose(mat_mul(chad, device))
+    for colorant in colorants:
+        colorant[2] = max(colorant[2], 0.0)     # see characterise()
+    vcgt = b'vcgt' + bytes(4) + struct.pack('>IHHH', 0, 3, 256, 2) + b''.join(
+        struct.pack('>H', round(65535 * g * i / 255)) for g in gains for i in range(256))
+    trc = b'para' + bytes(4) + struct.pack('>HH', 0, 0) + s15(GAMMA)
+    tags = [(b'desc', tag_text('Galaxy Tab S9+ panel, Natural (from Samsung\'s tuning on this tablet)')),
+            (b'cprt', tag_text('Generated on the device by gts9p-display-calibration. Do not share.')),
+            (b'wtpt', tag_xyz(D50)),
+            (b'chad', b'sf32' + bytes(4) + b''.join(s15(c) for row in chad for c in row)),
+            (b'rXYZ', tag_xyz(colorants[0])), (b'gXYZ', tag_xyz(colorants[1])),
+            (b'bXYZ', tag_xyz(colorants[2])),
+            (b'rTRC', trc), (b'gTRC', trc), (b'bTRC', trc),
+            (b'vcgt', vcgt)]
+    offset = 128 + 4 + 12 * len(tags)
+    directory, body, placed = b'', b'', {}
+    for signature, data in tags:
+        if data not in placed:
+            placed[data] = (offset + len(body), len(data))
+            body += data + bytes(-len(data) % 4)
+        directory += signature + struct.pack('>II', *placed[data])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    header = struct.pack('>I4sI4s4s4s6H4s4sI4s4sQI', offset + len(body), bytes(4), 0x04300000,
+                         b'mntr', b'RGB ', b'XYZ ', now.year, now.month, now.day,
+                         now.hour, now.minute, now.second, b'acsp', bytes(4), 0,
+                         bytes(4), bytes(4), 0, 0)
+    header += b''.join(s15(c) for c in D50) + bytes(4)
+    profile = header + bytes(128 - len(header)) + struct.pack('>I', len(tags)) + directory + body
+    return profile[:84] + hashlib.md5(profile).digest() + profile[100:]
+
+
+# --- commands --------------------------------------------------------------------
+
+def load(source):
+    kind, path = source
+    if kind == 'module':
+        with open(path, 'rb') as f:
+            return read_tables(f.read())
+    problems = []
+    for candidate in ([path] if path else IMAGES):
+        try:
+            with open(candidate, 'rb') as f:
+                # Android's image is far smaller than its 96 MiB partition.
+                image = f.read(100663296)
+            return read_tables(module_from_image(image))
+        except (OSError, CalibrationError) as e:
+            problems.append(f'{candidate}: {e}')
+    raise CalibrationError('; '.join(problems))
+
+
+def show(objects):
+    panel = characterise(objects)
+    print('Natural (UI_NATURAL_MDNIE_1): where sRGB colours land on the panel, 0..255')
+    for k in 'RGBCMYW':
+        print(f'  {k}  {panel["corners"][k]}')
+    print(f'  fitted as a matrix in linear light, largest error {panel["error"]:.4f}')
+    for name, (x, y) in zip(('red', 'green', 'blue'), panel['primaries']):
+        print(f'  panel {name:5}  x {x:.4f}  y {y:.4f}')
+    print('  panel white  x %.4f  y %.4f' % panel['white_native'])
+    print('  mode white   x %.4f  y %.4f   (D65: 0.3127 0.3290)' % panel['white'])
+    for mode in ('AUTO', 'DYNAMIC', 'STANDARD'):
+        name = f'UI_{mode}_MDNIE_1'
+        packet = objects.get(name)
+        if not packet:
+            continue
+        found = corners(packet, name)
+        skin = [tuple(packet[20 + 3 * i:23 + 3 * i]) for i in range(4)]
+        print(f'{name}: ' + '  '.join(f'{k} {found[k]}' for k in 'RGBCMYW'))
+        print(f'  skin tones (red, yellow, magenta, white): {skin}')
+        print(f'  switches {packet[1]:#04x} {packet[56]:#04x}')
+        for i in (0, 1):
+            points = curve(packet, i)
+            if points != [128 * n for n in range(17)]:
+                print(f'  curve {i + 1} (0..2048): {points}')
+    return 0
+
+
+def build(objects, output):
+    profile = icc_profile(characterise(objects))
+    directory = os.path.dirname(os.path.abspath(output))
+    os.makedirs(directory, exist_ok=True)
+    with tempfile.NamedTemporaryFile('wb', dir=directory, delete=False) as tmp:
+        tmp.write(profile)
+        os.fchmod(tmp.fileno(), 0o644)
+    os.replace(tmp.name, output)
+    return 0
+
+
+def main(argv):
+    args = argv[1:]
+    source = ('image', None)
+    if len(args) >= 2 and args[0] in ('--image', '--module'):
+        source = (args[0][2:], args[1])
+        args = args[2:]
+    if args == ['show'] or (len(args) == 2 and args[0] == 'build'):
+        try:
+            objects = load(source)
+            return show(objects) if args[0] == 'show' else build(objects, args[1])
+        except (OSError, CalibrationError) as e:
+            print(f'gts9p-display-calibration: {e}', file=sys.stderr)
+            return 1
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

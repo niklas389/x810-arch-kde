@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/panel: samsung-ana38407: keep a visible lowest brightness
+
+Plasma's slider at 0 % writes level 1 of 2047, which shows nothing on
+this panel: the screen stays black and cannot be used to turn it up
+again.  Raise every non-zero request to a lowest level (module parameter
+min_brightness, 12 by default).
+---
+ drivers/gpu/drm/panel/panel-samsung-ana38407.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index 571e2bb94b3380a57f7edbdeb45b56b694219f07..a873354381d524321513e167c1b310789c6a6f70 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -953,6 +953,15 @@ static const struct drm_panel_funcs ana38407_panel_funcs = {
+ 	.get_modes = ana38407_get_modes,
+ };
+ 
++/*
++ * The lowest levels show nothing on this panel: a desktop slider at its
++ * left end (level 1) left the screen black with no way to turn it up again
++ * by touch.  Any request above zero gets at least this level.
++ */
++static unsigned int min_brightness = 12;
++module_param(min_brightness, uint, 0644);
++MODULE_PARM_DESC(min_brightness, "Lowest level written for a non-zero brightness");
++
+ static int ana38407_bl_update(struct backlight_device *bl)
+ {
+ 	struct ana38407 *ctx = bl_get_data(bl);
+@@ -960,6 +969,11 @@ static int ana38407_bl_update(struct backlight_device *bl)
+ 			       ANA38407_MAX_BRIGHTNESS);
+ 	int ret = 0;
+ 
++	if (brightness)
++		brightness = max_t(u16, brightness,
++				   min_t(unsigned int, READ_ONCE(min_brightness),
++					 ANA38407_MAX_BRIGHTNESS));
++
+ 	mutex_lock(&ctx->lock);
+ 	ctx->user_brightness = brightness;
+ 	if (ctx->prepared && !ctx->fod_mode) {

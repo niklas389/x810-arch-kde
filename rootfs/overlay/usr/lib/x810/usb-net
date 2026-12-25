@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# USB network to the tablet (CDC-NCM): plug it into a computer and
+# `ssh USER@10.66.0.1`.  The computer gets its address by DHCP from
+# systemd-networkd (50-x810-usb.network).  This is the way in when the screen,
+# Wi-Fi or the desktop do not work.  It holds the tablet's only USB device
+# controller, so upstream's adb/MTP gadget (gts9p-usb-gadget) is masked.
+set -eu
+g=/sys/kernel/config/usb_gadget/x810net
+modprobe libcomposite 2>/dev/null || :
+i=0; while [ -z "$(ls /sys/class/udc 2>/dev/null)" ]; do
+  i=$((i + 1)); [ $i -le 60 ] || { echo "no USB device controller" >&2; exit 1; }; sleep 1
+done
+[ -d "$g" ] || {
+  mkdir -p "$g/strings/0x409" "$g/configs/c.1/strings/0x409" "$g/functions/ncm.usb0"
+  echo 0x1d6b > "$g/idVendor"; echo 0x0104 > "$g/idProduct"
+  echo x810-arch > "$g/strings/0x409/manufacturer"
+  echo "Galaxy Tab S9+ (Arch Linux)" > "$g/strings/0x409/product"
+  echo NCM > "$g/configs/c.1/strings/0x409/configuration"
+  echo 02:81:0a:00:00:01 > "$g/functions/ncm.usb0/dev_addr"
+  echo 02:81:0a:00:00:02 > "$g/functions/ncm.usb0/host_addr"
+  ln -s "$g/functions/ncm.usb0" "$g/configs/c.1/"
+}
+[ -n "$(cat "$g/UDC")" ] || ls /sys/class/udc | head -n 1 > "$g/UDC"

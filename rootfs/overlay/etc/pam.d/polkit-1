@@ -1,0 +1,9 @@
+#%PAM-1.0
+# x810: a finger enrolled with fprintd is enough; the password follows after
+# 10 seconds or a failed read.  pam_fprintd skips remote sessions (SSH) and
+# users without an enrolled finger by itself.
+-auth		sufficient	pam_fprintd.so max-tries=2 timeout=10
+auth       include      system-auth
+account    include      system-auth
+password   include      system-auth
+session    include      system-auth

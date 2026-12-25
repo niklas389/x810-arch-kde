@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] build-wcn-pcie-providers-in
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/build-wcn-pcie-providers-in.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/pci/pwrctrl/Kconfig | 1 +
+ drivers/soc/qcom/Kconfig    | 1 +
+ 2 files changed, 2 insertions(+)
+
+diff --git a/drivers/pci/pwrctrl/Kconfig b/drivers/pci/pwrctrl/Kconfig
+index a2fc2a359702e861bc962b321cf8ea2f4f244de8..2f4d617e2d73b1663dd79cd1affd9935f273cd23 100644
+--- a/drivers/pci/pwrctrl/Kconfig
++++ b/drivers/pci/pwrctrl/Kconfig
+@@ -8,6 +8,7 @@ config PCI_PWRCTRL
+ 
+ config PCI_PWRCTRL_PWRSEQ
+ 	tristate
++	default y if ARCH_QCOM
+ 	select POWER_SEQUENCING
+ 	select PCI_PWRCTRL
+ 
+diff --git a/drivers/soc/qcom/Kconfig b/drivers/soc/qcom/Kconfig
+index 66f43519f64f778744e241b44e38c255ad31beed..13d263398b924837a17cfd2fe289aad419267ac9 100644
+--- a/drivers/soc/qcom/Kconfig
++++ b/drivers/soc/qcom/Kconfig
+@@ -327,6 +327,7 @@ config QCOM_PDR_MSG
+ 
+ config QCOM_QMI_HELPERS
+ 	tristate
++	default y if ARCH_QCOM
+ 	depends on NET
+ 
+ config QCOM_QMI_TMD

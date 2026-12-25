@@ -1,35 +1,138 @@
 # SPDX-License-Identifier: MIT
-# Repacks the signed RPMs of kat1ewolf/fedora-galaxy-tab-s9-plus; hashes were
-# taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
+# The camera stack of kat1ewolf/fedora-galaxy-tab-s9-plus, built from source
+# for Arch: libcamera at the commit that port validated with its sixteen
+# patches and tuning files, PipeWire's libcamera plugin built against it, and
+# v4l2-relayd.  Recipes: upstream's packages/{libcamera,pipewire-plugin-libcamera,
+# v4l2-relayd}/*.spec; the patches are copies of its packaging/ directory.
 pkgname=gts9p-camera
+_commit=62d4bfc450798cbd57722fa349a245b93b11d1cd
+_pw=1.6.12
 pkgver=0.7.2.53
-pkgrel=1
+pkgrel=2
 pkgdesc="libcamera with the SM-X810 sensors and tuning, its PipeWire plugin and v4l2-relayd"
 arch=('aarch64')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
-license=('custom')
-depends=('gnutls' 'libelf' 'libyaml' 'libevent' 'libtiff' 'libglvnd' 'systemd-libs' 'pipewire>=1:1.6.12' 'pipewire<1:1.7' 'gst-plugins-base' 'gst-plugins-good' 'gst-plugin-pipewire')
-provides=('libcamera=0.7.2' 'libcamera-ipa=0.7.2' 'libcamera-tools=0.7.2' 'pipewire-libcamera=1:1.6.12' 'libcamera.so=0.7-64' 'libcamera-base.so=0.7-64')
+license=('LGPL-2.1-or-later' 'MIT' 'GPL-2.0-only')
+depends=('gnutls' 'libelf' 'libyaml' 'libevent' 'libtiff' 'libjpeg-turbo' 'libdrm' 'libglvnd' 'systemd-libs'
+         "pipewire>=1:$_pw" 'pipewire<1:1.7' 'glib2' 'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'gst-plugin-pipewire')
+makedepends=('meson' 'ninja' 'python-jinja' 'python-ply' 'python-yaml' 'openssl' 'mesa' 'systemd' 'pkgconf' 'patchelf')
+provides=('libcamera=0.7.2' 'libcamera-ipa=0.7.2' 'libcamera-tools=0.7.2' "pipewire-libcamera=1:$_pw" 'libcamera.so=0.7-64' 'libcamera-base.so=0.7-64')
 conflicts=('libcamera' 'libcamera-ipa' 'libcamera-tools' 'pipewire-libcamera')
-options=('!strip' '!debug' '!zipman')
-_base=https://github.com/kat1ewolf/gts9p-fedora-packages/releases/download/fedora-45-aarch64
-source=("$_base/libcamera-0.7.2.53.g62d4bfc-1.gts9p6.fc45.aarch64.rpm"
-        "$_base/libcamera-ipa-0.7.2.53.g62d4bfc-1.gts9p6.fc45.aarch64.rpm"
-        "$_base/libcamera-tools-0.7.2.53.g62d4bfc-1.gts9p6.fc45.aarch64.rpm"
-        "$_base/pipewire-plugin-libcamera-1.6.12-1.gts9p1.fc45.aarch64.rpm"
-        "$_base/v4l2-relayd-0.1.2-1.gts9p1.fc45.aarch64.rpm")
-noextract=('libcamera-0.7.2.53.g62d4bfc-1.gts9p6.fc45.aarch64.rpm' 'libcamera-ipa-0.7.2.53.g62d4bfc-1.gts9p6.fc45.aarch64.rpm' 'libcamera-tools-0.7.2.53.g62d4bfc-1.gts9p6.fc45.aarch64.rpm' 'pipewire-plugin-libcamera-1.6.12-1.gts9p1.fc45.aarch64.rpm' 'v4l2-relayd-0.1.2-1.gts9p1.fc45.aarch64.rpm')
-sha256sums=('45b807c046e66eff23ca92e6e315a11bfaf896230aaf86c65ea18028ac7200df'
-            'f08bb2a8a2ca8a7319e828ebb5667d85c8476b045e1309894e44faf16814f8bc'
-            '1f977e1902cf700796a98d381b5bb0427c52ced767188a2a1ade90e1746f8861'
-            'a01ab92c773d030c0a1a3aba860800ba95fba65f97173ec1c7bf4ef7c4083e45'
-            '4a0e5a60886cace123c2d21e228a4f6102f4deb97f07e5e427d00ade4e3060f3')
+# meson strips at install, before the IPA modules are signed: stripping again
+# would make libcamera run them isolated.
+options=('!strip' '!debug' '!lto')
+source=("https://gitlab.freedesktop.org/camera/libcamera/-/archive/$_commit/libcamera-$_commit.tar.bz2"
+        "https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/$_pw/pipewire-$_pw.tar.gz"
+        "https://archive.ubuntu.com/ubuntu/pool/universe/v/v4l2-relayd/v4l2-relayd_0.1.2.orig.tar.xz"
+        '0001-libipa-add-hynix-hi1337-hi847-gain-helpers.patch'
+        '0002-simple-software-autofocus.patch'
+        '0003-software-isp-preserve-full-field-of-view.patch'
+        '0004-simple-reset-qcom-camss-links-before-configure.patch'
+        '0005-release-gpu-context-on-camera-stop.patch'
+        '0006-center-gpu-metering-and-track-focus.patch'
+        '0007-reduce-noise-in-software-focus-metric.patch'
+        '0008-tuned-tone-saturation-and-lens-shading.patch'
+        '0009-hold-focus-until-the-scene-changes.patch'
+        '0010-bound-white-balance-gains.patch'
+        '0011-lens-distortion-correction.patch'
+        '0012-faster-focus-scan.patch'
+        '0013-faster-exposure-control.patch'
+        '0014-denoise-and-highlight-recovery.patch'
+        '0015-steadier-faster-autofocus-statistics.patch'
+        '0016-precise-focus-metric.patch'
+        'resolute-0001-libcamera-suppress-redundant-video-transform.patch'
+        'relayd-0001-recreate-input-after-stream-error.patch'
+        'relayd-0002-preempt-active-camera-on-handover.patch'
+        'relayd-0003-stop-splash-without-readers.patch'
+        'hi1337-gts9u.yaml'
+        'hi847.yaml'
+        'hi1337-gts9u-front.yaml'
+        '70-libcamera.rules')
+sha256sums=('92b01154e75f74aa679d5310f5ddb9bfeb6541b2c7306b8f2834ea5b791bb247'
+            '73dd5d5c7e67993d33de0930df5189bd5cb8883d8e3c81ab7866b1370f029eb3'
+            '270d64724ae0ec3ead9fd8c0d2f5a3d3c46efe51e63c96eb2fb7bdf78c105d28'
+            '329c333a9726c81d3fdd544637116085f53a919056a5063dde1ba1259ec40981'
+            '0ef33a63ea15a3f3f3ece31725f2f00ce4cd57664bed6922262befca2232c32b'
+            'a2d9db7734804a62d54eaa98c11a3ba32f161e1cc65bd2a997e0d470913afb89'
+            'd94d1c3756c06467bb140f6d6c6c6d7435a06ffe8c5092f7f326be2fe70283ad'
+            '38a6dd9876fe78e9a9322692a92ba1630cad9459a349de28676bff4bf182ce56'
+            '547dd827c489e1df21eb3885657daed3b907b02bb99899d59b76850f5d8cb7f8'
+            '2b3bb64a7c4708580c9e55c362b3db5b91d8620ee703c52b905ba0117f1bc698'
+            '9590e9537aace9a662a054d2a3aafcd6e7da65cb69457723e780c2e5f7268492'
+            'a188c6bb4e67778be13bf904b6d193773cdf09c7bb47551b6f6d53fbbb24f552'
+            '23b271505a2c604d86116814509df22ef04fb21e07bd6d8d55bcdb1816e3eab8'
+            '3ce7a3a8364d844eac168d2164423484b7e325cf54d634b39338441c21352f5d'
+            '323a96793d2d9ccd47dc78fefaf98ed0bc95d4c33f55450610811639ab74bb66'
+            'ac374f688c2d82c1d5915e291281ffb30ae37aa71daab16d5c13ae3c8ef66e66'
+            '0bb66b192d069f50850614d176cd4bfeb89e1c8c3561aaf0e30afa9da4cf3904'
+            'd32e4542fe291b10edeeeaabd1e9154357f431401fac85215a1a3d8b0e984552'
+            'a1614030d829c9e4fc3a9ca759fefffb0fdce74f980dda7f0ff7edbfbfce2360'
+            '831ffaa0d1e3259c2c982625add831793136db2d40581a8b3482eeb7da9a514d'
+            'c1b09c7bba5b13e7a168c05b2a38cdb38c86c5419e56040d090e9a1ae5befb22'
+            '396f72d371888f5b061d9a0fc5c5ab49c47134058be92dc37013a1c51909cf83'
+            '2c2c5ec2c2c74d023eeebc32a32fe20e0b9bbb21aa260c9af4f3734a0d2683c0'
+            '35b168c3212649b57a0c9d034186651debbf65e86d12fe31330fdb93d1882845'
+            '07e73ac07027ef6323981c616a281bf951c9d13a0fbfd1292eb1024eba073489'
+            'beaa0d8f7de358ec9ad7d3de3541ca1e656a029d21502cd7a1917b2ae08e0846'
+            '4fa512367f7602581703e977f4ca1eaed42199faf8ae15f1a7f47986daced955')
+
+prepare() {
+  local p
+  cd "$srcdir/libcamera-$_commit"
+  for p in "$srcdir"/00[0-9][0-9]-*.patch; do patch -Np1 -i "$p"; done
+  cd "$srcdir/pipewire-$_pw"
+  patch -Np1 -i "$srcdir/resolute-0001-libcamera-suppress-redundant-video-transform.patch"
+  cd "$srcdir/v4l2-relayd-0.1.2"
+  for p in "$srcdir"/relayd-*.patch; do patch -Np1 -i "$p"; done
+}
+
+build() {
+  local stage="$srcdir/stage"; rm -rf "$stage" "$srcdir/pc"
+  cd "$srcdir/libcamera-$_commit"
+  CFLAGS+=" -Wno-deprecated-declarations" CXXFLAGS+=" -Wno-deprecated-declarations --param=max-devirt-targets=1" \
+  arch-meson build -Dwerror=false \
+    -Dpipelines=simple -Dipas=simple -Dsoftisp-gpu=enabled \
+    -Dgstreamer=disabled -Dcam=enabled -Dcam-output-kms=disabled \
+    -Dcam-output-sdl2=disabled -Dqcam=disabled -Ddocumentation=disabled \
+    -Dtest=false -Dlc-compliance=disabled -Dpycamera=disabled \
+    -Dv4l2=disabled -Dtracing=disabled -Dlibunwind=disabled
+  meson compile -C build
+  DESTDIR="$stage" meson install -C build --no-rebuild --strip
+
+  # The PipeWire plugin, against the libcamera just built.
+  mkdir "$srcdir/pc"
+  sed "s|^prefix=.*|prefix=$stage/usr|" "$stage/usr/lib/pkgconfig/libcamera.pc" > "$srcdir/pc/libcamera.pc"
+  sed "s|^prefix=.*|prefix=$stage/usr|" "$stage/usr/lib/pkgconfig/libcamera-base.pc" > "$srcdir/pc/libcamera-base.pc"
+  cd "$srcdir/pipewire-$_pw"
+  PKG_CONFIG_PATH="$srcdir/pc" meson setup build --buildtype=plain --prefix=/usr --libdir=lib \
+    --wrap-mode=nodownload --auto-features=disabled -Dspa-plugins=enabled -Ddbus=disabled \
+    -Dudev=enabled -Dlibcamera=enabled -Dsession-managers=[] -Dexamples=disabled \
+    -Dman=disabled -Dtests=disabled -Dflatpak=disabled -Dpipewire-jack=disabled \
+    -Dpipewire-v4l2=disabled -Daudiomixer=disabled \
+    -Dbluez5-backend-hsp-native=disabled -Dbluez5-backend-hfp-native=disabled \
+    -Dcontrol=disabled -Daudiotestsrc=disabled -Dvideoconvert=disabled -Dvideotestsrc=disabled
+  ninja -C build spa/plugins/libcamera/libspa-libcamera.so
+
+  cd "$srcdir/v4l2-relayd-0.1.2"
+  gcc -std=gnu11 $CFLAGS -Wall \
+    -DG_LOG_DOMAIN=\"v4l2_relayd\" -DV4L2_RELAYD_VERSION=\"0.1.2\" \
+    -o v4l2-relayd src/v4l2-relayd.c $LDFLAGS \
+    $(pkg-config --cflags --libs glib-2.0 gio-unix-2.0 gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0)
+}
 
 package() {
-  local r
-  for r in "${noextract[@]}"; do bsdtar -xf "$srcdir/$r" -C "$pkgdir"; done
-  # Fedora is lib64; Arch has /usr/lib64 -> lib
-  if [ -d "$pkgdir/usr/lib64" ]; then cp -a "$pkgdir/usr/lib64/." "$pkgdir/usr/lib/"; rm -r "$pkgdir/usr/lib64"; fi
-  rm -rf "$pkgdir/usr/lib/.build-id"
-  find "$pkgdir" -name __pycache__ -type d -prune -exec rm -rf {} +
+  cp -a "$srcdir/stage/." "$pkgdir/"
+  install -Dm644 "$srcdir/70-libcamera.rules" "$pkgdir/usr/lib/udev/rules.d/70-libcamera.rules"
+  install -Dm644 -t "$pkgdir/usr/share/libcamera/ipa/simple" \
+    "$srcdir/hi1337-gts9u.yaml" "$srcdir/hi847.yaml" "$srcdir/hi1337-gts9u-front.yaml"
+  install -Dm755 "$srcdir/pipewire-$_pw/build/spa/plugins/libcamera/libspa-libcamera.so" \
+    "$pkgdir/usr/lib/spa-0.2/libcamera/libspa-libcamera.so"
+  # It was linked against the staged libcamera: drop that build path.
+  patchelf --remove-rpath "$pkgdir/usr/lib/spa-0.2/libcamera/libspa-libcamera.so"
+  strip --strip-unneeded "$pkgdir/usr/lib/spa-0.2/libcamera/libspa-libcamera.so"
+  install -Dm755 "$srcdir/v4l2-relayd-0.1.2/v4l2-relayd" "$pkgdir/usr/bin/v4l2-relayd"
+  strip "$pkgdir/usr/bin/v4l2-relayd"
+  # The IPA module must still carry a valid signature (not run isolated).
+  openssl dgst -sha256 -verify <(openssl rsa -in "$srcdir/libcamera-$_commit/build/src/ipa-priv-key.pem" -pubout 2>/dev/null) \
+    -signature "$pkgdir/usr/lib/libcamera/ipa/ipa_soft_simple.so.sign" "$pkgdir/usr/lib/libcamera/ipa/ipa_soft_simple.so"
 }

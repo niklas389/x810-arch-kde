@@ -1,0 +1,10 @@
+# Tablet: a short press of the power key sleeps (and wakes), as on Android.
+# A user's own choice in System Settings > Power Management overrides this.
+[AC][SuspendAndShutdown]
+PowerButtonAction=1
+
+[Battery][SuspendAndShutdown]
+PowerButtonAction=1
+
+[LowBattery][SuspendAndShutdown]
+PowerButtonAction=1

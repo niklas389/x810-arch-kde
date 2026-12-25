@@ -1,0 +1,18 @@
+# The device package's presets name these services, but it is installed
+# before this package, when the units do not exist yet.  Without the first
+# one nothing records which system the saved Linux boot set is, and Dualboot
+# calls it by the name of the set: "Ubuntu".
+# galaxy-companion-factory-reset.service stays off: its helper needs GNOME's
+# first-time setup.
+_units='galaxy-companion-boot-capture.service galaxy-companion-charge-limit.service galaxy-companion-spen-pairing.service'
+
+post_install() {
+  systemctl enable $_units 2>/dev/null || :
+}
+
+post_upgrade() {
+  # Enable once, on the upgrade that brings this script.
+  if [ "$(vercmp "$2" 1.0.1.151-3)" -lt 0 ]; then
+    systemctl enable $_units 2>/dev/null || :
+  fi
+}

@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/panel: samsung-ana38407: fod_dim: a round light
+
+Samsung's light over the reader is round.  Ask for a disc as wide as the
+reader's larger side in the middle of what fod_dim leaves bright, so
+that the corners of the square no longer show the picture at the high
+brightness.
+
+fod_dim_round, on by default, switches back to the rectangle at run
+time.  The read-only attribute fod_dim_round tells user space that the
+corners are darkened here and that it must not do that itself; it reads 0
+with the parameter off, with a margin too small for the disc's edge,
+without a display driver that can do it, and after a read for which the
+display driver had no hardware free, until one that gets it again.
+---
+ .../gpu/drm/panel/panel-samsung-ana38407.c    | 56 ++++++++++++++++++-
+ 1 file changed, 55 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index 6a358485c48d13eb455326aa50aae0d683596fcd..979bb31cdc14e8d4fc22495195b589c6ef70b525 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -216,6 +216,8 @@ struct ana38407 {
+ 	/* the reader on the panel, in the pixels of its mode (samsung,fod-rect) */
+ 	struct drm_rect fod_rect;
+ 	bool fod_rect_valid;
++	/* the last darkening should have left a disc and left the rectangle */
++	bool fod_disc_failed;
+ 	/* the last change with fod_dim: see fod_dim_stats */
+ 	ktime_t fod_sync_vsync;
+ 	ktime_t fod_sync_sent;
+@@ -1233,6 +1235,10 @@ static unsigned int fod_dim_margin = 2;
+ module_param(fod_dim_margin, uint, 0644);
+ MODULE_PARM_DESC(fod_dim_margin, "fod_dim: pixels left bright around the reader's rectangle");
+ 
++static bool fod_dim_round = true;
++module_param(fod_dim_round, bool, 0644);
++MODULE_PARM_DESC(fod_dim_round, "fod_dim: leave a disc bright, not the reader's rectangle (default: on; needs a margin of 1 or more)");
++
+ static int fod_dim_te_us = -1;
+ module_param(fod_dim_te_us, int, 0644);
+ MODULE_PARM_DESC(fod_dim_te_us, "fod_dim: microseconds from the vertical sync to the brightness command (-1: Samsung's for the refresh rate)");
+@@ -1275,6 +1281,29 @@ static bool ana38407_fod_dim_keep(struct ana38407 *ctx, struct drm_rect *keep)
+ 	return drm_rect_intersect(keep, &panel);
+ }
+ 
++/*
++ * The diameter of the light in the middle of @keep, Samsung's round one: the
++ * reader's larger side.  0: all of @keep stays bright, because fod_dim_round
++ * is off, the disc and its smoothed edge do not fit or the display driver
++ * cannot do it.
++ */
++static unsigned int ana38407_fod_dim_disc(struct ana38407 *ctx,
++					  const struct drm_rect *keep)
++{
++	const struct drm_rect *reader = &ctx->fod_rect;
++	int disc = max(drm_rect_width(reader), drm_rect_height(reader));
++
++	if (!READ_ONCE(fod_dim_round) ||
++	    drm_rect_width(keep) <= disc || drm_rect_height(keep) <= disc ||
++	    /* cut off at the panel's edge: the middle is another */
++	    keep->x1 + keep->x2 != reader->x1 + reader->x2 ||
++	    keep->y1 + keep->y2 != reader->y1 + reader->y2 ||
++	    !drm_panel_can_dim_disc(&ctx->panel, keep))
++		return 0;
++
++	return disc;
++}
++
+ static bool ana38407_fod_dim_available(struct ana38407 *ctx)
+ {
+ 	return READ_ONCE(fod_dim) && ctx->fod_rect_valid &&
+@@ -1391,11 +1420,15 @@ static int ana38407_fod_sync(struct ana38407 *ctx, bool enable)
+ 
+ 	mutex_lock(&ctx->lock);
+ 	frame_us = USEC_PER_SEC / ctx->refresh;
+-	if (enable && ana38407_fod_dim_keep(ctx, &req.keep))
++	if (enable && ana38407_fod_dim_keep(ctx, &req.keep)) {
+ 		req.alpha = ana38407_fod_dim_alpha(ctx, ctx->user_brightness);
++		req.disc = ana38407_fod_dim_disc(ctx, &req.keep);
++	}
+ 	mutex_unlock(&ctx->lock);
+ 
+ 	ret = drm_panel_dim_sync(&ctx->panel, &req);
++	if (!ret && req.alpha && req.disc)
++		WRITE_ONCE(ctx->fod_disc_failed, !req.round);
+ 
+ 	if (!ret && req.sent && !req.send_ret) {
+ 		/*
+@@ -1554,6 +1587,25 @@ static ssize_t fod_dim_rect_show(struct device *dev,
+ 			  drm_rect_width(&keep), drm_rect_height(&keep));
+ }
+ 
++/*
++ * 1: of fod_dim_rect only a disc in its middle stays bright, as wide as the
++ * reader's larger side, and user space must not darken the corners itself.
++ * 0: all of fod_dim_rect stays bright; also after a read for which the
++ * display driver had nothing free to make the disc with, until one that
++ * gets it again.
++ */
++static ssize_t fod_dim_round_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
++	struct drm_rect keep;
++
++	return sysfs_emit(buf, "%u\n", ana38407_fod_dim_available(ctx) &&
++			  ana38407_fod_dim_keep(ctx, &keep) &&
++			  ana38407_fod_dim_disc(ctx, &keep) &&
++			  !READ_ONCE(ctx->fod_disc_failed));
++}
++
+ /* The alpha, of 255, fod_dim would use at the current level. */
+ static ssize_t fod_dim_alpha_show(struct device *dev,
+ 				  struct device_attribute *attr, char *buf)
+@@ -1714,6 +1766,7 @@ static DEVICE_ATTR_RO(fod_ready);
+ static DEVICE_ATTR_RO(fod_brightness);
+ static DEVICE_ATTR_RO(fod_kernel_dim);
+ static DEVICE_ATTR_RO(fod_dim_rect);
++static DEVICE_ATTR_RO(fod_dim_round);
+ static DEVICE_ATTR_RO(fod_dim_alpha);
+ static DEVICE_ATTR_RO(fod_dim_stats);
+ static DEVICE_ATTR_RO(cell_id);
+@@ -1739,6 +1792,7 @@ static struct attribute *ana38407_bl_attrs[] = {
+ 	&dev_attr_fod_brightness.attr,
+ 	&dev_attr_fod_kernel_dim.attr,
+ 	&dev_attr_fod_dim_rect.attr,
++	&dev_attr_fod_dim_round.attr,
+ 	&dev_attr_fod_dim_alpha.attr,
+ 	&dev_attr_fod_dim_stats.attr,
+ 	&dev_attr_cell_id.attr,

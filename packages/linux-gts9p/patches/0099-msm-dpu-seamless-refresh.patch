@@ -1,0 +1,295 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] msm-dpu-seamless-refresh
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus 200e349 kernel/patches/msm-dpu-seamless-refresh.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c      | 88 +++++++++++++++++++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h      |  3 +
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c   | 19 ++++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h   |  3 +
+ .../gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h  |  2 +
+ .../drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c  | 33 ++++++-
+ 6 files changed, 146 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 8c24735b6b8456db4bb27ac546b6c63eb0760729..229499feba0e8efcd1c1f0b45d904f9fbe48f08b 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -17,7 +17,9 @@
+ #include <drm/drm_crtc.h>
+ #include <drm/drm_flip_work.h>
+ #include <drm/drm_framebuffer.h>
++#include <drm/drm_bridge.h>
+ #include <drm/drm_mode.h>
++#include <drm/drm_panel.h>
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_rect.h>
+ #include <drm/drm_vblank.h>
+@@ -939,6 +941,8 @@ static void dpu_crtc_atomic_begin(struct drm_crtc *crtc,
+ 	 */
+ }
+ 
++static struct drm_panel *dpu_crtc_panel(const struct drm_crtc_state *crtc_state);
++
+ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
+ 		struct drm_atomic_commit *state)
+ {
+@@ -984,6 +988,29 @@ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
+ 	/* update performance setting before crtc kickoff */
+ 	dpu_core_perf_crtc_update(crtc, 1);
+ 
++	/*
++	 * After the perf update: with msm.dpu_idle_release the bandwidth vote
++	 * is 0 between frames, and the panel command is a DSI DMA read.
++	 */
++	if (cstate->panel_switch_mode) {
++		struct drm_panel *panel = dpu_crtc_panel(crtc->state);
++		struct drm_encoder *enc;
++		int ret;
++
++		cstate->panel_switch_mode = false;
++		/* vblank timestamps follow the new refresh */
++		drm_calc_timestamping_constants(crtc, &crtc->state->adjusted_mode);
++		ret = drm_panel_switch_mode(panel, &crtc->state->adjusted_mode);
++		/* the tear check follows the panel's new TE rate */
++		drm_for_each_encoder_mask(enc, crtc->dev, crtc->state->encoder_mask)
++			dpu_encoder_switch_mode(enc, &crtc->state->adjusted_mode);
++		if (ret)
++			DPU_ERROR("crtc%d: panel did not switch to %d Hz: %d\n",
++				  crtc->base.id,
++				  drm_mode_vrefresh(&crtc->state->adjusted_mode), ret);
++	}
++
++
+ 	/*
+ 	 * Final plane updates: Give each plane a chance to complete all
+ 	 *                      required writes/flushing before crtc's "flush
+@@ -1169,6 +1196,7 @@ static struct drm_crtc_state *dpu_crtc_duplicate_state(struct drm_crtc *crtc)
+ 
+ 	/* duplicate base helper */
+ 	__drm_atomic_helper_crtc_duplicate_state(crtc, &cstate->base);
++	cstate->panel_switch_mode = false;
+ 
+ 	return &cstate->base;
+ }
+@@ -1564,6 +1592,64 @@ int dpu_crtc_check_mode_changed(struct drm_crtc_state *old_crtc_state,
+ 	return 0;
+ }
+ 
++/*
++ * Refresh changes without a mode-set: a panel that changes its own refresh
++ * (drm_panel_funcs.switch_mode) between modes that differ only in vertical
++ * blanking needs no new DSI clock, and the tear check (vsync counter from
++ * vtotal x refresh) stays the same.  A full mode-set blanks the panel for a
++ * frame or two.  Off by default, under test.
++ */
++static bool seamless_refresh;
++module_param(seamless_refresh, bool, 0644);
++MODULE_PARM_DESC(seamless_refresh,
++		 "Change the refresh rate without a mode-set where the panel can (default: off, under test)");
++
++static struct drm_panel *dpu_crtc_panel(const struct drm_crtc_state *crtc_state)
++{
++	struct drm_encoder *enc;
++
++	drm_for_each_encoder_mask(enc, crtc_state->crtc->dev, crtc_state->encoder_mask) {
++		struct drm_bridge *bridge = drm_bridge_chain_get_last_bridge(enc);
++		struct drm_panel *panel = NULL;
++
++		if (bridge) {
++			panel = drm_panel_bridge_get_panel(bridge);
++			drm_bridge_put(bridge);
++		}
++		if (panel)
++			return panel;
++	}
++	return NULL;
++}
++
++static void dpu_crtc_check_seamless(struct drm_crtc *crtc,
++				    struct drm_atomic_commit *state,
++				    struct drm_crtc_state *crtc_state)
++{
++	struct drm_crtc_state *old = drm_atomic_get_old_crtc_state(state, crtc);
++	struct drm_panel *panel;
++
++	if (!READ_ONCE(seamless_refresh) || !crtc_state->enable)
++		return;
++	panel = dpu_crtc_panel(crtc_state);
++	if (!panel)
++		return;
++	if (drm_atomic_crtc_needs_modeset(crtc_state) && old->active &&
++	    crtc_state->active && !crtc_state->active_changed &&
++	    !crtc_state->connectors_changed &&
++	    old->encoder_mask == crtc_state->encoder_mask &&
++	    drm_panel_can_switch_mode(panel, &old->mode, &crtc_state->mode)) {
++		DRM_DEBUG_ATOMIC("crtc%d: %d -> %d Hz without a mode-set\n",
++				 crtc->base.id, drm_mode_vrefresh(&old->mode),
++				 drm_mode_vrefresh(&crtc_state->mode));
++		crtc_state->mode_changed = false;
++		to_dpu_crtc_state(crtc_state)->panel_switch_mode = true;
++	} else if (drm_atomic_crtc_needs_modeset(crtc_state) && crtc_state->active) {
++		/* a full mode-set: the panel still needs the mode's refresh */
++		to_dpu_crtc_state(crtc_state)->panel_switch_mode = true;
++	}
++}
++
+ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
+ 		struct drm_atomic_commit *state)
+ {
+@@ -1579,6 +1665,8 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
+ 
+ 	bool needs_dirtyfb = dpu_crtc_needs_dirtyfb(crtc_state);
+ 
++	dpu_crtc_check_seamless(crtc, state, crtc_state);
++
+ 	/* don't reallocate resources if only ACTIVE has beeen changed */
+ 	if (crtc_state->mode_changed || crtc_state->connectors_changed) {
+ 		rc = dpu_crtc_assign_resources(crtc, crtc_state);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+index 6eaba5696e8e6bd1246a9895c4c8714ca6589b10..f356530757f29c9dc30f28c379347d05b95408f8 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+@@ -208,6 +208,9 @@ struct dpu_crtc {
+ struct dpu_crtc_state {
+ 	struct drm_crtc_state base;
+ 
++	/* tell the panel the mode (seamless refresh change or a mode-set) */
++	bool panel_switch_mode;
++
+ 	bool bw_control;
+ 	bool bw_split_vote;
+ 	struct drm_rect lm_bounds[CRTC_DUAL_MIXERS];
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index 0a6be69a3e83b4341f239af54617e9c51b3842a6..bd3dfa0f22e0f0a58ddec4922421092e081a4efd 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -2149,6 +2149,25 @@ void dpu_encoder_start_frame_done_timer(struct drm_encoder *drm_enc)
+  *	(i.e. ctl flush and start) immediately.
+  * @drm_enc:	encoder pointer
+  */
++/**
++ * dpu_encoder_switch_mode - follow a refresh change made without a mode-set
++ * @drm_enc: encoder
++ * @mode: the new mode (same clock and active size, other vertical blanking)
++ */
++void dpu_encoder_switch_mode(struct drm_encoder *drm_enc,
++			     const struct drm_display_mode *mode)
++{
++	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
++	unsigned int i;
++
++	for (i = 0; i < dpu_enc->num_phys_encs; i++) {
++		struct dpu_encoder_phys *phys = dpu_enc->phys_encs[i];
++
++		if (phys && phys->ops.switch_mode)
++			phys->ops.switch_mode(phys, mode);
++	}
++}
++
+ void dpu_encoder_kickoff(struct drm_encoder *drm_enc)
+ {
+ 	struct dpu_encoder_virt *dpu_enc;
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+index 4942097e7613791f3bea03e2bac5a9a4c32ae8d4..75a1573564a4af11b5a2dfb14f5fda981eece5fe 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+@@ -50,6 +50,9 @@ void dpu_encoder_trigger_kickoff_pending(struct drm_encoder *encoder);
+ 
+ void dpu_encoder_kickoff(struct drm_encoder *encoder);
+ 
++void dpu_encoder_switch_mode(struct drm_encoder *encoder,
++			     const struct drm_display_mode *mode);
++
+ int dpu_encoder_vsync_time(struct drm_encoder *drm_enc, ktime_t *wakeup_time);
+ 
+ int dpu_encoder_wait_for_commit_done(struct drm_encoder *drm_encoder);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
+index 61b22d9494546885db609efa156222792af73d2a..c94312344ce33b3569428e5e46894ab5e4a2b0d0 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
+@@ -113,6 +113,8 @@ struct dpu_encoder_phys_ops {
+ 	void (*restore)(struct dpu_encoder_phys *phys);
+ 	int (*get_line_count)(struct dpu_encoder_phys *phys);
+ 	int (*get_frame_count)(struct dpu_encoder_phys *phys);
++	void (*switch_mode)(struct dpu_encoder_phys *phys,
++			    const struct drm_display_mode *mode);
+ 	void (*prepare_wb_job)(struct dpu_encoder_phys *phys_enc,
+ 			struct drm_writeback_job *job);
+ 	void (*cleanup_wb_job)(struct dpu_encoder_phys *phys_enc,
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+index e9f99a23864d2cc6a41e111c5ca9add5c6b4b40c..5007f25aaa2b9b4968a8f1aa8760f5cc296c7bd2 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+@@ -214,6 +214,19 @@ static int _dpu_encoder_phys_cmd_handle_ppdone_timeout(
+ 	return -ETIMEDOUT;
+ }
+ 
++/*
++ * A frame waits for the panel's TE before it is sent: at a low refresh rate
++ * (10 Hz: up to 100 ms) longer than KICKOFF_TIMEOUT_MS, which then failed the
++ * kickoff and stalled the display.  Two frames and a margin, 84 ms at least.
++ */
++static u32 dpu_encoder_phys_cmd_kickoff_timeout(struct dpu_encoder_phys *phys_enc)
++{
++	int hz = drm_mode_vrefresh(&phys_enc->cached_mode);
++	u32 frames = hz > 0 ? 2 * DIV_ROUND_UP(1000, hz) + 20 : 0;
++
++	return max_t(u32, KICKOFF_TIMEOUT_MS, frames);
++}
++
+ static int _dpu_encoder_phys_cmd_wait_for_idle(
+ 		struct dpu_encoder_phys *phys_enc)
+ {
+@@ -224,7 +237,7 @@ static int _dpu_encoder_phys_cmd_wait_for_idle(
+ 
+ 	wait_info.wq = &phys_enc->pending_kickoff_wq;
+ 	wait_info.atomic_cnt = &phys_enc->pending_kickoff_cnt;
+-	wait_info.timeout_ms = KICKOFF_TIMEOUT_MS;
++	wait_info.timeout_ms = dpu_encoder_phys_cmd_kickoff_timeout(phys_enc);
+ 
+ 	ret = dpu_encoder_helper_wait_for_irq(phys_enc,
+ 			phys_enc->irq[INTR_IDX_PINGPONG],
+@@ -651,7 +664,7 @@ static int _dpu_encoder_phys_cmd_wait_for_ctl_start(
+ 
+ 	wait_info.wq = &phys_enc->pending_kickoff_wq;
+ 	wait_info.atomic_cnt = &phys_enc->pending_ctlstart_cnt;
+-	wait_info.timeout_ms = KICKOFF_TIMEOUT_MS;
++	wait_info.timeout_ms = dpu_encoder_phys_cmd_kickoff_timeout(phys_enc);
+ 
+ 	ret = dpu_encoder_helper_wait_for_irq(phys_enc,
+ 			phys_enc->irq[INTR_IDX_CTL_START],
+@@ -711,6 +724,21 @@ static void dpu_encoder_phys_cmd_trigger_start(
+ 	dpu_encoder_helper_trigger_start(phys_enc);
+ }
+ 
++/*
++ * A refresh change without a mode-set (msm.seamless_refresh): the panel's TE
++ * now comes at the new rate, and the tear check must follow, or the host
++ * writes into the panel's memory while it is being read (flickering patches
++ * on moving content).  vsync_count is unchanged (vtotal x refresh is), but
++ * the sync window grows with vtotal.
++ */
++static void dpu_encoder_phys_cmd_switch_mode(struct dpu_encoder_phys *phys_enc,
++					     const struct drm_display_mode *mode)
++{
++	phys_enc->cached_mode = *mode;
++	if (phys_enc->enable_state == DPU_ENC_ENABLED)
++		dpu_encoder_phys_cmd_tearcheck_config(phys_enc);
++}
++
+ static void dpu_encoder_phys_cmd_init_ops(
+ 		struct dpu_encoder_phys_ops *ops)
+ {
+@@ -730,6 +758,7 @@ static void dpu_encoder_phys_cmd_init_ops(
+ 	ops->prepare_idle_pc = dpu_encoder_phys_cmd_prepare_idle_pc;
+ 	ops->handle_post_kickoff = dpu_encoder_phys_cmd_handle_post_kickoff;
+ 	ops->get_line_count = dpu_encoder_phys_cmd_get_line_count;
++	ops->switch_mode = dpu_encoder_phys_cmd_switch_mode;
+ }
+ 
+ /**

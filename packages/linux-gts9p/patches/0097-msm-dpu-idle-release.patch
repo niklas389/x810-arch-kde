@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] msm-dpu-idle-release
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus 200e349 kernel/patches/msm-dpu-idle-release.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c | 90 ++++++++++++++++++-
+ 1 file changed, 87 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
+index 9fa55904dba1a440a9e9ae22bf6fe0fedf79059c..e8cc37309742abc76210a2078300116dbef1af42 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
+@@ -16,6 +16,7 @@
+ #include "dpu_trace.h"
+ #include "dpu_crtc.h"
+ #include "dpu_core_perf.h"
++#include "dpu_encoder.h"
+ 
+ /**
+  * enum dpu_perf_mode - performance tuning mode
+@@ -244,6 +245,75 @@ static int _dpu_core_perf_crtc_update_bus(struct dpu_kms *kms,
+ 	return ret;
+ }
+ 
++/*
++ * Command-mode panels keep the last frame themselves: between commits the
++ * DPU fetches nothing.  With dpu_idle_release, once the last pending frame
++ * is done drop the CRTC's bandwidth vote and the core clock to its lowest
++ * OPP (and with it the MMCX corner); the next commit's
++ * dpu_core_perf_crtc_update() raises both again before the kickoff.  Video
++ * mode is untouched (frame done never leaves it idle).
++ */
++static bool dpu_idle_release;
++module_param(dpu_idle_release, bool, 0644);
++MODULE_PARM_DESC(dpu_idle_release,
++		 "Drop DPU bandwidth and core clock while a command-mode display is idle (default: off, under test)");
++
++/*
++ * The aggregate behind _dpu_core_perf_crtc_update_bus() reads each CRTC's
++ * committed state (new_perf), not cur_perf, so it would vote the idle
++ * CRTC's bandwidth again: vote only for the other enabled CRTCs.
++ */
++static void dpu_core_perf_idle_bus(struct dpu_kms *kms, struct drm_crtc *crtc)
++{
++	enum dpu_crtc_client_type type = dpu_crtc_get_client_type(crtc);
++	struct dpu_crtc_state *cstate;
++	struct drm_crtc *tmp;
++	u64 bw = 0;
++	u32 avg_bw, peak_bw = 0;
++	int i;
++
++	if (!kms->num_paths)
++		return;
++	drm_for_each_crtc(tmp, crtc->dev) {
++		if (tmp == crtc || !tmp->enabled ||
++		    dpu_crtc_get_client_type(tmp) != type)
++			continue;
++		cstate = to_dpu_crtc_state(tmp->state);
++		peak_bw = max(peak_bw, (u32)cstate->new_perf.max_per_pipe_ib);
++		bw += cstate->new_perf.bw_ctl;
++	}
++	avg_bw = div_u64(bw, 1000) / kms->num_paths;
++	for (i = 0; i < kms->num_paths; i++)
++		icc_set_bw(kms->path[i], avg_bw, peak_bw);
++}
++
++/* Only command-mode encoders: a video-mode panel fetches every frame. */
++static bool dpu_core_perf_cmd_only(struct drm_crtc *crtc)
++{
++	struct drm_encoder *encoder;
++
++	drm_for_each_encoder_mask(encoder, crtc->dev, crtc->state->encoder_mask)
++		if (dpu_encoder_get_intf_mode(encoder) != INTF_MODE_CMD)
++			return false;
++	return true;
++}
++
++static void dpu_core_perf_idle_clk(struct dpu_kms *kms, struct dpu_crtc *dpu_crtc)
++{
++	unsigned long rate = 0;
++	struct dev_pm_opp *opp;
++
++	opp = dev_pm_opp_find_freq_ceil(&kms->pdev->dev, &rate);
++	if (IS_ERR(opp))
++		return;
++	dev_pm_opp_put(opp);
++	if (dev_pm_opp_set_rate(&kms->pdev->dev, rate))
++		return;
++	kms->perf.core_clk_rate = rate;
++	/* The next commit compares against this: raise again then. */
++	dpu_crtc->cur_perf.core_clk_rate = 0;
++}
++
+ /**
+  * dpu_core_perf_crtc_release_bw() - request zero bandwidth
+  * @crtc: pointer to a crtc
+@@ -265,15 +335,29 @@ void dpu_core_perf_crtc_release_bw(struct drm_crtc *crtc)
+ 	kms = _dpu_crtc_get_kms(crtc);
+ 	dpu_crtc = to_dpu_crtc(crtc);
+ 
+-	if (atomic_dec_return(&kms->bandwidth_ref) > 0)
++	/*
++	 * bandwidth_ref is also taken by every atomic check, including test-only
++	 * ones that never become a frame, so it does not come back to zero on a
++	 * running desktop; with dpu_idle_release a command-mode CRTC whose last
++	 * pending frame is done releases regardless.
++	 */
++	if (atomic_dec_return(&kms->bandwidth_ref) > 0 &&
++	    !(READ_ONCE(dpu_idle_release) && dpu_core_perf_cmd_only(crtc)))
+ 		return;
+ 
+ 	/* Release the bandwidth */
+-	if (kms->perf.enable_bw_release) {
++	if (kms->perf.enable_bw_release || READ_ONCE(dpu_idle_release)) {
+ 		trace_dpu_cmd_release_bw(crtc->base.id);
+ 		DRM_DEBUG_ATOMIC("Release BW crtc=%d\n", crtc->base.id);
+ 		dpu_crtc->cur_perf.bw_ctl = 0;
+-		_dpu_core_perf_crtc_update_bus(kms, crtc);
++		if (READ_ONCE(dpu_idle_release) &&
++		    kms->perf.perf_tune.mode == DPU_PERF_MODE_NORMAL)
++			dpu_core_perf_idle_bus(kms, crtc);
++		else
++			_dpu_core_perf_crtc_update_bus(kms, crtc);
++		if (READ_ONCE(dpu_idle_release) &&
++		    kms->perf.perf_tune.mode == DPU_PERF_MODE_NORMAL)
++			dpu_core_perf_idle_clk(kms, dpu_crtc);
+ 	}
+ }
+ 

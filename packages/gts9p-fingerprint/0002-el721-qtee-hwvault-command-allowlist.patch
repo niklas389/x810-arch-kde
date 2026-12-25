@@ -1,0 +1,58 @@
+el721-qtee: send only allowlisted, read-only HwVault commands
+
+The HwVault trusted app also accepts commands that write or delete
+credentials, write the lock-screen (Weaver) store, update or reset the secure
+element, and one that locks its key material irreversibly. Every command from
+this file goes through hwvault_send(): refuse there anything that is not on
+the read-only allowlist of docs/FINGERPRINT-TODO.md, before it reaches
+TrustZone. Applies on top of 0001.
+
+--- a/packaging/libfprint/el721-qtee.c
++++ b/packaging/libfprint/el721-qtee.c
+@@ -847,6 +847,32 @@
+   out[3] = value;
+ }
+ 
++/* The HwVault TA also takes commands that write or delete credentials, update
++ * the secure element's firmware, reset it, or lock its key material for good.
++ * hwvault_send() is the only way a command reaches the TA from this file, and
++ * it sends nothing but the read-only commands below. Do not extend this list
++ * without the handler's decompilation: docs/FINGERPRINT-TODO.md. */
++static gboolean
++hwvault_command_allowed (guint32 command)
++{
++  switch (command)
++    {
++    case 0x2714U: /* SIGN_GET */
++    case 0x2715U: /* VERIFY_GET */
++    case 0x2760U: /* KV1_GET_RAMDON */
++    case 0x2762U: /* KV1_GET_CRED */
++    case 0x2774U: /* KV2_TEST_I2C */
++    case 0x2775U: /* KV2_GET_INFO */
++    case 0x2778U: /* KV2_GET_APP_INFO */
++    case 0x277bU: /* KV2_INIT */
++    case 0x277cU: /* KV2_DEINIT */
++    case 0x277dU: /* KV2_GET_SAKM_PROVISION_STATUS */
++      return TRUE;
++    default:
++      return FALSE;
++    }
++}
++
+ static gboolean
+ hwvault_send (struct qcomtee_object *vault, const guint8 *request,
+               gsize request_size, guint8 *output, GError **error)
+@@ -859,6 +885,13 @@
+   int transport;
+   guint i;
+ 
++  if (request_size < 4 || !hwvault_command_allowed (get_u32 (request, 0)))
++    {
++      g_set_error (error, EL721_ERROR, 1,
++                   "HwVault command 0x%x is not on the read-only allowlist: not sent",
++                   request_size < 4 ? 0U : get_u32 (request, 0));
++      return FALSE;
++    }
+   if (request_size > HWVAULT_WIRE_SIZE)
+     {
+       g_set_error_literal (error, EL721_ERROR, 1,

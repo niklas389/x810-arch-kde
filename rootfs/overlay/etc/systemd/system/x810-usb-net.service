@@ -1,0 +1,15 @@
+[Unit]
+Description=USB network gadget (ssh to 10.66.0.1)
+After=sys-kernel-config.mount
+Requires=sys-kernel-config.mount
+ConditionPathExists=!/etc/x810/no-usb-net
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/x810/usb-net
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

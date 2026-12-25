@@ -2,8 +2,8 @@
 # Repacks the signed RPMs of kat1ewolf/fedora-galaxy-tab-s9-plus; hashes were
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=galaxy-companion-gts9p
-pkgver=1.0.1.151
-pkgrel=1
+pkgver=1.1.0.166
+pkgrel=23
 pkgdesc="Galaxy Companion: S Pen, battery, dual boot and fingerprint settings for Galaxy tablets"
 arch=('any')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
@@ -13,17 +13,80 @@ provides=('galaxy-companion')
 conflicts=('galaxy-companion')
 options=('!strip' '!debug' '!zipman')
 _base=https://github.com/kat1ewolf/gts9p-fedora-packages/releases/download/fedora-45-aarch64
-source=("$_base/galaxy-companion-1.0.1-151.git63fb2a0.fc45.noarch.rpm")
-noextract=('galaxy-companion-1.0.1-151.git63fb2a0.fc45.noarch.rpm')
-sha256sums=('c8a5ff60baaa82429e2af962f5dd019225a4eb66c9fb809b21e558860a3bff64')
+install=galaxy-companion-gts9p.install
+source=("$_base/galaxy-companion-1.1.0-166.gitebfd48b.fc45.noarch.rpm"
+        'fingerprint-overlay-plasma.patch'
+        'gts9p_lottie.py')
+noextract=('galaxy-companion-1.1.0-166.gitebfd48b.fc45.noarch.rpm')
+sha256sums=('b98cbe0ed3c913710f8f63ca634fa7c4025be9e61ae61296a9c0b87e9a921d68'
+            'SKIP'
+            'SKIP')
 
 package() {
   local r
   for r in "${noextract[@]}"; do bsdtar -xf "$srcdir/$r" -C "$pkgdir"; done
-  # Fedora is lib64; Arch has /usr/lib64 -> lib
+  # Fedora is lib64; Arch Linux ARM has only /usr/lib
   if [ -d "$pkgdir/usr/lib64" ]; then cp -a "$pkgdir/usr/lib64/." "$pkgdir/usr/lib/"; rm -r "$pkgdir/usr/lib64"; fi
   rm -rf "$pkgdir/usr/lib/.build-id"
+  # The fingerprint target under Plasma: nothing of it is animated by KWin
+  # (mapped empty, never unmapped while it shows something), it also shows
+  # above the lock screen (kde_lockscreen_overlay_v1), and darken the
+  # rest of the screen only by as much as
+  # the panel gets brighter, as One UI does, instead of painting it black.
+  patch -d "$pkgdir" -Np1 < "$srcdir/fingerprint-overlay-plasma.patch"
+  # Draws Android's animated symbols, if the owner put them in
+  # /etc/gts9p-fingerprint-animations (none are packaged).
+  install -m644 "$srcdir/gts9p_lottie.py" "$pkgdir/usr/lib/galaxy-companion/galaxy_companion/"
+  # Fedora's library directory: Arch has /usr/lib only.  With the wrong path
+  # the fingerprint target preloads nothing and finds "no layer-shell".
+  sed -i 's|/usr/lib64/libgtk4-layer-shell.so.0|/usr/lib/libgtk4-layer-shell.so.0|' \
+    "$pkgdir/usr/libexec/galaxy-companion-fingerprint-overlay"
+  grep -q '"/usr/lib/libgtk4-layer-shell.so.0"' "$pkgdir/usr/libexec/galaxy-companion-fingerprint-overlay"
+  ! grep -rIl '/usr/lib64/' "$pkgdir/usr/libexec" "$pkgdir/usr/lib/galaxy-companion"
+  # On GNOME the shell extension starts the hardware service.  On Plasma
+  # nothing did until Galaxy Companion was opened once, so after a start the
+  # lock screen had no fingerprint target and the button actions were off.
+  # Start it with the graphical session (after Plasma has handed its
+  # environment to systemd: the overlay it starts needs WAYLAND_DISPLAY).
+  install -d "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
+  ln -s ../galaxy-companion-hardware.service \
+    "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/galaxy-companion-hardware.service"
+  install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/user/galaxy-companion-hardware.service.d/10-plasma.conf" <<'UNIT'
+[Unit]
+After=graphical-session-pre.target plasma-kwin_wayland.service
+PartOf=graphical-session.target
+
+[Service]
+# KWin hands WAYLAND_DISPLAY to systemd a moment after it starts.  Started
+# before that, the service had no display to give the overlay ("this
+# compositor has no layer-shell").  Each command gets the environment of the
+# moment it is started, so waiting here is enough.
+ExecStartPre=/bin/sh -c 'i=0; while [ $i -lt 150 ] && ! systemctl --user show-environment | grep -q "^WAYLAND_DISPLAY="; do sleep 0.2; i=$((i+1)); done'
+UNIT
+  # The hardware service asked for the system bus anew for every pulse to
+  # the fingerprint target broker and kept no reference: the connection
+  # closed after each call, and the broker withdraws a lease whose owner
+  # left the bus.  The target was "visible" for milliseconds and the reader
+  # never lit (seen on the tablet, docs/STATUS.md 2026-12-25).  Keep it.
+  local api="$pkgdir/usr/lib/galaxy-companion/galaxy_companion/api.py"
+  [ "$(grep -c '^            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)$' "$api")" = 1 ]
+  sed -i 's/^            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)$/            bus = self._system_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)/' "$api"
+  # A new overlay at most every two seconds, not ten: one that had just ended
+  # made the target late by up to that long.
+  [ "$(grep -c '^    RETRY_US = 10_000_000$' "$api")" = 1 ]
+  sed -i 's/^    RETRY_US = 10_000_000$/    RETRY_US = 2_000_000/' "$api"
+  grep -q 'self._system_bus = Gio.bus_get_sync' "$api"
   find "$pkgdir" -name __pycache__ -type d -prune -exec rm -rf {} +
   # Fedora/Debian updaters do not apply; gnome-mimeapps is GNOME's.
   rm -rf "$pkgdir"/etc/xdg/gnome-mimeapps.list "$pkgdir"/usr/lib/systemd/user/galaxy-companion-update-check.*
+  # The idle refresh-rate service talks to Mutter only, and its drop-in would
+  # start it with every graphical session.
+  [ -f "$pkgdir/usr/lib/systemd/user/galaxy-companion-idle-refresh.service" ]
+  rm "$pkgdir"/usr/lib/systemd/user/galaxy-companion-idle-refresh.service \
+    "$pkgdir"/usr/lib/systemd/user/graphical-session.target.d/50-galaxy-companion-idle-refresh.conf \
+    "$pkgdir"/usr/libexec/galaxy-companion-idle-refresh
+  # The GTK window stays for other desktops; Plasma shows galaxy-companion-kde.
+  local d=$pkgdir/usr/share/applications/io.github.agcarbajo.GalaxyCompanion.desktop
+  grep -q '^\[Desktop Entry\]$' "$d" && ! grep -q '^NotShowIn=' "$d"
+  sed -i 's/^\[Desktop Entry\]$/[Desktop Entry]\nNotShowIn=KDE;/' "$d"
 }

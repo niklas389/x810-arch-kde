@@ -1,0 +1,13 @@
+post_install() {
+  systemctl enable gts9p-display-calibration.service 2>/dev/null || :
+  cat <<'EOF'
+gts9p-display-calibration: the profile is built at the next start, or now with
+  systemctl start gts9p-display-calibration.service
+Nothing changes on screen until, inside Plasma,
+  gts9p-display-calibration on        (back: gts9p-display-calibration off)
+EOF
+}
+
+pre_remove() {
+  systemctl disable gts9p-display-calibration.service 2>/dev/null || :
+}

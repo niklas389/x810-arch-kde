@@ -1,28 +1,54 @@
 # SPDX-License-Identifier: MIT
-# Repacks the signed RPMs of kat1ewolf/fedora-galaxy-tab-s9-plus; hashes were
-# taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
+# Our own kernel for the SM-X810: mainline Linux plus the series in patches/,
+# cross-compiled outside makepkg and packaged here.
+#
+#   tools/build-kernel-series.sh WORKDIR     kernel, device tree, modules
+#   tools/bundle-kernel.sh WORKDIR/out       boot images -> work/kernel-series
+#   tools/build-packages.sh OUT linux-gts9p  this package
+#
+# The package takes the bundle from the checkout (X810_REPO, /x810 in the
+# builder); it does not compile.  gts9p-kernel-install is upstream's
+# (kat1ewolf/fedora-galaxy-tab-s9-plus, packaging/gts9p-kernel, MIT).
 pkgname=linux-gts9p
-pkgver=7.2.9.931
-pkgrel=1
+pkgver=7.4.0
+pkgrel=5
 pkgdesc="Mainline kernel, modules and Android boot set for the Galaxy Tab S9+ Wi-Fi (SM-X810)"
 arch=('aarch64')
-url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
-license=('custom')
-depends=('coreutils' 'util-linux' 'systemd')
+url='https://github.com/niklas389/x810-arch-kde'
+license=('GPL-2.0-only')
+depends=('coreutils' 'util-linux' 'systemd' 'kmod')
 provides=('linux' 'WIREGUARD-MODULE')
 conflicts=('linux-aarch64')
 options=('!strip' '!debug' '!zipman')
 install=linux-gts9p.install
-_base=https://github.com/kat1ewolf/gts9p-fedora-packages/releases/download/fedora-45-aarch64
-source=("$_base/gts9p-kernel-7.2.9-931.gitaee26e6.k3f998b15.fc45.aarch64.rpm")
-noextract=('gts9p-kernel-7.2.9-931.gitaee26e6.k3f998b15.fc45.aarch64.rpm')
-sha256sums=('8e0dda579823ad834a3519230b4ce443081962aee4fa7485c23d17b187c75b1b')
+source=('gts9p-kernel-install')
+sha256sums=('SKIP')
+_repo=${X810_REPO:-/x810}
+_bundle=${X810_KERNEL_BUNDLE:-$_repo/work/kernel-series}
+_kver=$pkgver-x810
 
 package() {
-  local r
-  for r in "${noextract[@]}"; do bsdtar -xf "$srcdir/$r" -C "$pkgdir"; done
-  # Fedora is lib64; Arch has /usr/lib64 -> lib
-  if [ -d "$pkgdir/usr/lib64" ]; then cp -a "$pkgdir/usr/lib64/." "$pkgdir/usr/lib/"; rm -r "$pkgdir/usr/lib64"; fi
-  rm -rf "$pkgdir/usr/lib/.build-id"
-  find "$pkgdir" -name __pycache__ -type d -prune -exec rm -rf {} +
+  local mods=$_bundle/usr/lib/modules/$_kver
+  [ "$(cat "$_bundle/kernel.release" 2>/dev/null)" = "$_kver" ] ||
+    { echo "no bundle of $_kver in $_bundle (tools/bundle-kernel.sh)" >&2; return 1; }
+  (cd "$mods/android" && sha256sum -c --quiet SHA256SUMS)
+  for i in boot init_boot vendor_boot dtbo; do
+    grep -q " $i.img\$" "$mods/android/SHA256SUMS" || { echo "SHA256SUMS lacks $i.img" >&2; return 1; }
+  done
+  # TrustZone owns the K250A bus on One UI 8/9 firmware: its driver resets the
+  # tablet.  The series does not contain it; make sure nothing brought it back.
+  if find "$mods" -name 'snvm.ko*' | grep -q .; then echo "snvm.ko in the bundle" >&2; return 1; fi
+  if grep -qE '^CONFIG_(STAR_K250A|SEC_SNVM)' "$_bundle/config"; then echo "K250A driver configured" >&2; return 1; fi
+  [ -f "$mods/updates/gts9p_k250a_power.ko" ] || { echo "gts9p_k250a_power.ko is missing" >&2; return 1; }
+
+  install -d "$pkgdir/usr/lib/modules"
+  cp -r --no-preserve=ownership "$mods" "$pkgdir/usr/lib/modules/$_kver"
+  rm -f "$pkgdir/usr/lib/modules/$_kver/build" "$pkgdir/usr/lib/modules/$_kver/source"
+  install -Dm644 "$_bundle/config" "$pkgdir/usr/lib/modules/$_kver/config"
+  install -Dm755 "$srcdir/gts9p-kernel-install" "$pkgdir/usr/libexec/gts9p-kernel-install"
+  install -Dm644 /dev/stdin "$pkgdir/usr/lib/modprobe.d/gts9p-arch-k250a.conf" <<'EOC'
+# The K250A bus belongs to TrustZone on One UI 8/9 firmware: never load its driver.
+blacklist snvm
+install snvm /usr/bin/false
+EOC
 }

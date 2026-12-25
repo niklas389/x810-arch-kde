@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] usb: dwc3: qcom: suspend the glue again when the core fails
+ to runtime resume
+
+dwc3_qcom_runtime_resume() turns the glue's clocks and interconnects on
+and then resumes the core.  When the core fails (a PHY that does not
+initialise, for example) the PM core leaves the device suspended and
+retries on the next request, but the glue stayed resumed: its clocks kept
+running and no runtime suspend would come to turn them off.
+
+Put the glue back into its suspended state, so a failed resume leaves
+nothing behind and the next attempt starts from the same point.
+---
+ drivers/usb/dwc3/dwc3-qcom.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/dwc3/dwc3-qcom.c b/drivers/usb/dwc3/dwc3-qcom.c
+index b5e413f7637fb1f0262e43f2a0e2fe7666d00e8d..8f6fecbf0823437e9637513cf02735a12b86c353 100644
+--- a/drivers/usb/dwc3/dwc3-qcom.c
++++ b/drivers/usb/dwc3/dwc3-qcom.c
+@@ -1001,9 +1001,19 @@ static int dwc3_qcom_runtime_resume(struct device *dev)
+ 		return ret;
+ 
+ 	ret = dwc3_runtime_resume(&qcom->dwc);
++	if (ret) {
++		/*
++		 * The PM core leaves the device suspended and will call this
++		 * again: put the glue back to sleep too, or its clocks and
++		 * interconnects stay on with no suspend to turn them off.
++		 */
++		dwc3_qcom_suspend(qcom, true);
++		return ret;
++	}
++
+ 	dwc3_qcom_undefer_mux(qcom);
+ 
+-	return ret;
++	return 0;
+ }
+ 
+ static int dwc3_qcom_runtime_idle(struct device *dev)

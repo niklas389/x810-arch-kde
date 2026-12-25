@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] hi847-libcamera-compliance
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/hi847-libcamera-compliance.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+
+[x810, rebase to v7.4: the pad operations set_fmt, get_selection and
+set_selection take a new argument "const struct v4l2_subdev_client_info
+*ci" in v7.4; added it (unused) to hi847_get_selection(), which this patch
+introduces. No functional change.]
+---
+ drivers/media/i2c/hi847.c | 40 ++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 39 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/hi847.c b/drivers/media/i2c/hi847.c
+index b5f3f9df98dcb3ab3d50ef1bc4da74f9eb31aa69..5f5e1a96ee21279be00b0800883679c78b461099 100644
+--- a/drivers/media/i2c/hi847.c
++++ b/drivers/media/i2c/hi847.c
+@@ -2486,11 +2486,12 @@ static const struct v4l2_ctrl_ops hi847_ctrl_ops = {
+ static int hi847_init_controls(struct hi847 *hi847)
+ {
+ 	struct v4l2_ctrl_handler *ctrl_hdlr;
++	struct v4l2_fwnode_device_properties props;
+ 	s64 exposure_max, h_blank;
+ 	int ret;
+ 
+ 	ctrl_hdlr = &hi847->ctrl_handler;
+-	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 8);
++	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 10);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -2546,6 +2547,15 @@ static int hi847_init_controls(struct hi847 *hi847)
+ 	hi847->vflip = v4l2_ctrl_new_std(ctrl_hdlr, &hi847_ctrl_ops,
+ 					 V4L2_CID_VFLIP, 0, 1, 1, 0);
+ 
++	/* Export the DT rotation and front/back location to libcamera. */
++	ret = v4l2_fwnode_device_parse(hi847->dev, &props);
++	if (ret)
++		return ret;
++	ret = v4l2_ctrl_new_fwnode_properties(ctrl_hdlr,
++					       &hi847_ctrl_ops, &props);
++	if (ret)
++		return ret;
++
+ 	if (ctrl_hdlr->error)
+ 		return ctrl_hdlr->error;
+ 
+@@ -2747,11 +2757,39 @@ static int hi847_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
+ 	return 0;
+ }
+ 
++static int hi847_get_selection(struct v4l2_subdev *sd,
++			       const struct v4l2_subdev_client_info *ci,
++			       struct v4l2_subdev_state *state,
++			       struct v4l2_subdev_selection *selection)
++{
++	struct hi847 *hi847 = to_hi847(sd);
++
++	if (selection->pad)
++		return -EINVAL;
++
++	switch (selection->target) {
++	case V4L2_SEL_TGT_CROP:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++		mutex_lock(&hi847->mutex);
++		selection->r.left = 0;
++		selection->r.top = 0;
++		selection->r.width = hi847->cur_mode->width;
++		selection->r.height = hi847->cur_mode->height;
++		mutex_unlock(&hi847->mutex);
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
+ static const struct v4l2_subdev_video_ops hi847_video_ops = {
+ 	.s_stream = hi847_set_stream,
+ };
+ 
+ static const struct v4l2_subdev_pad_ops hi847_pad_ops = {
++	.get_selection = hi847_get_selection,
+ 	.set_fmt = hi847_set_format,
+ 	.get_fmt = hi847_get_format,
+ 	.enum_mbus_code = hi847_enum_mbus_code,

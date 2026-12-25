@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm/dpu: dither the 8 bpc output while the picture is
+ darkened
+
+A picture darkened in the mixer (drm_panel_dim_sync) showed its gradients
+as stripes of changing colour on the tablet.  The darkening multiplies
+the picture by 0.3 at a usual brightness and by less than 0.1 at the
+lowest; the mixer does that with 10 bits a component, but its output is
+then cut to the panel's 8, where the 256 steps of the picture have 77 or
+20 values left, and red, green and blue step at different places.
+
+The PINGPONG block can reduce to 8 bits with an ordered dither, which
+keeps the steps in between as a pattern: its depth register knows 6, 7
+and 8 bits.  Mainline uses it for 6 bpc panels only.  Qualcomm's driver
+programs it for every frame with what user space configures and
+switches it off only for a 10 bpc output (_sde_encoder_setup_dither,
+called from sde_encoder_prepare_for_kickoff).
+
+Do the same for an 8 bpc DSI output, in the frame of the darkening and
+until the frame without it: msm.dpu_dither 1, the default.  0 switches
+it off, 2 dithers always, which also serves a 10-bit framebuffer.  The
+registers are written between the wait for the frame before and the
+start of the frame, as downstream does, for every frame that is to be
+dithered; without the darkening, at 0 and 1, nothing is written.
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c    |  4 +-
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c | 69 +++++++++++++++++++--
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h |  2 +
+ 3 files changed, 69 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 7d6cd8d213e865b8ed0e782491dacd7ae5fa3ebc..6e0d37c468b494cf6489f01e43b0adfdaacd6c8d 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1278,8 +1278,10 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
+ 		 * If so, it may delay and flush at an irq event (e.g. ppdone)
+ 		 */
+ 		drm_for_each_encoder_mask(encoder, crtc->dev,
+-				crtc->state->encoder_mask)
++				crtc->state->encoder_mask) {
+ 			dpu_encoder_prepare_for_kickoff(encoder);
++			dpu_encoder_set_dither(encoder, cstate->dim_alpha);
++		}
+ 
+ 		dpu_vbif_clear_errors(dpu_kms);
+ 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index 5c23d2b3ad192a087381593633980f89b64c2265..af00b7348782d1fc0da90e70c2586acb38cd4fec 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -135,6 +135,7 @@ enum dpu_enc_rc_states {
+  * @cur_slave:		As above but for the slave encoder.
+  * @hw_pp:		Handle to the pingpong blocks used for the display. No.
+  *			pingpong blocks can be different than num_phys_encs.
++ * @dither_8bpc:	dpu_encoder_set_dither() has the 8 bpc output dithered
+  * @hw_cwb:		Handle to the CWB muxes used for concurrent writeback
+  *			display. Number of CWB muxes can be different than
+  *			num_phys_encs.
+@@ -183,6 +184,7 @@ struct dpu_encoder_virt {
+ 	struct dpu_encoder_phys *cur_master;
+ 	struct dpu_encoder_phys *cur_slave;
+ 	struct dpu_hw_pingpong *hw_pp[MAX_CHANNELS_PER_ENC];
++	bool dither_8bpc;
+ 	struct dpu_hw_cwb *hw_cwb[MAX_CWB_PER_ENC];
+ 	struct dpu_hw_dsc *hw_dsc[MAX_CHANNELS_PER_ENC];
+ 
+@@ -393,10 +395,11 @@ static void _dpu_encoder_setup_dither(struct dpu_hw_pingpong *hw_pp, unsigned bp
+ 
+ 	switch (bpc) {
+ 	case 6:
+-		dither_cfg.c0_bitdepth = 6;
+-		dither_cfg.c1_bitdepth = 6;
+-		dither_cfg.c2_bitdepth = 6;
+-		dither_cfg.c3_bitdepth = 6;
++	case 8:
++		dither_cfg.c0_bitdepth = bpc;
++		dither_cfg.c1_bitdepth = bpc;
++		dither_cfg.c2_bitdepth = bpc;
++		dither_cfg.c3_bitdepth = bpc;
+ 		dither_cfg.temporal_en = 0;
+ 		break;
+ 	default:
+@@ -1304,11 +1307,67 @@ static void _dpu_encoder_virt_enable_helper(struct drm_encoder *drm_enc)
+ 		for (i = 0; i < MAX_CHANNELS_PER_ENC; i++) {
+ 			if (!dpu_enc->hw_pp[i])
+ 				continue;
+-			_dpu_encoder_setup_dither(dpu_enc->hw_pp[i], bpc);
++			/* 8 bpc: off here, see dpu_encoder_set_dither() */
++			_dpu_encoder_setup_dither(dpu_enc->hw_pp[i],
++						  bpc == 6 ? bpc : 0);
+ 		}
+ 	}
+ }
+ 
++/*
++ * The mixers blend with 10 bits a component, and what leaves them is cut
++ * to the 8 of the panel.  For a picture as it was drawn that loses nothing.
++ * A picture darkened in the mixer (drm_panel_dim_sync()) has its 256 steps
++ * within the lowest third or less of the range, though, and keeps only as
++ * many of them as there are 8-bit values there: gradients turn into stripes,
++ * each colour channel's at other places.  The PINGPONG block can reduce to 8
++ * bits with an ordered dither instead, which keeps the steps in between as
++ * patterns; Qualcomm's driver does that for every output but a 10 bpc one,
++ * with what user space configures (_sde_encoder_setup_dither).
++ *
++ * 0: never; 1: while the picture is darkened; 2: always.
++ */
++static int dpu_dither = 1;
++module_param(dpu_dither, int, 0644);
++MODULE_PARM_DESC(dpu_dither,
++		 "Dither a DSI panel's 8 bpc output: 0 never, 1 while the picture is darkened for the fingerprint reader (default), 2 always");
++
++/**
++ * dpu_encoder_set_dither - dither the output of an 8 bpc DSI panel, or not
++ * @drm_enc: encoder
++ * @darkened: the frame about to be started is darkened in the mixer
++ *
++ * Between dpu_encoder_prepare_for_kickoff() and dpu_encoder_kickoff(): no
++ * frame is on its way then, and the block is powered.  Written again for
++ * every frame that wants it, as a power collapse or
++ * _dpu_encoder_virt_enable_helper() may have switched it off in between.
++ * Nothing is written for an encoder this has never switched it on for.
++ */
++void dpu_encoder_set_dither(struct drm_encoder *drm_enc, bool darkened)
++{
++	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
++	int mode = READ_ONCE(dpu_dither);
++	bool want = mode >= 2 || (mode == 1 && darkened);
++	unsigned int bpc, i;
++
++	if (!want && !dpu_enc->dither_8bpc)
++		return;
++	if (dpu_enc->disp_info.intf_type != INTF_DSI || !dpu_enc->connector)
++		return;
++
++	bpc = dpu_enc->dsc ? dpu_enc->dsc->bits_per_component :
++			     dpu_enc->connector->display_info.bpc;
++	if (bpc != 8)
++		return;
++
++	for (i = 0; i < MAX_CHANNELS_PER_ENC; i++) {
++		if (dpu_enc->hw_pp[i])
++			_dpu_encoder_setup_dither(dpu_enc->hw_pp[i],
++						  want ? 8 : 0);
++	}
++	dpu_enc->dither_8bpc = want;
++}
++
+ /**
+  * dpu_encoder_virt_runtime_resume - pm runtime resume the encoder configs
+  * @drm_enc:	encoder pointer
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+index 3427c7b11fcb5e032e4d628803aae3dacf924516..e65a8c2c155ed3d09bd34fed01bf16a9a7f987dc 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+@@ -53,6 +53,8 @@ void dpu_encoder_kickoff(struct drm_encoder *encoder);
+ void dpu_encoder_switch_mode(struct drm_encoder *encoder,
+ 			     const struct drm_display_mode *mode);
+ 
++void dpu_encoder_set_dither(struct drm_encoder *encoder, bool darkened);
++
+ int dpu_encoder_wait_for_vsync(struct drm_encoder *encoder, unsigned int count,
+ 			       ktime_t *vsync);
+ 

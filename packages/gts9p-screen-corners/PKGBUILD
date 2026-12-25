@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+# Rounded screen corners for the Galaxy Tab S9+ under Plasma (Wayland): four
+# masks on the compositor's overlay layer, drawn by a small QML program.
+pkgname=gts9p-screen-corners
+pkgver=0.1.0
+pkgrel=6
+pkgdesc="Rounded corners for the Galaxy Tab S9+ screen under Plasma"
+arch=('any')
+url='https://github.com/niklas389/x810-arch-kde'
+license=('MIT')
+depends=('qt6-declarative' 'layer-shell-qt')
+source=('screen-corners.qml' 'gts9p-screen-corners.service')
+sha256sums=('SKIP' 'SKIP')
+
+package() {
+  install -Dm644 "$srcdir/screen-corners.qml" "$pkgdir/usr/share/gts9p-screen-corners/screen-corners.qml"
+  install -Dm644 "$srcdir/gts9p-screen-corners.service" "$pkgdir/usr/lib/systemd/user/gts9p-screen-corners.service"
+  # Started with every graphical session (the unit has no [Install] section:
+  # "systemctl --user mask" switches it off for one user).
+  install -d "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
+  ln -s ../gts9p-screen-corners.service "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/gts9p-screen-corners.service"
+}

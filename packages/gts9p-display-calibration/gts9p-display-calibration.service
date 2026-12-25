@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Build the panel's colour profile from Samsung's tuning on this tablet
+ConditionPathExists=!/var/lib/gts9p-display/panel-natural.icc
+ConditionPathExists=|/var/lib/gts9u-boot-sets/android/vendor_boot.img
+ConditionPathExists=|/dev/disk/by-partlabel/vendor_boot
+RequiresMountsFor=/var/lib
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gts9p-display-calibration-build build /var/lib/gts9p-display/panel-natural.icc
+TimeoutStartSec=120
+# Reads the saved boot set (or the partition); writes one file.
+ProtectSystem=strict
+ReadWritePaths=/var/lib
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

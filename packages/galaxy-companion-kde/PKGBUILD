@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT
+# The Kirigami window of this repository (companion-kde/) over upstream's
+# Galaxy Companion logic.  It is taken from the checkout, which the builder
+# has at /x810 (docs/BUILDING.md); X810_REPO names another place.
+pkgname=galaxy-companion-kde
+pkgver=0.3.0
+pkgrel=1
+pkgdesc="Galaxy Companion for KDE Plasma: S Pen, battery, sound, dual boot and fingerprint settings"
+arch=('any')
+url='https://github.com/niklas389/x810-arch-kde'
+license=('MIT')
+depends=('galaxy-companion-gts9p>=1.1.0.166-1' 'python' 'pyside6' 'qt6-declarative' 'kirigami' 'kirigami-addons'
+         'qqc2-desktop-style' 'breeze-icons' 'python-gobject' 'glib2' 'dconf' 'polkit')
+optdepends=('gts9p-display-calibration: Vivid/Natural screen colours on the System page')
+options=('!strip' '!debug' '!zipman')
+_repo=${X810_REPO:-/x810}
+
+package() {
+  local from=$_repo/companion-kde
+  [ -f "$from/galaxy_companion_kde/__init__.py" ] || { echo "no checkout at $_repo" >&2; return 1; }
+  grep -qx "VERSION = \"$pkgver\"" "$from/galaxy_companion_kde/__init__.py" ||
+    { echo "pkgver is not the VERSION of companion-kde" >&2; return 1; }
+  install -Dm755 "$from/galaxy-companion-kde" "$pkgdir/usr/bin/galaxy-companion-kde"
+  install -Dm644 -t "$pkgdir/usr/lib/galaxy-companion-kde/galaxy_companion_kde" \
+    "$from"/galaxy_companion_kde/*.py
+  install -Dm644 -t "$pkgdir/usr/share/galaxy-companion-kde/qml" "$from"/qml/*.qml
+  install -Dm644 -t "$pkgdir/usr/share/applications" "$from/galaxy-companion-kde.desktop"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" "$_repo/LICENSE"
+}

@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] unpark-pcie0-pipe-mux
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/unpark-pcie0-pipe-mux.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-pcie.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c b/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
+index 9016f814cd81b36611e7b8bbec77221873e15ef0..09a1276991b66fc148a2d374ef0e143c3c93b8c9 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
+@@ -5834,6 +5834,17 @@ static int qmp_pcie_power_on(struct phy *phy)
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * The GCC PIPE source muxes power up selecting the PHY output and no
++	 * mainline code switches them, but Samsung's X910 boot chain parks
++	 * PCIe0's mux on the XO reference (the register reads PHY_MUX_REF_SRC,
++	 * 19.2 MHz).  With the mux parked the MAC-PHY PIPE interface is dead and
++	 * the LTSSM never performs receiver detection, so the WCN7850 endpoint
++	 * is never found.  ULONG_MAX is the clk-regmap-phy-mux sentinel for
++	 * "select the PHY source", propagated by the branch's CLK_SET_RATE_PARENT.
++	 */
++	clk_set_rate(qmp->pipe_clks[0].clk, ULONG_MAX);
++
+ 	ret = reset_control_deassert(qmp->nocsr_reset);
+ 	if (ret) {
+ 		dev_err(qmp->dev, "no-csr reset deassert failed\n");

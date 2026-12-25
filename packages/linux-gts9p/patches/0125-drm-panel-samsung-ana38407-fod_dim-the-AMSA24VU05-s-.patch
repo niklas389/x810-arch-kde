@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/panel: samsung-ana38407: fod_dim: the AMSA24VU05's
+ luminance in the fingerprint mode
+
+The darkening was computed for 634 cd/m2 in the fingerprint mode.  That
+figure is from the panel data of the AMSA46AS02, where platform level
+385 is WRDISBV 1623.  The AMSA24VU05's own HBM_CANDELA_MAP has level 385
+at WRDISBV 1975 for 634 cd/m2 and gives 557 cd/m2 for the 1623 this
+driver sends to both panels.  So on the AMSA24VU05 the picture was
+darkened for a panel brighter than it is, and shown at 88 % of its
+luminance while the reader is lit.
+
+Scale what the darkening lets through for this panel's 557 cd/m2.  The
+level sent in the fingerprint mode stays as it is: reads work with it.
+---
+ .../gpu/drm/panel/panel-samsung-ana38407.c    | 30 ++++++++++++++++---
+ 1 file changed, 26 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index 828dd6176c16829a82e04eac1001fa60ede92d8c..ebd1fd8c737a1451409d2f4959fd1b9b51c36f97 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -47,11 +47,20 @@
+ /* One UI enrollment reports HBM platform level 385. Samsung's HBM table
+  * maps that to WRDISBV 1623 (634 cd/m2), not 2047 (900 cd/m2). Normal mode
+  * also uses 2047, but with a different luminance table (420 cd/m2).
++ *
++ * That is the table of the AMSA46AS02.  The AMSA24VU05's own
++ * (HBM_CANDELA_MAP of GTS9P_ANA38407_AMSA24VU05) has level 385 at WRDISBV
++ * 1975 for 634 cd/m2, and gives 557 cd/m2 for the 1623 sent here: see
++ * ana38407_desc.fod_pass_q10.
+  */
+ #define ANA38407_FOD_BRIGHTNESS		1623
+ #define ANA38407_FOD_WATCHDOG_MS	15000
+ #define ANA38407_FOD_SETTLE_MS		35
+-/* Luminance at ANA38407_MAX_BRIGHTNESS and in the fingerprint mode, cd/m2. */
++/*
++ * Luminance at ANA38407_MAX_BRIGHTNESS (both panels' NORMAL_CANDELA_MAP) and
++ * the one in the fingerprint mode that ana38407_fod_dim_pass is made for,
++ * cd/m2.
++ */
+ #define ANA38407_NORMAL_PEAK_NITS	420
+ #define ANA38407_FOD_NITS		634
+ 
+@@ -96,6 +105,12 @@ struct ana38407_desc {
+ 	u8 expected_id[3];
+ 	/* modes[0] also at the panel's lower refresh rates (ana38407_refresh) */
+ 	bool phs_rates;
++	/*
++	 * fod_dim: what this panel's luminance at ANA38407_FOD_BRIGHTNESS
++	 * makes of ana38407_fod_dim_pass, in 1/1024:
++	 * (ANA38407_FOD_NITS / luminance) ^ (1 / 2.2).  0: as the table.
++	 */
++	u16 fod_pass_q10;
+ };
+ 
+ struct ana38407 {
+@@ -943,6 +958,8 @@ static const struct ana38407_desc amsa24vu05_desc = {
+ 	.slice_height = 73,
+ 	.tsp_sync_b9_0e = false,
+ 	.phs_rates = true,
++	/* 557 cd/m2 at WRDISBV 1623 (HBM_CANDELA_MAP, platform level 338) */
++	.fod_pass_q10 = 1086,
+ 	/*
+ 	 * Revision E on the owner's X810 (XBL: lcd_id 0x800005).  The panel
+ 	 * data's "REVISION DtoZ" branches are the ones this driver sends.
+@@ -1151,6 +1168,9 @@ MODULE_PARM_DESC(fod_dim_vsyncs, "fod_dim: vertical syncs to wait for before the
+  * so with a gamma of 2.2:
+  *
+  *	round(255 x (level x 420 / (2047 x 634)) ^ (1 / 2.2))
++ *
++ * Samsung's NORMAL_CANDELA_MAP is that straight line to within 4 %: above
++ * it by 2 to 4 % from level 150 to 1000, on it at both ends.
+  */
+ static const u8 ana38407_fod_dim_pass[257] = {
+ 	  0,  17,  23,  28,  32,  35,  38,  41,  44,  46,  48,  51,
+@@ -1178,7 +1198,7 @@ static const u8 ana38407_fod_dim_pass[257] = {
+ };
+ 
+ /* The alpha of the black over the picture at a level. */
+-static u8 ana38407_fod_dim_alpha(u16 level)
++static u8 ana38407_fod_dim_alpha(struct ana38407 *ctx, u16 level)
+ {
+ 	unsigned int i, f, pass, alpha;
+ 
+@@ -1187,6 +1207,8 @@ static u8 ana38407_fod_dim_alpha(u16 level)
+ 	f = level & 7;
+ 	pass = (ana38407_fod_dim_pass[i] * (8 - f) +
+ 		ana38407_fod_dim_pass[i + 1] * f + 4) / 8;
++	if (ctx->desc->fod_pass_q10)
++		pass = min((pass * ctx->desc->fod_pass_q10 + 512) >> 10, 255u);
+ 	alpha = (255 - pass) * min(READ_ONCE(fod_dim_gain), 1000u) / 100;
+ 
+ 	return min(alpha, 255u);
+@@ -1328,7 +1350,7 @@ static int ana38407_fod_sync(struct ana38407 *ctx, bool enable)
+ 	mutex_lock(&ctx->lock);
+ 	frame_us = USEC_PER_SEC / ctx->refresh;
+ 	if (enable && ana38407_fod_dim_keep(ctx, &req.keep))
+-		req.alpha = ana38407_fod_dim_alpha(ctx->user_brightness);
++		req.alpha = ana38407_fod_dim_alpha(ctx, ctx->user_brightness);
+ 	mutex_unlock(&ctx->lock);
+ 
+ 	ret = drm_panel_dim_sync(&ctx->panel, &req);
+@@ -1501,7 +1523,7 @@ static ssize_t fod_dim_alpha_show(struct device *dev,
+ 	level = ctx->user_brightness;
+ 	mutex_unlock(&ctx->lock);
+ 
+-	return sysfs_emit(buf, "%u\n", ana38407_fod_dim_alpha(level));
++	return sysfs_emit(buf, "%u\n", ana38407_fod_dim_alpha(ctx, level));
+ }
+ 
+ /*

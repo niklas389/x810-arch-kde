@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] wcn6855-pwrseq-cold-reset
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/wcn6855-pwrseq-cold-reset.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/power/sequencing/pwrseq-qcom-wcn.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/power/sequencing/pwrseq-qcom-wcn.c b/drivers/power/sequencing/pwrseq-qcom-wcn.c
+index 7f00e557ba9f4054ed441eb2254ec61a0d65c126..cead892c1454b3edf165887adf32df67b6df9bbb 100644
+--- a/drivers/power/sequencing/pwrseq-qcom-wcn.c
++++ b/drivers/power/sequencing/pwrseq-qcom-wcn.c
+@@ -414,6 +414,12 @@ static const struct pwrseq_qcom_wcn_pdata pwrseq_wcn6855_of_data = {
+ 	.pwup_delay_ms = 50,
+ 	.gpio_enable_delay_ms = 5,
+ 	.targets = pwrseq_qcom_wcn6855_targets,
++	/*
++	 * Galaxy Tab S9+ (QCA6490): the bootloader and recovery hand Linux
++	 * WLAN_EN in whatever state they left it, like the WCN7850 on the
++	 * S9 Ultra.  Start the sequence from a driven-low pin.
++	 */
++	.cold_reset_wlan = true,
+ };
+ 
+ static const char *const pwrseq_wcn7850_vregs[] = {

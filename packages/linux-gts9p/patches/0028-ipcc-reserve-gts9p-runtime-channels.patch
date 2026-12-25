@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ipcc-reserve-gts9p-runtime-channels
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/ipcc-reserve-gts9p-runtime-channels.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/mailbox/qcom-ipcc.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/mailbox/qcom-ipcc.c b/drivers/mailbox/qcom-ipcc.c
+index 3823d249fcc16543ee03650976620625006945a6..1e331fd2c9774570518506417c12a13d9deb0262 100644
+--- a/drivers/mailbox/qcom-ipcc.c
++++ b/drivers/mailbox/qcom-ipcc.c
+@@ -245,8 +245,14 @@ static int qcom_ipcc_setup_mbox(struct qcom_ipcc *ipcc,
+ 		}
+ 	}
+ 
+-	/* Late-created SM-X910 DSP endpoints are absent from the initial DT. */
+-	if (of_machine_is_compatible("samsung,gts9uwifi"))
++	/*
++	 * Late-created SM-X910 DSP endpoints are absent from the initial DT.
++	 * The Galaxy Tab S9+ enables its CDSP and modem the same way, at
++	 * runtime: without spare channels the modem's GLINK edge cannot get
++	 * its mailbox (-EBUSY).
++	 */
++	if (of_machine_is_compatible("samsung,gts9uwifi") ||
++	    of_machine_is_compatible("samsung,gts9pwifi"))
+ 		ipcc->num_chans = max(ipcc->num_chans, 48);
+ 
+ 	/* If no clients are found, skip registering as a mbox controller */

@@ -1,0 +1,80 @@
+#!/usr/bin/python3
+"""Make pam_fprintd ask for "your finger", never for a named one.
+
+pam_fprintd is taken as built; its prompt names the enrolled finger ("Place
+your right index finger on the fingerprint reader").  No phone or tablet does
+that.  The texts go through gettext, so the message catalogues are rewritten:
+every prompt that names a finger gets the translation of the plain one, and an
+English catalogue is added that maps them to the plain English text.
+
+usage: generic-finger-prompt LOCALEDIR
+"""
+import gettext
+import os
+import subprocess
+import sys
+import tempfile
+
+HANDS = ("left", "right")
+FINGERS = ("thumb", "index finger", "middle finger", "ring finger", "little finger")
+# (named prompt, plain prompt) for every finger, verb and form of pam_fprintd
+FORMS = (
+    ("Place your {} on the fingerprint reader", "Place your finger on the fingerprint reader"),
+    ("Place your {} on %s", "Place your finger on %s"),
+    ("Swipe your {} across the fingerprint reader", "Swipe your finger across the fingerprint reader"),
+    ("Swipe your {} across %s", "Swipe your finger across %s"),
+)
+PAIRS = [(named.format(f"{hand} {finger}"), plain)
+         for named, plain in FORMS for hand in HANDS for finger in FINGERS]
+
+
+def quote(text):
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
+def write(path, entries):
+    """entries: {msgid: msgstr}, the header under the empty msgid."""
+    lines = []
+    for msgid, msgstr in entries.items():
+        if "\x04" in msgid:
+            context, msgid = msgid.split("\x04", 1)
+            lines.append("msgctxt " + quote(context))
+        lines += ["msgid " + quote(msgid), "msgstr " + quote(msgstr), ""]
+    with tempfile.NamedTemporaryFile("w", suffix=".po", encoding="utf-8") as po:
+        po.write("\n".join(lines))
+        po.flush()
+        subprocess.run(["msgfmt", "--check-format", "-o", path, po.name], check=True)
+
+
+def header(language):
+    return ("Project-Id-Version: fprintd\nLanguage: %s\nMIME-Version: 1.0\n"
+            "Content-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n" % language)
+
+
+def main(localedir):
+    done = 0
+    for language in sorted(os.listdir(localedir)):
+        path = os.path.join(localedir, language, "LC_MESSAGES", "fprintd.mo")
+        if not os.path.isfile(path):
+            continue
+        with open(path, "rb") as handle:
+            catalog = dict(gettext.GNUTranslations(handle)._catalog)
+        if any(not isinstance(key, str) for key in catalog):
+            sys.exit(f"{path}: plural forms, not handled")
+        catalog[""] = header(language)
+        for named, plain in PAIRS:
+            # An untranslated plain prompt is shown in English, so is this one.
+            catalog[named] = catalog.get(plain) or plain
+        write(path, catalog)
+        done += 1
+    if not done:
+        sys.exit(f"{localedir}: no fprintd catalogue found")
+    english = os.path.join(localedir, "en", "LC_MESSAGES", "fprintd.mo")
+    if os.path.exists(english):
+        sys.exit(f"{english}: exists, not expected")
+    os.makedirs(os.path.dirname(english))
+    write(english, {"": header("en"), **dict(PAIRS)})
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

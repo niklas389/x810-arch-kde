@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] phy: qcom: qmp-combo: do not power on the USB3 PHY in DP-only
+ mode
+
+In DP-only mode qmp_combo_com_init() keeps the USB3 PHY in reset, so
+qmp_combo_usb_power_on() waits for a PHYSTATUS that never comes and fails
+with -ETIMEDOUT.  qmp_combo_reconfigure_phy() knows this and skips the
+call, but qmp_combo_usb_init() and the orientation switch do not: a USB
+controller that initialises its PHY while a four-lane DisplayPort mode is
+selected (a dwc3 that resumes from runtime suspend, for example) fails to
+resume.
+
+Make the check in qmp_combo_usb_power_on() itself.  usb_init_count is
+still counted, so the mode change away from DP-only powers the USB3 PHY
+on, as it does today.
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-combo.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+index a63d5ff3ddab56ba0d40ba7521eae78caf629a95..49d6123a77546f6accd5b359c66d893108a259f0 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -4346,6 +4346,14 @@ static int qmp_combo_usb_power_on(struct phy *phy)
+ 	unsigned int val;
+ 	int ret;
+ 
++	/*
++	 * In DP-only mode the USB3 PHY is held in reset and would never report
++	 * ready.  It is powered on when the mode changes, see
++	 * qmp_combo_reconfigure_phy().
++	 */
++	if (qmp->qmpphy_mode == QMPPHY_MODE_DP_ONLY)
++		return 0;
++
+ 	if (qmp->qmpphy_mode == QMPPHY_MODE_USB4) {
+ 		pcs = qmp->usb4_pcs;
+ 		serdes = qmp->usb4_serdes;
+@@ -4523,8 +4531,7 @@ static int qmp_combo_reconfigure_phy(struct qmp_combo *qmp, enum qmpphy_mode new
+ 	/* Now everything's powered down, power up the right PHYs */
+ 	qmp_combo_com_init(qmp, true);
+ 
+-	if ((qmp->usb_init_count || qmp->usb4_init_count) &&
+-	    new_mode != QMPPHY_MODE_DP_ONLY)
++	if (qmp->usb_init_count || qmp->usb4_init_count)
+ 		qmp_combo_usb_power_on(qmp->usb_phy);
+ 
+ 	if ((new_mode == QMPPHY_MODE_USB3DP || new_mode == QMPPHY_MODE_DP_ONLY) &&

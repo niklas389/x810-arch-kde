@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Galaxy Tab S9 port (kat1ewolf/fedora-galaxy-tab-s9-plus)"
+ <port@fedora-galaxy-tab-s9-plus.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ipcc-mask-summary-during-suspend-gts9u
+
+Description in the patch file:
+
+    mailbox: qcom-ipcc: mask summary IRQ in SM-X910 suspend
+
+    The Samsung SM-X910 firmware returns from PSCI SYSTEM_SUSPEND whenever the
+    ADSP raises its SMP2P signal through the APSS IPCC frame.  Linux records no
+    wake IRQ because the IPCC summary handler is requested with IRQF_NO_SUSPEND;
+    ftrace shows IRQ 13 (ipcc_0) followed by IRQ 16 (smp2p-adsp) on the spurious
+    resume path.
+
+    Keep upstream behavior on other platforms.  On gts9uwifi, let the IRQ core
+    mask the IPCC summary interrupt during system suspend.  Pending DSP messages
+    remain in the IPCC receive registers and are dispatched after a legitimate
+    resume.
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/ipcc-mask-summary-during-suspend-gts9u.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/mailbox/qcom-ipcc.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/mailbox/qcom-ipcc.c b/drivers/mailbox/qcom-ipcc.c
+index 1e331fd2c9774570518506417c12a13d9deb0262..198c7bf48b2606ff914843f0c804a876793dffa2 100644
+--- a/drivers/mailbox/qcom-ipcc.c
++++ b/drivers/mailbox/qcom-ipcc.c
+@@ -297,6 +297,7 @@ static int qcom_ipcc_probe(struct platform_device *pdev)
+ {
+ 	struct qcom_ipcc *ipcc;
+ 	u32 config_value;
++	unsigned long irqflags = IRQF_TRIGGER_HIGH | IRQF_NO_THREAD;
+ 	int ret;
+ 
+ 	ipcc = devm_kzalloc_obj(&pdev->dev, *ipcc);
+@@ -334,9 +335,12 @@ static int qcom_ipcc_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_mbox;
+ 
++	/* Mask IPCC DSP traffic during SM-X910 system suspend. */
++	if (!of_machine_is_compatible("samsung,gts9uwifi"))
++		irqflags |= IRQF_NO_SUSPEND;
++
+ 	ret = devm_request_irq(&pdev->dev, ipcc->irq, qcom_ipcc_irq_fn,
+-			       IRQF_TRIGGER_HIGH | IRQF_NO_SUSPEND |
+-			       IRQF_NO_THREAD, dev_name(&pdev->dev), ipcc);
++			       irqflags, dev_name(&pdev->dev), ipcc);
+ 	if (ret < 0)
+ 		goto err_mbox;
+ 

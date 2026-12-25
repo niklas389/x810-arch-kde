@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/panel: samsung-ana38407: fod_dim: a table for the
+ AMSA24VU05, fitted on the tablet
+
+Computed for this panel's 557 cd/m2 in the fingerprint mode, the picture
+still got brighter while the reader was lit, and more so at a high level:
+no single fod_dim_gain was right.  On the tablet the picture stays as it
+is between a gain of 104 and 105 at level 308 and at 119 at level 1085
+(118 is a little too bright).
+
+Give each panel its own table instead of a factor on a common one, and
+make the AMSA24VU05's from a power of the level through these two points.
+It is a fit by eye on one tablet, not Samsung's data.  The alpha of the
+black changes from 234 to 234 at level 12, 160 to 167 at 308, 86 to 102
+at 1085 and 30 to 53 at 2047, with a gain of 100, which stands for the
+new table now.
+
+The AMSA46AS02 keeps its table.
+---
+ .../gpu/drm/panel/panel-samsung-ana38407.c    | 144 +++++++++++-------
+ 1 file changed, 93 insertions(+), 51 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index ebd1fd8c737a1451409d2f4959fd1b9b51c36f97..6a358485c48d13eb455326aa50aae0d683596fcd 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -51,14 +51,14 @@
+  * That is the table of the AMSA46AS02.  The AMSA24VU05's own
+  * (HBM_CANDELA_MAP of GTS9P_ANA38407_AMSA24VU05) has level 385 at WRDISBV
+  * 1975 for 634 cd/m2, and gives 557 cd/m2 for the 1623 sent here: see
+- * ana38407_desc.fod_pass_q10.
++ * amsa24vu05_fod_dim_pass.
+  */
+ #define ANA38407_FOD_BRIGHTNESS		1623
+ #define ANA38407_FOD_WATCHDOG_MS	15000
+ #define ANA38407_FOD_SETTLE_MS		35
+ /*
+  * Luminance at ANA38407_MAX_BRIGHTNESS (both panels' NORMAL_CANDELA_MAP) and
+- * the one in the fingerprint mode that ana38407_fod_dim_pass is made for,
++ * the one in the fingerprint mode that amsa46as02_fod_dim_pass is made for,
+  * cd/m2.
+  */
+ #define ANA38407_NORMAL_PEAK_NITS	420
+@@ -89,6 +89,91 @@
+  * the panel for a fix that does not work at this level.
+  */
+ 
++/* one entry per 8 levels, and one more to interpolate to */
++#define ANA38407_FOD_DIM_PASS_NUM	257
++
++/*
++ * What fod_dim has to let through, of 255, for the level / 8: the
++ * picture should keep the luminance it has at the level, taken as
++ * level / 2047 x ANA38407_NORMAL_PEAK_NITS, while the panel is at
++ * ANA38407_FOD_NITS.  The mixer blends encoded values as a compositor does,
++ * so with a gamma of 2.2:
++ *
++ *	round(255 x (level x 420 / (2047 x 634)) ^ (1 / 2.2))
++ *
++ * Samsung's NORMAL_CANDELA_MAP is that straight line to within 4 %: above
++ * it by 2 to 4 % from level 150 to 1000, on it at both ends.
++ */
++static const u8 amsa46as02_fod_dim_pass[ANA38407_FOD_DIM_PASS_NUM] = {
++	  0,  17,  23,  28,  32,  35,  38,  41,  44,  46,  48,  51,
++	 53,  55,  56,  58,  60,  62,  63,  65,  66,  68,  69,  71,
++	 72,  73,  75,  76,  77,  79,  80,  81,  82,  83,  84,  86,
++	 87,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,
++	 99, 100, 101, 102, 102, 103, 104, 105, 106, 107, 108, 109,
++	109, 110, 111, 112, 113, 113, 114, 115, 116, 117, 117, 118,
++	119, 120, 120, 121, 122, 123, 123, 124, 125, 125, 126, 127,
++	127, 128, 129, 130, 130, 131, 132, 132, 133, 133, 134, 135,
++	135, 136, 137, 137, 138, 139, 139, 140, 140, 141, 142, 142,
++	143, 143, 144, 145, 145, 146, 146, 147, 148, 148, 149, 149,
++	150, 150, 151, 152, 152, 153, 153, 154, 154, 155, 155, 156,
++	157, 157, 158, 158, 159, 159, 160, 160, 161, 161, 162, 162,
++	163, 163, 164, 164, 165, 165, 166, 166, 167, 167, 168, 168,
++	169, 169, 170, 170, 171, 171, 172, 172, 173, 173, 174, 174,
++	175, 175, 176, 176, 177, 177, 177, 178, 178, 179, 179, 180,
++	180, 181, 181, 182, 182, 182, 183, 183, 184, 184, 185, 185,
++	186, 186, 186, 187, 187, 188, 188, 189, 189, 189, 190, 190,
++	191, 191, 192, 192, 192, 193, 193, 194, 194, 195, 195, 195,
++	196, 196, 197, 197, 197, 198, 198, 199, 199, 199, 200, 200,
++	201, 201, 201, 202, 202, 203, 203, 203, 204, 204, 205, 205,
++	205, 206, 206, 207, 207, 207, 208, 208, 208, 209, 209, 210,
++	210, 210, 211, 211, 212,
++};
++
++/*
++ * The same for the AMSA24VU05, fitted by eye on one tablet.  This is not
++ * Samsung's data and not a measurement.  Computed as above for the 557 cd/m2
++ * of this panel's HBM_CANDELA_MAP the picture still got brighter while the
++ * reader was lit, more so at a high level.  With fod_dim_gain the owner of
++ * the tablet found the strengths between which the picture does not change:
++ *
++ *	level 308	a little brighter at 89, a little darker at 87
++ *	level 1085	a little brighter at 154, good at 153
++ *
++ * of 255 let through.  A power of the level through 88 and 153:
++ *
++ *	round(88 x (level / 308) ^ 0.4392)
++ *
++ * which is what a gamma of 2.28 and about 710 cd/m2 in the fingerprint mode
++ * would give.  Only the levels between the two points are backed by them.
++ * Below, the fit is within 1 of the computed value at the lowest level the
++ * desktop uses (12); at 2047 it lets 202 through where that was 225.  The
++ * first entry is for level 1, not 0: the picture is never all black.
++ */
++static const u8 amsa24vu05_fod_dim_pass[ANA38407_FOD_DIM_PASS_NUM] = {
++	  7,  18,  24,  29,  33,  36,  39,  42,  44,  46,  49,  51,
++	 53,  55,  56,  58,  60,  61,  63,  65,  66,  67,  69,  70,
++	 72,  73,  74,  75,  77,  78,  79,  80,  81,  82,  83,  84,
++	 85,  86,  87,  89,  89,  90,  91,  92,  93,  94,  95,  96,
++	 97,  98,  99, 100, 100, 101, 102, 103, 104, 105, 105, 106,
++	107, 108, 108, 109, 110, 111, 112, 112, 113, 114, 114, 115,
++	116, 117, 117, 118, 119, 119, 120, 121, 121, 122, 123, 123,
++	124, 125, 125, 126, 127, 127, 128, 128, 129, 130, 130, 131,
++	131, 132, 133, 133, 134, 134, 135, 136, 136, 137, 137, 138,
++	138, 139, 140, 140, 141, 141, 142, 142, 143, 143, 144, 144,
++	145, 146, 146, 147, 147, 148, 148, 149, 149, 150, 150, 151,
++	151, 152, 152, 153, 153, 154, 154, 155, 155, 156, 156, 157,
++	157, 158, 158, 159, 159, 159, 160, 160, 161, 161, 162, 162,
++	163, 163, 164, 164, 165, 165, 165, 166, 166, 167, 167, 168,
++	168, 169, 169, 169, 170, 170, 171, 171, 172, 172, 172, 173,
++	173, 174, 174, 175, 175, 175, 176, 176, 177, 177, 177, 178,
++	178, 179, 179, 179, 180, 180, 181, 181, 181, 182, 182, 183,
++	183, 183, 184, 184, 185, 185, 185, 186, 186, 187, 187, 187,
++	188, 188, 188, 189, 189, 190, 190, 190, 191, 191, 191, 192,
++	192, 193, 193, 193, 194, 194, 194, 195, 195, 196, 196, 196,
++	197, 197, 197, 198, 198, 198, 199, 199, 199, 200, 200, 200,
++	201, 201, 202, 202, 202,
++};
++
+ /* Per-panel data: everything else in this driver is shared by both panels. */
+ struct ana38407_desc {
+ 	const struct drm_display_mode *modes;
+@@ -105,12 +190,8 @@ struct ana38407_desc {
+ 	u8 expected_id[3];
+ 	/* modes[0] also at the panel's lower refresh rates (ana38407_refresh) */
+ 	bool phs_rates;
+-	/*
+-	 * fod_dim: what this panel's luminance at ANA38407_FOD_BRIGHTNESS
+-	 * makes of ana38407_fod_dim_pass, in 1/1024:
+-	 * (ANA38407_FOD_NITS / luminance) ^ (1 / 2.2).  0: as the table.
+-	 */
+-	u16 fod_pass_q10;
++	/* fod_dim: what to let through, ANA38407_FOD_DIM_PASS_NUM entries */
++	const u8 *fod_dim_pass;
+ };
+ 
+ struct ana38407 {
+@@ -941,6 +1022,7 @@ static const struct ana38407_desc amsa46as02_desc = {
+ 	.pic_height = 1848,
+ 	.slice_width = 1480,
+ 	.slice_height = 77,
++	.fod_dim_pass = amsa46as02_fod_dim_pass,
+ 	.tsp_sync_b9_0e = true,
+ 	/* Revision D, as read back by the bootloader (lcd_id=0x800004). */
+ 	.expected_id = { 0x80, 0x00, 0x04 },
+@@ -958,8 +1040,7 @@ static const struct ana38407_desc amsa24vu05_desc = {
+ 	.slice_height = 73,
+ 	.tsp_sync_b9_0e = false,
+ 	.phs_rates = true,
+-	/* 557 cd/m2 at WRDISBV 1623 (HBM_CANDELA_MAP, platform level 338) */
+-	.fod_pass_q10 = 1086,
++	.fod_dim_pass = amsa24vu05_fod_dim_pass,
+ 	/*
+ 	 * Revision E on the owner's X810 (XBL: lcd_id 0x800005).  The panel
+ 	 * data's "REVISION DtoZ" branches are the ones this driver sends.
+@@ -1160,55 +1241,16 @@ static unsigned int fod_dim_vsyncs = 2;
+ module_param(fod_dim_vsyncs, uint, 0644);
+ MODULE_PARM_DESC(fod_dim_vsyncs, "fod_dim: vertical syncs to wait for before the brightness command");
+ 
+-/*
+- * What the darkening has to let through, of 255, for the level / 8: the
+- * picture should keep the luminance it has at the level, taken as
+- * level / 2047 x ANA38407_NORMAL_PEAK_NITS, while the panel is at
+- * ANA38407_FOD_NITS.  The mixer blends encoded values as a compositor does,
+- * so with a gamma of 2.2:
+- *
+- *	round(255 x (level x 420 / (2047 x 634)) ^ (1 / 2.2))
+- *
+- * Samsung's NORMAL_CANDELA_MAP is that straight line to within 4 %: above
+- * it by 2 to 4 % from level 150 to 1000, on it at both ends.
+- */
+-static const u8 ana38407_fod_dim_pass[257] = {
+-	  0,  17,  23,  28,  32,  35,  38,  41,  44,  46,  48,  51,
+-	 53,  55,  56,  58,  60,  62,  63,  65,  66,  68,  69,  71,
+-	 72,  73,  75,  76,  77,  79,  80,  81,  82,  83,  84,  86,
+-	 87,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,
+-	 99, 100, 101, 102, 102, 103, 104, 105, 106, 107, 108, 109,
+-	109, 110, 111, 112, 113, 113, 114, 115, 116, 117, 117, 118,
+-	119, 120, 120, 121, 122, 123, 123, 124, 125, 125, 126, 127,
+-	127, 128, 129, 130, 130, 131, 132, 132, 133, 133, 134, 135,
+-	135, 136, 137, 137, 138, 139, 139, 140, 140, 141, 142, 142,
+-	143, 143, 144, 145, 145, 146, 146, 147, 148, 148, 149, 149,
+-	150, 150, 151, 152, 152, 153, 153, 154, 154, 155, 155, 156,
+-	157, 157, 158, 158, 159, 159, 160, 160, 161, 161, 162, 162,
+-	163, 163, 164, 164, 165, 165, 166, 166, 167, 167, 168, 168,
+-	169, 169, 170, 170, 171, 171, 172, 172, 173, 173, 174, 174,
+-	175, 175, 176, 176, 177, 177, 177, 178, 178, 179, 179, 180,
+-	180, 181, 181, 182, 182, 182, 183, 183, 184, 184, 185, 185,
+-	186, 186, 186, 187, 187, 188, 188, 189, 189, 189, 190, 190,
+-	191, 191, 192, 192, 192, 193, 193, 194, 194, 195, 195, 195,
+-	196, 196, 197, 197, 197, 198, 198, 199, 199, 199, 200, 200,
+-	201, 201, 201, 202, 202, 203, 203, 203, 204, 204, 205, 205,
+-	205, 206, 206, 207, 207, 207, 208, 208, 208, 209, 209, 210,
+-	210, 210, 211, 211, 212,
+-};
+-
+ /* The alpha of the black over the picture at a level. */
+ static u8 ana38407_fod_dim_alpha(struct ana38407 *ctx, u16 level)
+ {
++	const u8 *table = ctx->desc->fod_dim_pass;
+ 	unsigned int i, f, pass, alpha;
+ 
+ 	level = min_t(u16, level, ANA38407_MAX_BRIGHTNESS);
+ 	i = level >> 3;
+ 	f = level & 7;
+-	pass = (ana38407_fod_dim_pass[i] * (8 - f) +
+-		ana38407_fod_dim_pass[i + 1] * f + 4) / 8;
+-	if (ctx->desc->fod_pass_q10)
+-		pass = min((pass * ctx->desc->fod_pass_q10 + 512) >> 10, 255u);
++	pass = (table[i] * (8 - f) + table[i + 1] * f + 4) / 8;
+ 	alpha = (255 - pass) * min(READ_ONCE(fod_dim_gain), 1000u) / 100;
+ 
+ 	return min(alpha, 255u);

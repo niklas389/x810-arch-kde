@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SM-X910 postmarketOS port <gts9uwifi@example.com>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] msm-dp-allow-unresolved-usbc-bridge
+
+Description in the patch file:
+
+    drm/msm/dp: don't defer external DP for unresolved USB-C bridge
+
+    The SM-X910 routes DisplayPort through a QMP combo PHY and PS5169 Type-C
+    retimer to a usb-c-connector node.  The connector is not a DRM bridge, so the
+    transparent bridge chain ends in -EPROBE_DEFER.  Deferring the DP component
+    also prevents the shared MSM DRM component master and the unrelated internal
+    DSI panel from binding.
+
+    External DP already has complete detect, HPD, EDID and mode operations in the
+    MSM DP bridge.  Treat an unresolved optional downstream bridge like no
+    downstream bridge for external DP.  Keep eDP strict because its panel bridge
+    is mandatory.
+
+Origin: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6 kernel/patches/msm-dp-allow-unresolved-usbc-bridge.patch
+Licence: GPL-2.0-only (derivative work of Linux; see kernel/PROVENANCE.md there)
+---
+ drivers/gpu/drm/msm/dp/dp_display.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index c0c150e2c5758acea3a08a063231959f5397d066..4288e7183663bfe1b3363189f0af96878df84b1c 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -1091,7 +1091,8 @@ static int msm_dp_display_probe_tail(struct device *dev)
+ 	if (IS_ERR(dp->next_bridge)) {
+ 		ret = PTR_ERR(dp->next_bridge);
+ 		dp->next_bridge = NULL;
+-		if (dp->is_edp || ret != -ENODEV)
++		if (dp->is_edp ||
++		    (ret != -ENODEV && ret != -EPROBE_DEFER))
+ 			return ret;
+ 	}
+ 
