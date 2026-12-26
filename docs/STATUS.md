@@ -1963,6 +1963,15 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   tablet (`device descriptor read/64, error -110`, then -71); the tablet's
   controller stayed in `default` with no network. Power contract was fine.
   Longer sleeps with a monitor are not tested.
+- Read in other kernels for the reset (sources only, nothing tested yet):
+  - Samsung's DisplayPort driver holds a wakeup source (`secdp_ws`) from
+    monitor connect to disconnect: One UI does not enter system sleep with a
+    monitor, so there is no fix of theirs to copy.
+  - Qualcomm's drivers (LineageOS android_kernel_samsung_sm8550) switch
+    `gcc_usb3_phy_gdsc` off once the PHY's supplies are off, and first move
+    the USB pipe clock mux from the PHY to XO. We leave the GDSC on for
+    retention (patch gcc-sm8550-usb-gdsc-retention) with the supplies off,
+    and never move the mux. Suspects, NOT confirmed.
 - Both screens on (r26, owner): the 4K monitor solid blue, flickering when the
   tablet is touched. Our idle release (0097) set the shared display clock to
   200 MHz, the monitor needs 514. Fine with `dpu_idle_release` off; patch 0141.
