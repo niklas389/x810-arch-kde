@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# End the boot splash once the desktop draws.
+#
+# plymouth-quit only makes Plymouth let go of the display (see its drop-in):
+# its picture stays until KWin puts up its own.  Quitting earlier would show
+# the empty text console in between.
+n=0
+until pgrep -x kwin_wayland >/dev/null || [ $n -ge 60 ]; do
+	sleep 0.25; n=$((n + 1))
+done
+# KWin takes the display about a second after it starts.
+[ $n -ge 60 ] || sleep 3
+exec /usr/bin/plymouth quit --retain-splash

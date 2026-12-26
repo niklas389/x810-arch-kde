@@ -135,13 +135,17 @@ FormCard.FormCardPage {
             onToggled: Battery.setDoubleTap(checked)
         }
 
-        FormCard.FormSwitchDelegate {
+        FormCard.FormComboBoxDelegate {
+            // Our own texts: upstream has no translations for them.
             visible: Battery.features.wifiSleep
-            icon.name: "network-wireless-symbolic"
-            text: App.tr("Stay connected to Wi-Fi while asleep")
-            description: App.tr("Wi-Fi stays connected in sleep, so the tablet is back online at once when it wakes and can be woken over the network (Wake-on-LAN). Uses some battery. Starts working after the next sleep.")
-            checked: Battery.settings.wifiSleep
-            onToggled: Battery.setWifiSleep(checked)
+            text: "Wi-Fi while asleep"
+            description: Battery.settings.wifiSleep
+                ? "Wi-Fi stays connected in a low-power mode. The tablet is online at once when it wakes and can be woken over the network. Uses some battery."
+                : "Wi-Fi is switched off and connects again after waking up. Uses the least battery."
+            // In the order of setWifiSleep(): off, on.
+            model: ["Off (saves the most battery)", "Stay connected (low power)"]
+            currentIndex: Battery.settings.wifiSleep ? 1 : 0
+            onActivated: index => Battery.setWifiSleep(index === 1)
         }
     }
 

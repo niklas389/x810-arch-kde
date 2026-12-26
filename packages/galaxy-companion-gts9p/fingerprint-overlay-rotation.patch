@@ -1,0 +1,148 @@
+--- a/usr/libexec/galaxy-companion-fingerprint-overlay
++++ b/usr/libexec/galaxy-companion-fingerprint-overlay
+@@ -39,7 +39,7 @@
+ from galaxy_companion import device  # noqa: E402
+ from galaxy_companion import gts9p_lottie  # noqa: E402
+ from galaxy_companion.fingerprint_overlay import (  # noqa: E402
+-    Shade, compositor_transform, guess_transform, logical_rect)
++    Shade, compositor_transform, guess_transform, logical_rect, plasma_transform)
+ 
+ BUS = "io.github.agcarbajo.GalaxyCompanion.Hardware"
+ PATH = "/io/github/agcarbajo/GalaxyCompanion/Hardware"
+@@ -296,6 +296,10 @@
+         self.kernel_dim = None
+         self.kernel_round = False
+         self.placing = None
++        self.turned = None          # Plasma's word on the rotation
++        self.asking = False
++        self.ask_again = 0
++        self.layout_watch = None
+         self.panel_side = 156
+         self.follow_run = None
+         self.read_since = 0
+@@ -494,6 +498,7 @@
+             LayerShell.set_monitor(self.window, self.monitor)
+         self.area = Gtk.DrawingArea(hexpand=True, vexpand=True, can_target=False)
+         self.area.set_draw_func(self._draw)
++        self._watch_rotation()
+         self.window.set_child(self.area)
+         self.window.connect("realize", self._realized)
+ 
+@@ -509,12 +514,74 @@
+         self.area.queue_draw()
+         return GLib.SOURCE_REMOVE
+ 
++    # x810: upstream places the target once and knows Hyprland's and Sway's
++    # rotation only.  Plasma's comes from kscreen-doctor, in the background:
++    # it takes about 0.1 s and must not hold up the light.
++
++    def _watch_rotation(self):
++        if self.monitor is not None:
++            self.monitor.connect("notify::geometry", lambda *_a: self._turned())
++        # Turned upside down the size stays; KWin saves the layout then.
++        path = os.path.join(GLib.get_user_config_dir(), "kwinoutputconfig.json")
++        try:
++            self.layout_watch = Gio.File.new_for_path(path).monitor_file(
++                Gio.FileMonitorFlags.WATCH_MOVES, None)
++            self.layout_watch.connect("changed", lambda *_a: self._ask_rotation())
++        except GLib.Error as error:
++            log(f"rotation: {error.message}")
++        self._ask_rotation()
++
++    def _turned(self):
++        self.rect = None
++        self.area.queue_draw()
++        self._ask_rotation()
++
++    def _ask_rotation(self, tries=5):
++        if self.asking:
++            self.ask_again = tries
++            return
++        try:
++            process = Gio.Subprocess.new(
++                ["kscreen-doctor", "-j"],
++                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
++        except GLib.Error:          # not Plasma
++            return
++        self.asking = True
++        process.communicate_utf8_async(None, None, self._rotation_told, tries)
++
++    def _rotation_told(self, process, result, tries):
++        self.asking = False
++        try:
++            _ok, text, _err = process.communicate_utf8_finish(result)
++        except GLib.Error:
++            text = ""
++        geometry = self.monitor.get_geometry() if self.monitor else None
++        if geometry is None:
++            return
++        transform = plasma_transform(self.panel, self.monitor.get_connector() or "", text or "")
++        if transform is not None and self._fits(transform, geometry):
++            if transform != self.turned:
++                self.turned = transform
++                self.rect = None
++                self.area.queue_draw()
++        elif tries > 1:             # one of the two is still at the old rotation
++            GLib.timeout_add(150, lambda: self._ask_rotation(tries - 1))
++        if self.ask_again:
++            tries, self.ask_again = self.ask_again, 0
++            self._ask_rotation(tries)
++
++    def _fits(self, transform, geometry):
++        upright = (self.panel[0] < self.panel[1]) != bool(transform % 2)
++        return upright == (geometry.width < geometry.height)
++
+     def _place(self):
+         geometry = self.monitor.get_geometry() if self.monitor else None
+         if geometry is None:
+             return
+         size = (geometry.width, geometry.height)
+         transform = compositor_transform(self.monitor.get_connector() or "")
++        if transform is None and self.turned is not None and self._fits(self.turned, geometry):
++            transform = self.turned
+         if transform is None:
+             transform = guess_transform(self.panel, size)
+         self.rect = logical_rect(self.sensor, self.panel, transform, size)
+@@ -776,6 +843,7 @@
+         if active:
+             if not self.visible:
+                 self.visible = True
++                self._ask_rotation()
+                 self.call("SetTargetVisible", GLib.Variant("(b)", (True,)))
+         else:
+             if self.visible:
+--- a/usr/lib/galaxy-companion/galaxy_companion/fingerprint_overlay.py
++++ b/usr/lib/galaxy-companion/galaxy_companion/fingerprint_overlay.py
+@@ -77,6 +77,32 @@
+     return None
+ 
+ 
++# KScreen's Output.Rotation, as `kscreen-doctor -j` gives it: none, left,
++# inverted, right.  Left and right as seen on the tablet: the other way round
++# put the target on the opposite side in both upright positions.
++_KSCREEN_TRANSFORMS = {1: NORMAL, 2: ROTATE_270, 4: ROTATE_180, 8: ROTATE_90}
++
++
++def plasma_transform(panel, connector, text):
++    """The output's rotation from the output of `kscreen-doctor -j`, None when
++    it does not say.
++
++    Plasma's rotation counts from the mode the panel is driven with; the
++    profile's panel may stand upright where that mode lies (Tab S9+).
++    """
++    try:
++        for output in json.loads(text)["outputs"]:
++            if output["name"] != connector:
++                continue
++            mode = next(mode["size"] for mode in output["modes"]
++                        if mode["id"] == output["currentModeId"])
++            unrotated = guess_transform(panel, (mode["width"], mode["height"]))
++            return (unrotated + _KSCREEN_TRANSFORMS[output["rotation"]]) % 4
++    except (ValueError, KeyError, TypeError, StopIteration):
++        pass
++    return None
++
++
+ class Shade:
+     """The darkening handshake for one light request.
+ 

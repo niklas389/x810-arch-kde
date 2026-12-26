@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: af964beb5d5ccd28549fb5c63f9cb187b5091a91
+# tree: 546d395eee716fc3a02242db248d7ecf68b52745
 #
 # 1. Port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased from v7.2.9
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -156,3 +156,13 @@
 #
 # 12. Ours: the Bluetooth UART loses its interrupt in some suspends
 0130-serial-qcom-geni-handle-interrupts-until-shutdown-wh.patch
+#
+# 13. Ours: the bootloader's picture stays until the boot splash
+0131-drm-msm-carry-the-bootloader-s-picture-over-to-the-c.patch
+0132-drm-msm-drm-panel-samsung-ana38407-display-on-with-t.patch
+0133-drm-msm-drm-panel-samsung-ana38407-take-over-a-panel.patch
+# 14. Ours: Wi-Fi switched off in sleep, as a choice
+0134-PCI-qcom-let-the-SM8550-link-go-to-D3cold-in-system-.patch
+# 15. Ours: no noise between the bootloader's picture and Linux
+0135-iommu-arm-smmu-qcom-arm64-dts-sm8550-samsung-gts9pwi.patch
+0136-clk-qcom-dispcc-sm8550-don-t-park-the-display-clocks.patch

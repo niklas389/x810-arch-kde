@@ -1,0 +1,126 @@
+el721-qtee: close the K250A's bus once the credentials are restored
+
+KV2_INIT makes the HwVault trusted app open the I2C bus of the K250A secure
+element, and nothing closed it again. TrustZone's own clock vote for the bus
+is not visible to Linux; suspected of keeping the SoC out of CX collapse for
+the whole sleep (measured on the tablet: 24.5 of 25 s with SPSS and its
+daemons running, 0 s once the secure owner has run).
+
+Send KV2_DEINIT (0x277c, on the read-only allowlist) after the last KV1
+command. The element does not answer a second KV2_INIT without a power cycle,
+so the driver no longer repeats the restore when the owner's HwVault app,
+which stays loaded with the credentials, is found resident.
+Applies on top of 0004.
+
+--- a/packaging/libfprint/el721-qtee.c
++++ b/packaging/libfprint/el721-qtee.c
+@@ -204,7 +204,8 @@
+ 
+ static guint32 el721_probe_u32 (const gchar *name, guint32 fallback);
+ static gboolean el721_qtee_load_bds (El721Qtee *session, GError **error);
+-static gboolean el721_qtee_restore_hwvault (El721Qtee *session, GError **error);
++static gboolean el721_qtee_restore_hwvault (El721Qtee *session,
++                                            gboolean owner, GError **error);
+ 
+ static void
+ put_u64 (guint8 *buffer, gsize offset, guint64 value)
+@@ -781,7 +782,7 @@
+    * UI reconstructs that TA's in-memory context from authenticated K250A
+    * credentials on every service start; retain the restored TA for the whole
+    * libfprint session so the key remains available through EnrollDo. */
+-  if (!el721_qtee_restore_hwvault (session, error))
++  if (!el721_qtee_restore_hwvault (session, FALSE, error))
+     goto fail;
+   return session;
+ 
+@@ -1024,6 +1025,7 @@
+ #define HWVAULT_CMD_KV1_GET_RAMDON 0x2760U
+ #define HWVAULT_CMD_KV1_GET_CRED   0x2762U
+ #define HWVAULT_CMD_KV2_INIT       0x277bU
++#define HWVAULT_CMD_KV2_DEINIT     0x277cU
+ 
+ /* Scan a HwVault response (payload length at offset 4, TLVs from offset 8) for
+  * a bytes tag (0x02xxxxxx); report the status carried in int tag 0x01000001
+@@ -1107,6 +1109,32 @@
+   return TRUE;
+ }
+ 
++/* KV2_DEINIT: the TA closes its I2C bus to the K250A again.  While it is open,
++ * TrustZone keeps the SoC out of its deepest sleep state.  Not undone by
++ * another KV2_INIT: the element then answers only after its rail has been
++ * switched off and on, so this belongs after the last KV1 command of a boot. */
++static gboolean
++hwvault_kv2_deinit (struct qcomtee_object *vault, GError **error)
++{
++  g_autofree guint8 *request = g_malloc0 (HWVAULT_WIRE_SIZE);
++  g_autofree guint8 *response = g_malloc0 (HWVAULT_WIRE_SIZE);
++  guint32 status = G_MAXUINT32;
++
++  put_u32 (request, 0, HWVAULT_CMD_KV2_DEINIT);
++  put_u32 (request, 4, 0);
++  if (!hwvault_send (vault, request, 8, response, error))
++    return FALSE;
++  if (!hwvault_response_find (response, 0, NULL, NULL, &status, error))
++    return FALSE;
++  if (status != G_MAXUINT32 && status != 0)
++    {
++      g_set_error (error, EL721_ERROR, status,
++                   "HwVault KV2_DEINIT returned status %u", status);
++      return FALSE;
++    }
++  return TRUE;
++}
++
+ /* KV1_GET_RAMDON: the TA runs the CREATE_NONCE APDU on the secure element and
+  * returns the 32-byte nonce.  Drop-in for k250a_open_and_nonce(). */
+ static gboolean
+@@ -1298,7 +1326,8 @@
+ }
+ 
+ static gboolean
+-el721_qtee_restore_hwvault (El721Qtee *session, GError **error)
++el721_qtee_restore_hwvault (El721Qtee *session, gboolean owner,
++                            GError **error)
+ {
+   static const struct
+   {
+@@ -1327,6 +1356,13 @@
+         return FALSE;
+       session->hwvault_loaded_here = TRUE;
+     }
++  else if (!owner)
++    {
++      /* The secure owner keeps this TA loaded for the whole boot, with the
++       * credentials restored, and has closed the bus to the K250A. */
++      g_debug ("HwVault credentials were restored by the secure owner");
++      return TRUE;
++    }
+   /* One UI 9: bring up the TA's internal K250A I2C/GRDG stack once before the
+    * per-credential restores.  The KV1 commands self-initialise too, so a
+    * failure here is logged, not fatal. */
+@@ -1341,6 +1377,14 @@
+                                      credentials[i].index,
+                                      credentials[i].persistent, error))
+       goto fail;
++  if (owner)
++    {
++      g_autoptr (GError) deinit_error = NULL;
++      gboolean closed = hwvault_kv2_deinit (session->hwvault, &deinit_error);
++
++      g_print ("SECURE_K250A_BUS %s%s\n", closed ? "closed" : "still open: ",
++               closed ? "" : deinit_error ? deinit_error->message : "unknown");
++    }
+   g_debug ("HwVault K250A credentials cached; template encryption still requires EnrollDo validation");
+   return TRUE;
+ 
+--- a/packaging/libfprint/el721-secure-owner.c
++++ b/packaging/libfprint/el721-secure-owner.c
+@@ -152,7 +152,7 @@
+   };
+   memcpy (request + 4, parameters, sizeof parameters);
+   if (!qc_command (controller, request, 4 + sizeof parameters, FALSE)) goto finished;
+-  ready = el721_qtee_restore_hwvault (session, &error);
++  ready = el721_qtee_restore_hwvault (session, TRUE, &error);
+ finished:
+   g_print ("%s\n", ready ? "SECURE_READY" : "SECURE_FAILED");
+   if (error) g_printerr ("Secure startup: %s\n", error->message);

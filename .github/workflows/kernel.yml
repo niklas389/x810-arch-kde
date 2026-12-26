@@ -1,0 +1,105 @@
+# Builds the SM-X810 kernel from mainline Linux and packages/linux-gts9p/patches
+# with the same script as on the desk (tools/build-kernel-series.sh).
+#
+# The result is Image.gz, device tree and modules, not something to flash: the
+# boot images also need the tablet's own Bluetooth firmware, which is not in
+# this repository.  tools/bundle-kernel.sh makes them on the owner's computer.
+#
+# No secrets: every run makes its own key, signs its modules with it and
+# throws it away.  Modules of one run do not load on the kernel of another.
+name: Kernel
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'packages/linux-gts9p/**'
+      - 'tools/build-kernel-series.sh'
+      - '.github/workflows/kernel.yml'
+  pull_request:
+    paths: *paths
+  schedule:
+    - cron: '23 4 * * 1'   # Mondays: does the series still fit the newest releases?
+  workflow_dispatch:
+    inputs:
+      base_tag:
+        description: 'Try another release, e.g. v7.4.1 (empty: the pinned one)'
+        default: ''
+      debug:
+        description: 'Debug kernel (slow, no lockdown)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      builds: ${{ steps.plan.outputs.builds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_TAG: ${{ inputs.base_tag }}
+          DEBUG: ${{ inputs.debug }}
+        run: python3 -I tools/ci-kernel-plan.py >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.builds != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.builds) }}
+    name: ${{ matrix.name }}
+    permissions:
+      contents: read
+      id-token: write       # for the provenance statement
+      attestations: write
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Compiler and tools
+        run: |
+          pacman -Syu --noconfirm --needed git clang lld llvm bc bison flex perl \
+            python openssl pahole kmod zstd cpio libelf rsync
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        env:
+          X810_BASE_TAG: ${{ matrix.base_tag }}
+          X810_DEBUG: ${{ matrix.debug }}
+          # The runner's compiler is Arch's current one; a newer one may add options.
+          X810_ALLOW_CONFIG_DRIFT: '1'
+        run: tools/build-kernel-series.sh "$RUNNER_TEMP/kernel"
+      - name: Pack
+        run: |
+          cd "$RUNNER_TEMP/kernel/out"
+          [ ! -s config.drift ] || { echo '### Configuration changed'; echo '```'; cat config.drift; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          tar --sort=name --owner=0 --group=0 --numeric-owner -cf - . |
+            zstd -T0 -12 -o "$GITHUB_WORKSPACE/${{ matrix.artifact }}.tar.zst"
+          { echo "### $(cat kernel.release)"; echo '```'; cat SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Provenance
+        if: github.event_name == 'push' && !github.event.repository.private
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ matrix.artifact }}.tar.zst
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.tar.zst
+          retention-days: 30
+          compression-level: 0

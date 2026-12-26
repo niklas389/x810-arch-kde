@@ -21,6 +21,11 @@
 #       compile test; the installed set stays the same).
 #   X810_ALLOW_CONFIG_DRIFT=1  go on when "make olddefconfig" changes the
 #       configuration (another compiler version does that).
+#   X810_BASE_TAG  try the series on another release, e.g. v7.4.1 or v7.5-rc1.
+#       A test for the next update: the base is not pinned, patches may merge,
+#       the resulting tree is not compared and the configuration may change.
+#   X810_DEBUG=1  add packages/linux-gts9p/config-debug: a kernel with checks
+#       for locking and memory errors and without lockdown.  Slow, for tests.
 #   JOBS  parallel jobs, default: all processors.
 #
 # Needs: git, clang, lld, llvm, make, bc, bison, flex, perl, python3, openssl,
@@ -33,6 +38,14 @@ mainline_url=https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
 v4l2loopback_url=https://github.com/v4l2loopback/v4l2loopback.git
 v4l2loopback_commit=9ef83fb9bc88e8f841786753c362ac52c580defc
 dtb=qcom/sm8550-samsung-gts9pwifi.dtb
+pinned=1
+if [ -n "${X810_BASE_TAG:-}" ] && [ "$X810_BASE_TAG" != "$base_tag" ]; then
+	[[ $X810_BASE_TAG =~ ^v[0-9]+\.[0-9]+(\.[0-9]+|-rc[0-9]+)?$ ]] ||
+		{ echo "X810_BASE_TAG: not a kernel release: $X810_BASE_TAG" >&2; exit 1; }
+	base_tag=$X810_BASE_TAG pinned=0
+	# Point releases are in the stable tree only.
+	[[ $base_tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && mainline_url=${mainline_url/torvalds/stable}
+fi
 
 die() { echo "build-kernel-series: $*" >&2; exit 1; }
 
@@ -59,11 +72,12 @@ export GIT_COMMITTER_DATE="2026-12-24T00:00:00Z"
 
 kmake() { make -C "$src" O="$build" ARCH=arm64 LLVM=1 "$@"; }
 
-echo "== mainline $base_tag ($base_commit)"
+echo "== mainline $base_tag"
 git init -q "$src"
 git -C "$src" -c safe.directory="$src" fetch -q --depth=1 "$mainline_url" \
 	"refs/tags/$base_tag:refs/tags/$base_tag"
 got=$(git -C "$src" -c safe.directory="$src" rev-parse "$base_tag^{commit}")
+[ "$pinned" = 1 ] || base_commit=$got
 [ "$got" = "$base_commit" ] || die "$base_tag is $got, expected $base_commit"
 git -C "$src" -c safe.directory="$src" checkout -q --detach "$base_commit"
 export SOURCE_DATE_EPOCH
@@ -79,12 +93,14 @@ while IFS= read -r p; do
 	patches+=("$pkg/patches/$p")
 done < "$pkg/patches/series"
 [ "${#patches[@]}" -gt 0 ] || die "empty series"
-# git am applies exactly or not at all: no fuzz, no three-way merge.
-git -C "$src" -c safe.directory="$src" am -q --no-3way --keep-cr "${patches[@]}" ||
+# git am applies exactly or not at all: no fuzz, no three-way merge (that one
+# only when trying another release).
+merge=--no-3way; [ "$pinned" = 1 ] || merge=--3way
+git -C "$src" -c safe.directory="$src" am -q "$merge" --keep-cr "${patches[@]}" ||
 	die "a patch of the series does not apply (see above)"
 tree=$(git -C "$src" -c safe.directory="$src" rev-parse 'HEAD^{tree}')
 want_tree=$(sed -n 's/^# tree: //p' "$pkg/patches/series")
-[ -z "$want_tree" ] || [ "$tree" = "$want_tree" ] ||
+[ "$pinned" = 0 ] || [ -z "$want_tree" ] || [ "$tree" = "$want_tree" ] ||
 	die "the series gives tree $tree, patches/series says $want_tree"
 echo "applied ${#patches[@]} patches, tree $tree"
 
@@ -96,11 +112,22 @@ tool_lines='^CONFIG_(CC_VERSION_TEXT|CLANG_VERSION|GCC_VERSION|AS_VERSION|LD_VER
 if ! diff <(grep -v -E "$tool_lines" "$pkg/config") <(grep -v -E "$tool_lines" "$build/.config") > "$out/config.drift"; then
 	echo "olddefconfig changed the configuration:" >&2
 	cat "$out/config.drift" >&2
-	[ "${X810_ALLOW_CONFIG_DRIFT:-0}" = 1 ] || die "configuration drift (X810_ALLOW_CONFIG_DRIFT=1 to go on)"
+	[ "$pinned" = 0 ] || [ "${X810_ALLOW_CONFIG_DRIFT:-0}" = 1 ] || die "configuration drift (X810_ALLOW_CONFIG_DRIFT=1 to go on)"
 else
 	rm -f "$out/config.drift"
 fi
-for s in MODULE_SIG MODULE_SIG_ALL SECURITY_LOCKDOWN_LSM LOCK_DOWN_KERNEL_FORCE_INTEGRITY; do
+required="MODULE_SIG MODULE_SIG_ALL SECURITY_LOCKDOWN_LSM LOCK_DOWN_KERNEL_FORCE_INTEGRITY"
+if [ "${X810_DEBUG:-0}" = 1 ]; then
+	echo "debug kernel: packages/linux-gts9p/config-debug"
+	"$src/scripts/kconfig/merge_config.sh" -m -O "$build" "$build/.config" "$pkg/config-debug" >/dev/null
+	kmake -s olddefconfig
+	while IFS= read -r line; do
+		case $line in CONFIG_*) grep -qxF "$line" "$build/.config" || die "debug option not taken: $line" ;; esac
+	done < "$pkg/config-debug"
+	export LOCALVERSION=-x810-debug
+	required="MODULE_SIG MODULE_SIG_ALL"
+fi
+for s in $required; do
 	grep -qx "CONFIG_$s=y" "$build/.config" || die "CONFIG_$s=y is gone"
 done
 # TrustZone owns the K250A bus on One UI 8/9 firmware: its driver resets the tablet.

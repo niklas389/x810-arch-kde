@@ -23,6 +23,7 @@ from tests.fake_tablet import (FakeBoot, FakeFingerprintManager, FakeHardwareCli
 from tests import upstream_source
 from tests.test_hardware import DOCKED
 
+from galaxy_companion import boot_core
 from galaxy_companion import device
 from galaxy_companion import i18n as upstream_i18n
 from galaxy_companion.hardware import HardwareState
@@ -63,6 +64,11 @@ class Pages(unittest.TestCase):
             names = [page.name for page in pages.available(device.current())]
         self.assertEqual(names, ["home", "pen", "keyboard", "sound", "system", "dualboot",
                                  "fingerprint", "battery", "sensors", "developer"])
+
+    def test_no_dual_boot_page_without_a_saved_android(self):
+        with FakeTablet(), mock.patch.object(boot_core, "set_ids", lambda: ["ubuntu"]):
+            names = [page.name for page in pages.available(device.current())]
+        self.assertNotIn("dualboot", names)
 
     def test_every_page_of_the_tab_s9_plus_has_its_qml(self):
         with FakeTablet():

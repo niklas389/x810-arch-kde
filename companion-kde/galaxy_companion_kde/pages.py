@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from galaxy_companion import adb
 from galaxy_companion import battery_info
+from galaxy_companion import boot_core
 from galaxy_companion import boot_sets
 from galaxy_companion import charge_limit
 from galaxy_companion import equalizer
@@ -38,6 +39,12 @@ def _android_apps_shown():
     return bool(status.installed and status.enabled and status.owner)
 
 
+def _android_saved():
+    """Dual boot needs a second system: without Android's saved boot images
+    the page is left out.  It is back once there are some."""
+    return any(boot_core.kind_of(name) == boot_core.ANDROID for name in boot_core.set_ids())
+
+
 def available(device):
     """The pages this device gets, in sidebar order."""
     has = device.has
@@ -58,7 +65,7 @@ def available(device):
          Page("sound", _("Sound & vibration"), "audio-speakers-symbolic", "SoundPage.qml")),
         (True, Page("system", _("System"), "preferences-system-symbolic", "SystemPage.qml")),
         (has("notification-led"), Page("led", "LED", "galaxy-companion-led-symbolic")),
-        (boot_sets.available(),
+        (boot_sets.available() and _android_saved(),
          Page("dualboot", _("Dualboot"), "drive-multidisk-symbolic", "DualbootPage.qml")),
         (has("fingerprint"),
          Page("fingerprint", _("Fingerprint"), "fingerprint-symbolic", "FingerprintPage.qml")),

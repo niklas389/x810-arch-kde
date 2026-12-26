@@ -14,10 +14,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 [ "$(uname -m)" = aarch64 ] || { echo "needs an aarch64 Arch system" >&2; exit 1; }
 [ "$new" != / ] || exit 1
 
-(cd "$pkgs" && rm -f x810.db* x810.files* && repo-add -q x810.db.tar.zst ./*.pkg.tar.zst)
+# -p: PKG_DIR may hold several versions, and -9 sorts after -23.
+(cd "$pkgs" && rm -f x810.db* x810.files* && repo-add -q -p x810.db.tar.zst ./*.pkg.tar.zst)
 # tuned stays for tuned-ppd (Plasma's power profiles, the tablet's tuning);
-# its GTK profile editor is not wanted on Plasma.
-noextract='usr/bin/tuned-gui usr/share/applications/tuned-gui.desktop usr/share/man/man8/tuned-gui.8.gz usr/lib/python3*/site-packages/tuned/gtk/*'
+# its GTK profile editor is not wanted on Plasma.  The others are test and
+# developer tools of packages that are needed for something else (v4l-utils:
+# ffmpeg, vulkan-tools: kinfocenter, hwloc: onetbb, qt6-tools): programs whose
+# only use is the menu entry are left out, for Qt's just the entries.
+noextract='usr/bin/qv4l2 usr/bin/qvidcap usr/bin/vkcube usr/bin/vkcubepp usr/bin/vkcube-wayland usr/bin/lstopo usr/share/applications/qv4l2.desktop usr/share/applications/qvidcap.desktop usr/share/applications/vkcube*.desktop usr/share/applications/lstopo.desktop usr/share/applications/assistant.desktop usr/share/applications/designer.desktop usr/share/applications/linguist.desktop usr/share/applications/qdbusviewer.desktop usr/bin/tuned-gui usr/share/applications/tuned-gui.desktop usr/share/man/man8/tuned-gui.8.gz usr/lib/python3*/site-packages/tuned/gtk/*'
 conf=$(mktemp); cleanup() { local m; for m in proc sys dev run; do umount -R "$new/$m" 2>/dev/null || umount -R -l "$new/$m" 2>/dev/null || :; done; rm -f "$conf"; }
 trap cleanup EXIT
 cat > "$conf" <<EOF
@@ -46,10 +50,12 @@ mount --rbind /dev "$new/dev"; mount -t tmpfs tmpfs "$new/run"
 mapfile -t list < <(sed 's/#.*//' "$here/packages.txt" | tr -s ' ' '\n' | sed '/^$/d')
 pac=(pacman --config "$conf" -r "$new" --cachedir /var/cache/pacman/pkg --noconfirm)
 for try in 1 2 3 4 5; do # mirrors drop connections; finished files are kept
-  "${pac[@]}" -Syw --needed "${list[@]}" && break
+  "${pac[@]}" -Syuw --needed "${list[@]}" && break
   [ $try -lt 5 ] || exit 1; sleep 5
 done
-"${pac[@]}" -S --needed "${list[@]}"
+# -u: in a TARGET_DIR from an earlier run, -S alone leaves dependencies old.
+"${pac[@]}" -Su --needed "${list[@]}"
+old=$("${pac[@]}" -Qu || :); [ -z "$old" ] || { echo "outdated in the image: $old" >&2; exit 1; }
 
 inroot() { chroot "$new" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 "$@"; }
 cp -a "$here/overlay/." "$new/"
@@ -60,7 +66,7 @@ cp /etc/pacman.d/mirrorlist "$new/etc/pacman.d/mirrorlist"
 # Our packages replace these; -Syu must not pull Arch's builds or kernel.
 sed -i 's/^#\?IgnorePkg.*/IgnorePkg = linux-aarch64 linux-aarch64-rc/' "$new/etc/pacman.conf"
 sed -i "s|^#\\?NoExtract.*|NoExtract = $noextract|" "$new/etc/pacman.conf"
-grep -q '^NoExtract = usr/bin/tuned-gui ' "$new/etc/pacman.conf"
+grep -q '^NoExtract = .*usr/bin/tuned-gui ' "$new/etc/pacman.conf"
 # The tablet's kernel has no Landlock: drop only that part of pacman's download
 # sandbox (the unprivileged user and the syscall filter stay).
 sed -i '/^DisableSandbox$/d' "$new/etc/pacman.conf"

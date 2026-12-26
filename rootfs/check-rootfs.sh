@@ -34,6 +34,13 @@ done
 [ -f "$new/usr/lib/systemd/system/bluetooth.service.d/20-gts9p-stop-order.conf" ] || err "bluetooth.service stop order drop-in is missing"
 [ -L "$new/usr/lib/systemd/user/graphical-session.target.wants/gts9p-screen-corners.service" ] && [ -x "$new/usr/bin/qml6" ] && [ -d "$new/usr/lib/qt6/qml/org/kde/layershell" ] || err "screen corners are not set up"
 [ ! -e "$new/usr/bin/tuned-gui" ] && [ ! -e "$new/usr/share/applications/tuned-gui.desktop" ] || err "tuned-gui is in the image"
+for f in usr/bin/{qv4l2,qvidcap,vkcube,vkcubepp,lstopo} usr/share/applications/{assistant,designer,linguist,qdbusviewer}.desktop; do
+  [ ! -e "$new/$f" ] || err "$f is in the image"
+done
+# Boot splash: the programs, the link to the tablet's own wordmarks, the option.
+[ -x "$new/usr/bin/plymouthd" ] && [ -L "$new/usr/share/plymouth/themes/spinner/bgrt-fallback.png" ] &&
+  [ -f "$new/usr/share/plymouth/themes/gts9p/throbber-0001.png" ] && grep -q "^Theme=gts9p" "$new/etc/plymouth/plymouthd.conf" &&
+  [ -f "$new/usr/lib/systemd/system/plymouth-quit.service.d/10-gts9p.conf" ] || err "the boot splash is not set up"
 [ -x "$new/usr/bin/tuned-ppd" ] || [ -x "$new/usr/sbin/tuned-ppd" ] || err "tuned-ppd is missing"
 # Wi-Fi kept in sleep: the wake helper turns the display off through KWin, and
 # NetworkManager is this repository's build (the connection stays up at wake).

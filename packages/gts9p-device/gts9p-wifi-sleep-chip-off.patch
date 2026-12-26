@@ -1,0 +1,35 @@
+--- a/usr/libexec/gts9p-wifi-sleep
++++ b/usr/libexec/gts9p-wifi-sleep
+@@ -5,7 +5,9 @@
+ # 2026-12-22): the WCN6855 stays associated in WoW with its firmware running
+ # while the ADSP keeps the PCIe link serviceable, so the SoC still reaches
+ # CXSD; a magic packet or a lost connection wakes the tablet.  Off by
+-# default.
++# default: then the kernel switches link and chip off for the sleep
++# (pcie_qcom.d3cold_in_suspend, linux-gts9p patch 0134) and Wi-Fi starts
++# again after the wake.
+ #
+ #   gts9p-wifi-sleep on       remember it and turn it on now
+ #   gts9p-wifi-sleep off      forget it and turn it off now
+@@ -68,9 +70,12 @@
+ apply() {
+ 	if [ -e "$FLAG" ]; then
+ 		want=Y
++		off=N
+ 	else
+ 		want=N
++		off=Y
+ 	fi
++	set_param "$SYS/module/pcie_qcom/parameters/d3cold_in_suspend" $off
+ 	set_param "$SYS/module/pcie_qcom/parameters/drv_in_suspend" $want
+ 	set_param "$SYS/module/ath11k/parameters/drv_sleep" $want
+ 	for phy in $(ath11k_phys); do
+@@ -98,7 +103,7 @@
+ off)
+ 	rm -f -- "$FLAG" "$MODPROBE"
+ 	apply
+-	note 'Wi-Fi turned off in sleep'
++	note 'Wi-Fi switched off in sleep'
+ 	;;
+ apply)
+ 	apply

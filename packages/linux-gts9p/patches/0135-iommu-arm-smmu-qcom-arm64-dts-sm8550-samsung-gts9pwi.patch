@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] iommu/arm-smmu-qcom, arm64: dts: sm8550-samsung-gts9pwifi:
+ keep the boot picture readable
+
+The bootloader's display controller reads its picture from memory for as
+long as it is shown, about half a second longer than the reset of the SMMU.
+The reset made its stream an unmatched one, which faults, and the display
+subsystem then got a default domain without the picture.
+
+Let the stream bypass the SMMU from its reset on, and give the display
+subsystem an identity domain by default, as on sm8450 and others, until the
+display driver attaches its own. A 1:1 mapping alone is not enough: this
+driver can add one only after the domain is attached. Samsung's tree has
+"qcom,handoff-smrs = <0x1c00 0x02>" for the same purpose.
+---
+ .../dts/qcom/sm8550-samsung-gts9pwifi.dts     |  2 +
+ drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c    | 47 +++++++++++++++++++
+ 2 files changed, 49 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+index 3ad05bc760e59f2f0e728f63d808a3ab974ebb68..d217f16f47772fc5a1fcfc95fada19bf6b044e0d 100644
+--- a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
++++ b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+@@ -156,6 +156,8 @@ llcc_lpi_mem: llcc-lpi@ff800000 {
+ 		 */
+ 		splash_mem: splash_region {
+ 			reg = <0x0 0xb8000000 0x0 0x2b00000>;
++			/* scanned out until then: mapped 1:1 in the IOMMU */
++			iommu-addresses = <&mdss 0x0 0xb8000000 0x0 0x2b00000>;
+ 			label = "cont_splash_region";
+ 		};
+ 
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+index 795e8ec7e8faf32ecfe1ff1ed06b98b05649361e..2c29120882abf18e832ead30624321c9484bc437 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+@@ -426,6 +426,7 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
+ 	{ .compatible = "qcom,sm8150-mdss" },
+ 	{ .compatible = "qcom,sm8250-mdss" },
+ 	{ .compatible = "qcom,sm8450-mdss" },
++	{ .compatible = "qcom,sm8550-mdss" },
+ 	{ .compatible = "qcom,x1e80100-mdss" },
+ 	{ }
+ };
+@@ -448,6 +449,50 @@ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
+ 	return 0;
+ }
+ 
++/*
++ * The bootloader's display controller goes on reading its picture while the
++ * SMMU is reset, and the bootloader does not leave a stream mapping for it.
++ * Let the streams of a display subsystem whose memory-region is wanted 1:1
++ * ("iommu-addresses") bypass the SMMU from the start; its default domain is
++ * an identity one.  Downstream: "qcom,handoff-smrs".
++ */
++static void qcom_smmu_keep_boot_display(struct arm_smmu_device *smmu)
++{
++	struct device_node *np __free(device_node) =
++		of_find_compatible_node(NULL, NULL, "qcom,sm8550-mdss");
++	struct device_node *mem __free(device_node) =
++		of_parse_phandle(np, "memory-region", 0);
++	struct of_phandle_args args;
++	int i;
++
++	if (!mem || !of_property_present(mem, "iommu-addresses") ||
++	    of_parse_phandle_with_args(np, "iommus", "#iommu-cells", 0, &args))
++		return;
++	of_node_put(args.np);
++	if (args.np != smmu->dev->of_node || args.args_count != 2)
++		return;
++
++	for (i = 0; i < smmu->num_mapping_groups; i++)
++		if (smmu->smrs[i].valid &&
++		    !((args.args[0] ^ smmu->smrs[i].id) &
++		      ~(smmu->smrs[i].mask | args.args[1])))
++			return;		/* there is one */
++
++	for (i = 0; i < smmu->num_mapping_groups; i++) {
++		if (smmu->smrs[i].valid)
++			continue;
++		smmu->smrs[i].id = args.args[0];
++		smmu->smrs[i].mask = args.args[1];
++		smmu->smrs[i].valid = true;
++		smmu->s2crs[i].type = S2CR_TYPE_BYPASS;
++		smmu->s2crs[i].privcfg = S2CR_PRIVCFG_DEFAULT;
++		smmu->s2crs[i].cbndx = 0xff;
++		dev_info(smmu->dev, "\tkept the boot display's stream %#x\n",
++			 args.args[0]);
++		return;
++	}
++}
++
+ static int qcom_smmu_cfg_probe(struct arm_smmu_device *smmu)
+ {
+ 	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu);
+@@ -530,6 +575,8 @@ static int qcom_smmu_cfg_probe(struct arm_smmu_device *smmu)
+ 		}
+ 	}
+ 
++	qcom_smmu_keep_boot_display(smmu);
++
+ 	return 0;
+ }
+ 

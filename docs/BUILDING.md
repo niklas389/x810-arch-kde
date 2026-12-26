@@ -65,6 +65,11 @@ x86-64 builder system and packaged afterwards; makepkg does not compile it.
   git) must stay secret and must stay the same for as long as modules built
   earlier are to load. Without `X810_MODULE_SIGNING_KEY` the build makes a new
   one in its work directory.
+- GitHub Actions (`.github/workflows/kernel.yml`) runs the same script: for
+  every change of the series, and on Mondays against newer kernel releases,
+  if there are any. By hand it can build another release or the debug kernel
+  (`packages/linux-gts9p/config-debug`, locally `X810_DEBUG=1`). It needs no
+  secrets; each run signs its modules with a key of its own.
 - `tools/build-kernel-series.sh` needs nothing outside the repository and is
   what a CI job can run. `tools/bundle-kernel.sh` cannot run there yet: the
   initial ramdisk and the tablet's Bluetooth firmware in the vendor ramdisk

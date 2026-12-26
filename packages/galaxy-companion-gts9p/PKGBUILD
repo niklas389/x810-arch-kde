@@ -3,7 +3,7 @@
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=galaxy-companion-gts9p
 pkgver=1.1.0.166
-pkgrel=23
+pkgrel=25
 pkgdesc="Galaxy Companion: S Pen, battery, dual boot and fingerprint settings for Galaxy tablets"
 arch=('any')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
@@ -16,9 +16,11 @@ _base=https://github.com/kat1ewolf/gts9p-fedora-packages/releases/download/fedor
 install=galaxy-companion-gts9p.install
 source=("$_base/galaxy-companion-1.1.0-166.gitebfd48b.fc45.noarch.rpm"
         'fingerprint-overlay-plasma.patch'
+        'fingerprint-overlay-rotation.patch'
         'gts9p_lottie.py')
 noextract=('galaxy-companion-1.1.0-166.gitebfd48b.fc45.noarch.rpm')
 sha256sums=('b98cbe0ed3c913710f8f63ca634fa7c4025be9e61ae61296a9c0b87e9a921d68'
+            'SKIP'
             'SKIP'
             'SKIP')
 
@@ -34,6 +36,8 @@ package() {
   # rest of the screen only by as much as
   # the panel gets brighter, as One UI does, instead of painting it black.
   patch -d "$pkgdir" -Np1 < "$srcdir/fingerprint-overlay-plasma.patch"
+  # The target follows the screen's rotation on Plasma too.
+  patch -d "$pkgdir" -Np1 < "$srcdir/fingerprint-overlay-rotation.patch"
   # Draws Android's animated symbols, if the owner put them in
   # /etc/gts9p-fingerprint-animations (none are packaged).
   install -m644 "$srcdir/gts9p_lottie.py" "$pkgdir/usr/lib/galaxy-companion/galaxy_companion/"

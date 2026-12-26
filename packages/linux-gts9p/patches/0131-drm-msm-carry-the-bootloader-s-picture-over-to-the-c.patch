@@ -1,0 +1,363 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm: carry the bootloader's picture over to the console
+ framebuffer
+
+On a command mode panel the bootloader may leave the DPU sending its
+picture continuously (autorefresh).  The MDSS reset in probe then cuts a
+frame off half way and the panel shows static at the top.  With the last
+frame complete it flashes white instead when the link goes down, and stays
+black until something sets a mode.
+
+Before the reset, read from the pipes where the picture is and in which
+format, let the last frame finish and pull the panel's reset line.  Copy
+the picture before its memory is released, put it into the framebuffer of
+the fbdev emulation and commit that.  With a deferred console take-over it
+stays until a boot splash or the first text.
+
+Only for boards that name the picture's memory with "memory-region".  The
+reset moves behind the look-up of the clocks, which are held during it.
+---
+ drivers/gpu/drm/msm/msm_kms.c  |  72 ++++++++++++++
+ drivers/gpu/drm/msm/msm_kms.h  |  11 +++
+ drivers/gpu/drm/msm/msm_mdss.c | 174 ++++++++++++++++++++++++++++++++-
+ 3 files changed, 253 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_kms.c b/drivers/gpu/drm/msm/msm_kms.c
+index cec718071294105fed6333b8ea6b378c132bd384..3c71b21203995b742016fca7eeff48eacb01c224 100644
+--- a/drivers/gpu/drm/msm/msm_kms.c
++++ b/drivers/gpu/drm/msm/msm_kms.c
+@@ -13,10 +13,14 @@
+ #include <linux/sched/mm.h>
+ #include <uapi/linux/sched/types.h>
+ 
++#include <drm/drm_client.h>
+ #include <drm/drm_drv.h>
++#include <drm/drm_fourcc.h>
++#include <drm/drm_framebuffer.h>
+ #include <drm/drm_mode_config.h>
+ #include <drm/drm_vblank.h>
+ #include <drm/clients/drm_client_setup.h>
++#include <drm/clients/drm_fbdev_helper.h>
+ 
+ #include "disp/msm_disp_snapshot.h"
+ #include "msm_drv.h"
+@@ -263,6 +267,71 @@ void msm_drm_kms_uninit(struct device *dev)
+ 		kms->funcs->destroy(kms);
+ }
+ 
++/* A copy of the bootloader's picture, until msm_kms_show_boot_picture(). */
++static void *boot_picture_copy;
++
++static void msm_kms_copy_boot_picture(struct device *dev)
++{
++	const struct msm_boot_picture *pic = msm_mdss_boot_picture();
++	size_t size;
++
++	if (!pic || boot_picture_copy)
++		return;
++
++	size = (size_t)pic->stride * pic->height;
++	boot_picture_copy = kvmalloc(size, GFP_KERNEL);
++	if (boot_picture_copy)
++		memcpy(boot_picture_copy, phys_to_virt(pic->addr), size);
++}
++
++/*
++ * Put the bootloader's picture into the console's framebuffer and show that,
++ * so that it is there from the first switch-on of the panel until a boot
++ * splash or the first text.  Without a deferred console take-over the
++ * console has cleared the screen already, and is left alone.
++ */
++static void msm_kms_show_boot_picture(struct drm_device *ddev)
++{
++	const struct msm_boot_picture *pic = msm_mdss_boot_picture();
++	struct drm_fb_helper *helper = ddev->fb_helper;
++	void *copy = boot_picture_copy;
++	u32 width, height, x, y, i;
++	int ret;
++
++	boot_picture_copy = NULL;
++	if (!copy)
++		return;
++
++	if (!IS_ENABLED(CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER) ||
++	    !helper || !helper->fb || !helper->info ||
++	    !helper->info->screen_buffer ||
++	    helper->fb->format->format != DRM_FORMAT_XRGB8888)
++		goto out;
++
++	width = min(pic->stride / pic->cpp, helper->fb->width);
++	height = min(pic->height, helper->fb->height);
++
++	for (y = 0; y < height; y++) {
++		const u8 *src = copy + y * pic->stride;
++		u32 *dst = (void *)(helper->info->screen_buffer +
++				    y * helper->fb->pitches[0]);
++
++		for (x = 0; x < width; x++, src += pic->cpp) {
++			static const u8 shift[] = { 8, 0, 16, 24 };	/* G B R A */
++			u32 pixel = 0;
++
++			for (i = 0; i < pic->cpp; i++)
++				pixel |= (u32)src[i] << shift[(pic->unpack >> (8 * i)) & 3];
++			dst[x] = pixel;
++		}
++	}
++
++	ret = drm_client_modeset_commit(&helper->client);
++	drm_info(ddev, "boot picture: shown again, %ux%u (%d)\n", width, height, ret);
++out:
++	kvfree(copy);
++}
++
+ /*
+  * Give the memory of the bootloader's picture back to the system.
+  *
+@@ -315,6 +384,8 @@ static void msm_kms_release_boot_fb(struct device *dev)
+ 		}
+ 	}
+ 
++	msm_kms_copy_boot_picture(dev);
++
+ 	/* Once only: after this the pages belong to somebody else. */
+ 	released = true;
+ 
+@@ -452,4 +523,5 @@ void msm_drm_kms_post_init(struct device *dev)
+ 
+ 	drm_kms_helper_poll_init(ddev);
+ 	drm_client_setup(ddev, NULL);
++	msm_kms_show_boot_picture(ddev);
+ }
+diff --git a/drivers/gpu/drm/msm/msm_kms.h b/drivers/gpu/drm/msm/msm_kms.h
+index f25b31e502d2189d6f87a718d4fcf94bbd3c5a41..71f967257475c3f474915dd0c0ee40061220bd6b 100644
+--- a/drivers/gpu/drm/msm/msm_kms.h
++++ b/drivers/gpu/drm/msm/msm_kms.h
+@@ -240,4 +240,15 @@ static inline void msm_drm_kms_uninit(struct device *dev)
+ 
+ #endif
+ 
++/* The bootloader's picture as the display hardware had it (msm_mdss.c). */
++struct msm_boot_picture {
++	phys_addr_t addr;
++	u32 stride;
++	u32 height;
++	u32 cpp;
++	u32 unpack;	/* a byte per byte of a pixel: 0 green, 1 blue, 2 red, 3 alpha */
++};
++
++const struct msm_boot_picture *msm_mdss_boot_picture(void);
++
+ #endif /* __MSM_KMS_H__ */
+diff --git a/drivers/gpu/drm/msm/msm_mdss.c b/drivers/gpu/drm/msm/msm_mdss.c
+index 259d362475c81f6ab5d5103e0ce3a05c74fab880..0e0ced7808eaa2a757f50c92cd5f217a51340fc2 100644
+--- a/drivers/gpu/drm/msm/msm_mdss.c
++++ b/drivers/gpu/drm/msm/msm_mdss.c
+@@ -6,11 +6,14 @@
+ #include <linux/bitfield.h>
+ #include <linux/clk.h>
+ #include <linux/delay.h>
++#include <linux/gpio/consumer.h>
+ #include <linux/interconnect.h>
+ #include <linux/irq.h>
+ #include <linux/irqchip.h>
+ #include <linux/irqdesc.h>
+ #include <linux/irqchip/chained_irq.h>
++#include <linux/of_address.h>
++#include <linux/of_reserved_mem.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
+@@ -347,6 +350,159 @@ static int msm_mdss_reset(struct device *dev)
+ 	return 0;
+ }
+ 
++/* DPU 9.0, from the start of its registers; names as in dpu_hw_{intf,sspp}.c. */
++#define BOOT_DPU_INTF(n)		(0x34000 + (n) * 0x1000)
++#define BOOT_INTF_FRAME_COUNT		0x0ac
++#define BOOT_INTF_TEAR_SYNC_CONFIG_VSYNC 0x288
++#define BOOT_INTF_TEAR_LINE_COUNT	0x2b0
++#define BOOT_INTF_TEAR_AUTOREFRESH	0x2b4
++#define BOOT_SSPP_SRC_SIZE		0x00
++#define BOOT_SSPP_SRC0_ADDR		0x14
++#define BOOT_SSPP_SRC_YSTRIDE0		0x24
++#define BOOT_SSPP_SRC_FORMAT		0x30
++#define BOOT_SSPP_SRC_UNPACK_PATTERN	0x34
++
++static const u32 boot_dpu_sspp[] = {
++	0x4000, 0x6000, 0x8000, 0xa000,				/* VIG0-3 */
++	0x24000, 0x26000, 0x28000, 0x2a000, 0x2c000, 0x2e000,	/* DMA0-5 */
++};
++
++static struct msm_boot_picture boot_picture;
++
++/* The picture the bootloader showed, or NULL.  Its memory is not mapped yet. */
++const struct msm_boot_picture *msm_mdss_boot_picture(void)
++{
++	return boot_picture.addr ? &boot_picture : NULL;
++}
++
++/* Which picture is being shown?  Two pipes may each show a half of it. */
++static void msm_mdss_find_boot_picture(struct device *dev, void __iomem *dpu,
++				       const struct reserved_mem *rmem)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(boot_dpu_sspp); i++) {
++		void __iomem *sspp = dpu + boot_dpu_sspp[i];
++		u32 addr = readl(sspp + BOOT_SSPP_SRC0_ADDR);
++		u32 size = readl(sspp + BOOT_SSPP_SRC_SIZE);
++		u32 stride = readl(sspp + BOOT_SSPP_SRC_YSTRIDE0) & 0xffff;
++		u32 format = readl(sspp + BOOT_SSPP_SRC_FORMAT);
++		u32 unpack = readl(sspp + BOOT_SSPP_SRC_UNPACK_PATTERN);
++		u32 height = size >> 16, cpp = ((format >> 9) & 3) + 1;
++
++		if (!addr || !height || !stride)
++			continue;
++
++		dev_info(dev, "boot picture: pipe %#x: %#x, %ux%u, stride %u, format %#x, unpack %#x\n",
++			 boot_dpu_sspp[i], addr, size & 0xffff, height, stride,
++			 format, unpack);
++
++		if (addr < rmem->base ||
++		    (u64)addr + (u64)stride * height > rmem->base + rmem->size)
++			continue;
++		/* linear, 8 bits per colour, 3 or 4 bytes per pixel */
++		if (format >> 30 || (format & 0x3f) != 0x3f || cpp < 3)
++			continue;
++		if (boot_picture.addr && boot_picture.addr <= addr)
++			continue;
++
++		boot_picture.addr = addr;
++		boot_picture.stride = stride;
++		boot_picture.height = height;
++		boot_picture.cpp = cpp;
++		boot_picture.unpack = unpack;
++	}
++}
++
++static void msm_mdss_stop_autorefresh(struct device *dev, void __iomem *intf, int id)
++{
++	u32 refresh = readl(intf + BOOT_INTF_TEAR_AUTOREFRESH);
++	u32 frames, line, last_frames, last_line;
++	int n;
++
++	if (!(refresh & BIT(31)))
++		return;
++
++	/* as dpu_hw_intf_disable_autorefresh() */
++	writel(readl(intf + BOOT_INTF_TEAR_SYNC_CONFIG_VSYNC) & ~BIT(20),
++	       intf + BOOT_INTF_TEAR_SYNC_CONFIG_VSYNC);
++	writel(refresh & ~BIT(31), intf + BOOT_INTF_TEAR_AUTOREFRESH);
++
++	/* two frames at 60 Hz, then until nothing moves any more */
++	msleep(34);
++	last_frames = readl(intf + BOOT_INTF_FRAME_COUNT);
++	last_line = readl(intf + BOOT_INTF_TEAR_LINE_COUNT) & 0xffff;
++	for (n = 0; n < 10; n++) {
++		usleep_range(5000, 6000);
++		frames = readl(intf + BOOT_INTF_FRAME_COUNT);
++		line = readl(intf + BOOT_INTF_TEAR_LINE_COUNT) & 0xffff;
++		if (frames == last_frames && line == last_line)
++			break;
++		last_frames = frames;
++		last_line = line;
++	}
++	dev_info(dev, "boot picture: intf%d %s at frame %u, line %u\n", id,
++		 n < 10 ? "stopped" : "did NOT stop", frames, line);
++}
++
++/*
++ * Before the reset, note the bootloader's picture and take it off the panel.
++ *
++ * On a command mode panel the bootloader leaves the DPU sending its picture
++ * again and again (autorefresh).  The reset cuts a frame off, and the panel
++ * shows static; without a frame under way it still flashes white when the
++ * link goes down.  So let the last frame finish and hold the panel in reset:
++ * its driver takes the line over and sets the panel up, and msm_kms.c brings
++ * the picture back.
++ *
++ * Only for boards that name the memory of that picture, "memory-region": the
++ * others need not have the hardware running here.
++ */
++static void msm_mdss_stop_boot_picture(struct msm_mdss *msm_mdss)
++{
++	struct device *dev = msm_mdss->dev;
++	struct reserved_mem *rmem;
++	void __iomem *dpu;
++
++	struct device_node *np __free(device_node) =
++		of_get_compatible_child(dev->of_node, "qcom,sm8550-dpu");
++	struct device_node *mem __free(device_node) =
++		of_parse_phandle(dev->of_node, "memory-region", 0);
++	if (!np || !mem)
++		return;
++
++	rmem = of_reserved_mem_lookup(mem);
++	dpu = of_iomap(np, 0);
++	if (!rmem || !dpu)
++		goto out;
++
++	/* a second probe must not take Linux's own picture for it */
++	if (!boot_picture.addr)
++		msm_mdss_find_boot_picture(dev, dpu, rmem);
++
++	msm_mdss_stop_autorefresh(dev, dpu + BOOT_DPU_INTF(1), 1);
++	msm_mdss_stop_autorefresh(dev, dpu + BOOT_DPU_INTF(2), 2);
++
++	for_each_available_child_of_node_scoped(dev->of_node, child) {
++		struct device_node *panel __free(device_node) =
++			of_get_child_by_name(child, "panel");
++		struct gpio_desc *reset;
++
++		if (!panel)
++			continue;
++		reset = fwnode_gpiod_get_index(of_fwnode_handle(panel), "reset", 0,
++					       GPIOD_OUT_LOW, "boot panel reset");
++		if (IS_ERR(reset)) {
++			dev_info(dev, "boot picture: no panel reset (%pe)\n", reset);
++			continue;
++		}
++		gpiod_put(reset);	/* the line stays as it is */
++	}
++out:
++	if (dpu)
++		iounmap(dpu);
++}
++
+ /*
+  * MDP5 MDSS uses at most three specified clocks.
+  */
+@@ -385,10 +541,6 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
+ 	int ret;
+ 	int irq;
+ 
+-	ret = msm_mdss_reset(&pdev->dev);
+-	if (ret)
+-		return ERR_PTR(ret);
+-
+ 	msm_mdss = devm_kzalloc_obj(&pdev->dev, *msm_mdss);
+ 	if (!msm_mdss)
+ 		return ERR_PTR(-ENOMEM);
+@@ -426,6 +578,20 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
+ 
+ 	msm_mdss->dev = &pdev->dev;
+ 
++	if (!is_mdp5) {
++		/* already on from the bootloader, if it shows a picture */
++		ret = clk_bulk_prepare_enable(msm_mdss->num_clocks, msm_mdss->clocks);
++		if (ret)
++			return ERR_PTR(ret);
++		msm_mdss_stop_boot_picture(msm_mdss);
++	}
++
++	ret = msm_mdss_reset(&pdev->dev);
++	if (!is_mdp5)
++		clk_bulk_disable_unprepare(msm_mdss->num_clocks, msm_mdss->clocks);
++	if (ret)
++		return ERR_PTR(ret);
++
+ 	irq = platform_get_irq(pdev, 0);
+ 	if (irq < 0)
+ 		return ERR_PTR(irq);

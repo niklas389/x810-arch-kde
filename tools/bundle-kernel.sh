@@ -17,8 +17,7 @@
 # The kernel command line is ours (packages/linux-gts9p/cmdline.txt):
 # upstream's with "quiet" before "loglevel=3", so that the later option wins
 # and only critical messages reach the screen (upstream's order shows every
-# error-level line on the text console; it covers them with a boot splash),
-# and without the options for that splash.
+# error-level line on the text console).
 #
 # The device tree is the one the series builds.  It carries the One UI 9
 # changes in its source (patch 0086), so nothing patches it here; this script
@@ -59,10 +58,15 @@ w=/kwork/bundle-series; rm -rf $w; mkdir -p $w/ov; cd $w
 unpack_bootimg --boot_img $old/init_boot.img --out ib >/dev/null
 unpack_bootimg --boot_img $old/vendor_boot.img --out vb >/dev/null
 (cd ov && lz4 -dc ../vb/vendor_ramdisk00 | cpio -id --quiet)
+# The ramdisk says on the screen only what went wrong.
+lz4 -dc ib/ramdisk > rd.cpio
+python3 -I /x810/packages/linux-gts9p/quiet-initramfs.py rd.cpio rd-quiet.cpio
+lz4 -l -12 --favor-decSpeed -f -q rd-quiet.cpio ramdisk-quiet
 KERNEL_OUT_DIR=$in INITRAMFS_OVERLAY_DIR=$w/ov KERNEL_DTB=$dtb \
-INITRAMFS=$w/ib/ramdisk CMDLINE_FILE=/x810/packages/linux-gts9p/cmdline.txt \
+INITRAMFS=$w/ramdisk-quiet CMDLINE_FILE=/x810/packages/linux-gts9p/cmdline.txt \
 BUNDLE_OUT_DIR=$w/android bash $U/scripts/build-android-v4-bundle.sh
-cmp android/init_boot.img $old/init_boot.img
+unpack_bootimg --boot_img android/init_boot.img --out chki >/dev/null
+lz4 -dc chki/ramdisk | cmp - rd-quiet.cpio
 # Both images carry exactly the built device tree.
 unpack_bootimg --boot_img android/vendor_boot.img --out chk >/dev/null
 cmp chk/dtb $dtb

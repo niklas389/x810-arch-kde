@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# The boot-time panel recovery, only when the panel needs it.
+#
+# Upstream sends the tablet through a whole suspend test at every boot because
+# its panel stayed dark after a cold start.  With this kernel the panel answers
+# with its id at the first switch-on; the test then only blacks out the splash
+# for a second and holds the login up.  No id, or a wrong one: as before.
+n=0
+while	last=$(dmesg | grep -i 'ana38407 panel id' | tail -n 1)
+	[ -z "$last" ] && [ $n -lt 12 ]
+do	# the splash is what switches the panel on
+	sleep 0.25; n=$((n + 1))
+done
+case $last in
+	*'panel id: 80 00 0'*)
+		echo "the panel answers (${last##*: }): no recovery needed"
+		exit 0 ;;
+esac
+echo "no valid panel id so far (${last:-none}): running the recovery"
+/usr/libexec/gts9p-wait-bluetooth 10
+/usr/libexec/ubuntu-gts9u-panel-coldboot-recover || exit
+/usr/libexec/ubuntu-gts9u-refresh-plymouth || :

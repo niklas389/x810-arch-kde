@@ -8,6 +8,13 @@ post_install() {
     [ -e "/usr/lib/systemd/user/$u" ] && systemctl --global enable "$u" 2>/dev/null || :
   done
   _lockscreen
+  _splash
+}
+
+# The splash theme with the larger spinner, unless another one was chosen.
+_splash() {
+  grep -qs '^[[:space:]]*Theme=' /etc/plymouth/plymouthd.conf ||
+    printf '[Daemon]\nTheme=gts9p\n' >> /etc/plymouth/plymouthd.conf
 }
 
 # The pacman hook does this after plasma-desktop changes; here for the case
@@ -19,6 +26,7 @@ _lockscreen() {
 
 post_upgrade() {
   _lockscreen
+  _splash
   # Services added after the first release: enable them once, on the upgrade
   # that brings them.
   if [ "$(vercmp "$2" 1.0.935-6)" -lt 0 ]; then

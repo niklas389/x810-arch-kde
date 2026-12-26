@@ -21,7 +21,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication
 
 import galaxy_companion_kde  # first: it puts upstream's package on the path
-from galaxy_companion import adb, battery_info, boot_sets, charge_limit, double_tap, equalizer
+from galaxy_companion import adb, battery_info, boot_core, boot_sets, charge_limit, double_tap, equalizer
 from galaxy_companion import fast_charge, flashlight, sensors, sleep_mode, speaker_protection
 from galaxy_companion import spen_info, touch_sensitivity, usb_data, wifi_sleep
 from galaxy_companion.fingerprint_state import FingerprintState
@@ -338,6 +338,8 @@ class FakeTablet:
             (battery_bridge, "upower_times", lambda: self.upower),
             # What the port installs, whatever the machine running the tests has.
             (boot_sets, "available", lambda: True),
+            (boot_core, "set_ids", lambda: ["android", "ubuntu"]),
+            (boot_core, "kind_of", lambda name: "android" if name == "android" else "linux"),
             (sensors, "available", lambda: True),
             (adb, "available", lambda: True),
             (adb, "usb_supported", lambda: True),

@@ -12,6 +12,7 @@ boots in a VM. It has never run on a tablet, and there is no installer yet.**
 - [docs/STATUS.md](docs/STATUS.md): what is proven, what is not, hardware expectations
 - [docs/PLAN.md](docs/PLAN.md): next steps, in order
 - [docs/SAFETY.md](docs/SAFETY.md): read before flashing anything
+- [docs/BOOTLOADER.md](docs/BOOTLOADER.md): why the unlock warning stays and the bootloader stays unlocked
 - [docs/BUILDING.md](docs/BUILDING.md): build it on an x86 Arch laptop
 
 The project's own files are MIT; packaged software keeps its own licenses.

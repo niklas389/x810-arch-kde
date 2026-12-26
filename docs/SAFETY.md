@@ -24,7 +24,9 @@ Rules:
    `abl`). `SAMFW.COM_SM-T860_…zip` is for a different tablet: never use it.
 2. Back up before any write, and copy it off the tablet: `abl boot init_boot
    vendor_boot dtbo vbmeta recovery persist efs sec_efs` and the GPT.
-3. Never write to `abl xbl* tz* hyp* persist efs sec_efs modem*`.
+3. Never write to `abl xbl* tz* hyp* imagefv persist efs sec_efs modem*`.
+   `imagefv` holds the bootloader's pictures and is signed (docs/BOOTLOADER.md).
+   Never lock the bootloader again.
 4. Prove that Android can be restored before the first Linux boot.
 5. Splitting storage erases all Android data.
 

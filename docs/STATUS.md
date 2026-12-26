@@ -1676,3 +1676,191 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   `kde-fingerprint` (lock screen) use `pam_fprintd`. But the test phase's
   autologin is still on, so a boot currently asks for nothing.
   Owner, same evening: autologin stays on until the final release; turn it off there.
+- Decided by the owner, 2026-12-25: Android goes with the final install
+  (docs/REMOVE-ANDROID.md), dual boot is switched off but not removed; the
+  boot splash is wanted; Vivid (no calibration) stays the default.
+- Boot splash (Plymouth, theme bgrt with the wordmarks from this tablet's
+  bootloader): packaged in `gts9p-device` 1.0.982-7 and `linux-gts9p`
+  7.4.0-6 (only `vendor_boot` changes, for `splash`). NOT on the tablet yet.
+- Bootloader pictures (`imagefv`), second look: the whole picture segment is
+  covered by a hash in Samsung's signed table. Reports for the S23 Ultra of
+  changed pictures exist, none for this tablet, and the guide's thread is
+  closed. Not tried. Relocking with own keys: no sign of `avb_custom_key` in
+  `abl`, and unlocking again may be impossible; do not relock. Third look,
+  2026-12-26: the same result, summary in docs/BOOTLOADER.md.
+- 2026-12-25 23:20: splash installed (`gts9p-device` -7, `vendor_boot` with
+  `splash`) and restarted. Log: Plymouth runs from 3.1 s to 18.4 s, through
+  the panel recovery; no failed unit. How it looks: NOT yet seen by the owner.
+  Same boot: the fingerprint reader's secure transport started by its timer
+  at 26 s and was ready at 31.9 s, without anyone asking for it.
+- `super` copied to the laptop and verified against the tablet's SHA-256.
+- Owner, same evening: at the change from the bootloader to Linux about 1 cm
+  of static at the top of the screen, then text, then the splash.
+  - Text: measured with a recorder of the text console over one boot: exactly
+    one line, `gts9p-initramfs: root ... starting the system`, 2.6-3.2 s. In
+    `linux-gts9p` 7.4.0-7 it goes to the kernel log only
+    (`quiet-initramfs.py`, changes `init_boot`).
+  - That boot stopped at the text console: the recorder had taken /dev/tty1
+    as its controlling terminal, so plasmalogin was refused. Not a fault of
+    the splash. Recorder removed, desktop started by hand.
+  - Static: open. Idea, not proven: the display unit is reset while the panel
+    still shows the bootloader's picture; patch 0131 (device tree) holds the panel in
+    reset from the start of the pin controller.
+- `gts9p-device` -8: splash theme `gts9p`, bgrt with a spinner of 96 instead
+  of 32 pixels (owner's wish). Installed; its look NOT yet confirmed.
+- CI kernel, test on the laptop: the normal build with a key of its own
+  passes and gives r14's device tree. So does the debug kernel (7.4.0-x810-debug,
+  not run on the tablet).
+- 2026-12-25 23:45: `boot`, `init_boot`, `vendor_boot` written (r15: quiet
+  ramdisk, patch 0131; kernel unchanged) and restarted: no failed unit,
+  desktop up, panel id read as before. Whether text and static are gone: NOT
+  yet said by the owner. Sleep and wake with 0131: not tried yet.
+- Owner, 2026-12-25 late: static gone with r15 (the panel held in reset),
+  but the display was dark for long; sleep and wake work with it.
+- For a seamless boot (on the tablet since 2026-12-26 00:01), measured from the r15
+  boot's log:
+  - Kernel r16: instead of holding the panel in reset, patch 0131 stops the
+    bootloader's display engine after a whole frame, so that the panel keeps
+    the picture itself; the text console waits for the first text
+    (`FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER`). Assumes autorefresh; the
+    kernel log says "boot picture: intf1 ...".
+  - `gts9p-device` -9: no suspend test at boot when the panel has answered
+    with its id (it did at 1.37 s); the login manager waits for the display
+    only, not for the sound chips (4.2 s); the splash's picture stays until
+    KWin draws.
+- 2026-12-26 00:01, kernel r16 and `gts9p-device` -9, one boot: the log
+  shows the bootloader's autorefresh on, stopped after a whole frame
+  (0.95-1.0 s); the text console never took over; panel set up at 3.91 s by
+  the splash; no suspend test; KWin at 10.5 s (before 16.9 s). Wi-Fi,
+  Bluetooth, speakers' sink, motion and light sensors, camera relays and the
+  fingerprint transport are up; no failed unit, no new kind of error line.
+  Owner: one white flash of the whole panel, then black, then the splash.
+  The flash comes right after the bootloader's picture (owner), so at the
+  reset at 1.0 s: this panel does not keep a picture once the link is down.
+  Kernel r17 (on the tablet, one boot): the panel goes into reset first, the
+  bootloader's picture is copied into the console's framebuffer and committed
+  again. NOT solved: the owner saw static, then black until the splash. The
+  copy itself is intact (read back from /dev/fb0), and the commit returned 0
+  0.7 s after the old picture stopped, so the panel does not show that frame.
+  Not known yet: whether the static comes at the stop or at the switch-on
+  (the panel is switched on before its first frame is sent).
+  Samsung's source and the stock dtbo: `samsung,delayed-display-on = <1>` for
+  this panel, "display on" goes out with the second frame, "to avoid garbage
+  image output from wakeup". Patch 0132 does the same (kernel r18, `boot`
+  `d138d5a5a5be98a1`, on the tablet since 2026-12-26 00:41, no new errors),
+  and sends the boot picture three times. Owner's view of r18: at the end of this file.
+  With r17 a second boot looked clean to the owner, the first had static:
+  it varies, so judge r18 by several boots.
+- **Samsung's kernel source against ours** (source and device trees only,
+  2026-12-26; `SM-X810_16_Opensource`, unpacked in ignored `work/samsung-src`):
+  - Missing here: `QCOM_SPMI_TEMP_ALARM` (overheat alarms of the power chips)
+    is `=m`, but `build-kernel-series.sh` installs only a fixed list of
+    modules, so it is not on the tablet and two alarms have no driver.
+    The same for `QCOM_ICC_BWMON` (less important: the CPU clock already
+    votes for memory speed) and `VIDEO_QCOM_IRIS` (video decoding).
+  - Samsung lowers the charge voltage with age (`battery,age_data`: 4.40 V,
+    from 300 cycles 4.38, 400 4.36, 700 4.34, 1000 4.29 V); ours stays at 4.40.
+  - No hardware watchdog in our device tree.
+  - S Pen: Samsung waits 200 ms after power-on before the first query; ours
+    asks at once, up to 10 times, each 1.3 s when the bus hangs, and the boot
+    waits for it. Fix: probe asynchronously, wait first.
+  - Sleep: Android's cnss2 either leaves the Wi-Fi firmware in its own low
+    power mode or switches the chip off (WLAN_EN low). Ours resets it and
+    leaves it powered. Supports the suspicion in `work/sleep-drain`; still
+    NOT measured: the awake measurement of 2026-12-26 reset the tablet when
+    it cut the chip's power with the link up (`work/sleep-drain`). Not the cause: `sync_state` (done, only gcc and gpucc
+    wait), the `wlan_pdc` voltage table (we send the same one).
+- **Rare 10 s delay at boot** (2 of about 40 boots, also with an older
+  kernel): 8 I2C timeouts on a8c000.i2c, the S Pen digitiser's bus, before
+  the display driver starts. The digitiser came up afterwards both times.
+- -9 had lost the splash theme with the larger spinner (my packaging
+  mistake); -10 has it again and fails to build without it. Installed, seen
+  only after the next restart.
+- Deep sleep lost through the fingerprint stack, 2026-12-26, kernel r18, one
+  boot, two 25 s sleeps: with `ubuntu-gts9u-fingerprint-secure` not yet
+  started 24.7 s in CXSD/AOSD/DDR; after starting it (SPSS up) 0 s. Three
+  sleeps of the boot before, reader started at boot: 0 s as well. All of
+  Linux's own RPMh votes were 0 in those sleeps. The good figures of
+  2026-12-24/25 are from boots before SPSS was started. Cause and fix:
+  next entry. Battery cost not measured. With `gts9p-fingerprint` before -6 sleep drain figures with the reader on do
+  not compare with the 0.87 %/h of 2026-12-24.
+- Wi-Fi chip never powered off in sleep: `pci_host_common_d3cold_possible()`
+  returns 0 at the root port (traced), because the port advertises hot-plug
+  (upstream found the same). Upstream: with that cleared, D3cold and resume
+  worked, and it is not needed for CXSD. Patch 0134, next entries.
+- Owner on r18, 2026-12-26: the logo comes back, but some static and a short
+  black moment remain at the hand-over; screen fine after a wake.
+- Fixed on the tablet, 2026-12-26, `gts9p-fingerprint` -6 (patch 0005), kernel
+  r18, 25 s sleeps, time in CXSD: fingerprint modules only 24.0 s; plus SPSS,
+  `sec_nvm` and `spdaemon` 24.5 s; plus the secure owner (-5) 0 s; complete
+  stack with -6 24.3 s (`SECURE_K250A_BUS closed`, `SECURE_READY`). `KV2_INIT`
+  left the K250A's bus open in TrustZone; the owner now sends `KV2_DEINIT`
+  (allowlisted) once per boot, after the restore, and the driver no longer
+  repeats the restore. One timed sleep. Owner, 2026-12-26: everything works;
+  the first reads failed, later ones matched, also after a sleep. The log has
+  ordinary non-matches there and no transport errors; the owner suspects the
+  matte screen protector. Enrolling with -6: NOT tested yet.
+- Kernel r19 on the tablet, 2026-12-26 (`boot` only): FAILED for the boot
+  picture. The link was parked, the panel answered (80 00 05, brightness
+  1024) and was taken over without a reset, but the owner saw static, then
+  black and no picture. Display off/on (full set-up) from the desktop
+  brought it back. So the panel is not in a usable state when Linux finds it;
+  since when is unknown. The static also came with r18, which pulled the
+  reset 1.06 s into the boot.
+- Kernel r20 on the tablet, 2026-12-26 (`boot` only): asked for its state at
+  1.23 s, the panel said power mode 0x0 (sleep in, display off), signal mode
+  0x80, 0xff link errors; full set-up, logo back at 1.55 s. Owner: static,
+  black, then the logo. Likely cause of the static: the SMMU is reset at
+  0.516 s without a mapping for the display ("preserved 0 boot mappings"),
+  which gets a domain without the logo's memory at 0.518 s, while the old
+  picture is read until 1.02 s. Samsung has `qcom,handoff-smrs` for it. That
+  the panel falls asleep from this noise is an assumption, and that reading
+  itself is not reliable (next entry).
+- Kernel r21 on the tablet, 2026-12-26 (`boot`, `vendor_boot`; first version of
+  0135): starts, no failed units. The logo's memory was mapped, but only after
+  the display was attached to its new domain ("not able to establish FW
+  requested direct mapping", then a successful retry). The panel's state read
+  as 0x20 with 0.2 s delay: probably a lost answer, the code did not check it.
+  Set up anew, logo back at 1.86 s. Owner's view: not recorded yet. r22:
+  next entry.
+- Kernel r22 on the tablet, 2026-12-26 (`boot` only): the display reads the
+  logo through the SMMU without a gap (identity domain). Checked readings at
+  1.28-1.49 s: power mode 0x0 (asleep, display off), 255 link errors; logo
+  back at 1.82 s. Owner: still a stripe of static of about 1 cm, then black,
+  then the logo. So the SMMU was not the (only) cause. The stripe is at the
+  top of the screen.
+- Measured with a test kernel (r22 plus 2 s pauses between the steps of the
+  hand-over, one start, not in the series), 2026-12-26: the display's frame
+  counter stands still (719, line 1752) from the first reading at 1.08 s,
+  before our hand-over touches anything. Owner: about 9 s from the static to
+  the logo, which came back at 9.91 s, so the picture breaks about 0.9 s into
+  the start. The earlier attempts (r16-r22) all came too late. r22 is back on
+  the tablet. Suspect: `clk_rcg2_shared_ops` switch the display's main clock
+  to 19.2 MHz when `dispcc-sm8550` registers it; mainline exempts SM8450 from
+  that. Fix in patch 0136 (r23).
+- **Seamless boot picture works**, 2026-12-26, kernel r23 (`boot` only), one
+  start. Owner: no fault seen this time. Log: the bootloader's picture
+  still runs at 1.05 s (2 frames in 34 ms) and is stopped at 1.13 s; the panel
+  is awake (power mode 0x1c, 0 link errors, brightness 2047) and taken over
+  without a reset; Linux shows the logo again at 1.41 s. No failed units.
+  Owner after further restarts,
+  a sleep and fingerprint unlocks in portrait and landscape: all work.
+- **Wi-Fi chip off in sleep works**, 2026-12-26, r23, one timed sleep with
+  `pcie_qcom.d3cold_in_suspend=Y`: 23.9 s of 25 s in CXSD, AOSD and DDR sleep;
+  the trace shows link, PHY and the chip's power switched off and on again.
+  Firmware loaded anew, connected again 5.2 s after the wake. Harmless noise
+  in the log: "Timeout waiting for L2 entry", `qcom_mhi_qrtr` resume -107.
+  Battery saving: NOT measured.
+- `gts9p-device` -11 (chip off in sleep unless "stay connected" is chosen) and
+  Companion for Plasma 0.3.0-3 (choice of the two Wi-Fi sleep modes) are on
+  the tablet since 2026-12-26. 157 Companion tests pass on the laptop. The
+  choice itself in the window: NOT confirmed by the owner yet.
+- System image rebuilt on the laptop, 2026-12-26, with `linux-gts9p` -9 (the
+  boot images of r23, the same as on the tablet) and fingerprint -6;
+  `check-rootfs.sh` passes. NOT installed on a tablet. `build-rootfs.sh` now
+  also updates dependencies in an existing target and fails if one is old: it
+  had kept fingerprint -5.
+- Owner, 2026-12-26: the fingerprint icon shows in landscape only. Cause:
+  upstream's overlay places it once and can only guess Plasma's rotation.
+  Fix in `galaxy-companion-gts9p` -25 (asks `kscreen-doctor`; -24 had left and
+  right swapped). Owner: the icon is in the right spot now.
