@@ -1799,7 +1799,7 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   repeats the restore. One timed sleep. Owner, 2026-12-26: everything works;
   the first reads failed, later ones matched, also after a sleep. The log has
   ordinary non-matches there and no transport errors; the owner suspects the
-  matte screen protector. Enrolling with -6: NOT tested yet.
+  matte screen protector. Enrolling with -6 works (owner, 2026-12-26).
 - Kernel r19 on the tablet, 2026-12-26 (`boot` only): FAILED for the boot
   picture. The link was parked, the panel answered (80 00 05, brightness
   1024) and was taken over without a reset, but the owner saw static, then
@@ -1854,7 +1854,13 @@ first-boot firmware provisioning, which upstream itself calls a draft.
 - `gts9p-device` -11 (chip off in sleep unless "stay connected" is chosen) and
   Companion for Plasma 0.3.0-3 (choice of the two Wi-Fi sleep modes) are on
   the tablet since 2026-12-26. 157 Companion tests pass on the laptop. The
-  choice itself in the window: NOT confirmed by the owner yet.
+  owner switched it to "stay connected" in the window: it works; Wi-Fi drops
+  once then, because the firmware takes the mode only when it starts. Since
+  0.3.0-4 it is a toggle again (owner's wish), and its text says so.
+- Both modes in the owner's use, 2026-12-26 (log): chip off, 21 min asleep,
+  connected again 6 s after the wake; stay connected, still associated after a
+  sleep of 6 s and woken by an incoming SSH connection. Long sleeps in that
+  mode and the drain of either: NOT measured.
 - System image rebuilt on the laptop, 2026-12-26, with `linux-gts9p` -9 (the
   boot images of r23, the same as on the tablet) and fingerprint -6;
   `check-rootfs.sh` passes. NOT installed on a tablet. `build-rootfs.sh` now
