@@ -1,0 +1,58 @@
+--- a/usr/lib/galaxy-companion/galaxy_companion/actions.py
++++ b/usr/lib/galaxy-companion/galaxy_companion/actions.py
+@@ -47,6 +47,7 @@
+     # Galaxy Companion's torch icon, unless the profile names the port's own.
+     Action("flashlight", N_("Toggle the flashlight"),
+            device.current().flashlight.get("icon", "galaxy-companion-flashlight-symbolic")),
++    Action("power-menu", N_("Show the power menu"), "system-shutdown-symbolic"),
+     Action("command", N_("Run a command"), "utilities-terminal-symbolic"),
+ )
+ 
+--- a/usr/libexec/galaxy-companion-hardware
++++ b/usr/libexec/galaxy-companion-hardware
+@@ -1904,6 +1904,36 @@
+         settings.set_boolean("on", lit)
+         return GLib.SOURCE_REMOVE
+ 
++    def show_power_menu(self):
++        """Plasma's own screen for shutting down, restarting and logging out,
++        the one of Ctrl+Alt+Del.  Not above the lock screen: it would wait
++        behind it and appear after the unlocking."""
++        try:
++            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
++        except GLib.Error as error:
++            print(f"Cannot show the power menu: {error.message}", flush=True)
++            return False
++
++        def shown(connection, result):
++            try:
++                connection.call_finish(result)
++            except GLib.Error as error:
++                print(f"Cannot show the power menu: {error.message}", flush=True)
++
++        def locked(connection, result):
++            try:
++                if connection.call_finish(result).unpack()[0]:
++                    return
++            except GLib.Error:
++                pass    # no lock screen service: nothing is locked
++            connection.call("org.kde.LogoutPrompt", "/LogoutPrompt", "org.kde.LogoutPrompt",
++                            "promptAll", None, None, Gio.DBusCallFlags.NONE, 5000, None, shown)
++
++        bus.call("org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver",
++                 "GetActive", None, GLib.VariantType("(b)"), Gio.DBusCallFlags.NO_AUTO_START,
++                 1000, None, locked)
++        return True
++
+     def execute_mapping(self, mapping):
+         # Integrations hear about every S Pen gesture, whatever it is mapped to.
+         if mapping.startswith("gesture-") and getattr(self, "api", None) is not None:
+@@ -1933,6 +1963,8 @@
+             return True
+         if action == "flashlight":
+             return self.toggle_flashlight()
++        if action == "power-menu":
++            return self.show_power_menu()
+         if action == "app" and target:
+             app = Gio.DesktopAppInfo.new(target)
+             if app is None:
