@@ -3,15 +3,19 @@ From: x810-arch-kde <x810-arch-kde@x810.invalid>
 Date: Thu, 24 Dec 2026 00:00:00 +0000
 Subject: [PATCH] drm/msm/dp: stop the link for system sleep
 
-Going to sleep with a USB-C monitor in use reset the Galaxy Tab S9+ every
-time. When the picture stops, the monitor reports back within some 30 ms. Over
-Type-C this comes from the port manager's kthread, which is not frozen: it
-initialises the PHY and reads the sink over AUX for about 120 ms, while the
+Plug events of a USB-C monitor come from the port manager's kthread, which
+is not frozen for system sleep.  A monitor reports back when its picture
+stops, and again when it goes to standby during a longer sleep.  The
+handlers then initialise the PHY and read the sink over AUX while the
 suspend takes their clocks and power domains away.
 
-Once the outputs are off, release PHY and controller as if the monitor had been
-unplugged, and only take note of plug events until the resume. Then bring the
-link back before the outputs are restored.
+Once the outputs are off, release PHY and controller as if the monitor had
+been unplugged, and only take note of plug events until the resume.  Then
+bring the link back before the outputs are restored.
+
+On a Galaxy Tab S9+ without this, the monitor stayed dark after each of
+three sleeps of 60 s, long enough for it to go to standby, and one more
+such sleep reset the tablet.
 ---
  drivers/gpu/drm/msm/dp/dp_display.c | 88 +++++++++++++++++++++++++++++
  drivers/gpu/drm/msm/msm_drv.h       | 10 ++++
@@ -19,7 +23,7 @@ link back before the outputs are restored.
  3 files changed, 113 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
-index 004fccc2fd29763ede0428a0324c2dd6c0fb7bc7..10bf9731ba33887ceea0f134e08cbc41e6535b64 100644
+index 004fccc2fd29763ede0428a0324c2dd6c0fb7bc7..0c36dd09a3ba87bbadad5537c7688585263a5938 100644
 --- a/drivers/gpu/drm/msm/dp/dp_display.c
 +++ b/drivers/gpu/drm/msm/dp/dp_display.c
 @@ -107,6 +107,10 @@ struct msm_dp_display_private {
@@ -61,11 +65,11 @@ index 004fccc2fd29763ede0428a0324c2dd6c0fb7bc7..10bf9731ba33887ceea0f134e08cbc41
 + * msm_dp_display_sleep - stop the link for system sleep
 + * @msm_dp_display: DP display, its output already disabled
 + *
-+ * A sink that loses the picture reports back at once.  Over Type-C that comes
-+ * from a kthread which is not frozen: it would bring PHY and AUX up again while
-+ * their clocks and power domains are taken away, which resets the SoC.  Leave
-+ * the state of an unplugged display, but keep the modes, and only take note of
-+ * plug events until msm_dp_display_wake().
++ * A sink reports back when it loses the picture, and again when it goes to
++ * standby in a longer sleep.  Over Type-C that comes from a kthread which is
++ * not frozen: it would bring PHY and AUX up again while their clocks and power
++ * domains are taken away.  Leave the state of an unplugged display, but keep
++ * the modes, and only take note of plug events until msm_dp_display_wake().
 + */
 +void msm_dp_display_sleep(struct msm_dp *msm_dp_display)
 +{

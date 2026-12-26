@@ -36,10 +36,10 @@ What has run on the tablet is recorded in docs/STATUS.md.
 | 0136 | Ours: the display clocks are not switched to 19.2 MHz when their driver registers them, which froze the bootloader's picture. Works on the tablet (r23): with 0131-0135 the logo stays until Linux takes over | this repository |
 | 0137 | Ours: `mode-switch` for the USB controller, without which 0090 does nothing: USB failed after a monitor was unplugged. On the tablet since 2026-12-26 (r24): the laptop's network works again after the monitor, a USB stick did not yet | this repository |
 | 0138 | Ours: the USB PHY leaves DP-only mode as soon as DisplayPort has stopped; it stayed there and a USB stick after a monitor failed. Works on the tablet (r27): the stick is mounted after a monitor | this repository |
-| 0139 | Ours: the DisplayPort link is stopped for system sleep and plug events wait until the resume; written against the reset in sleep with a monitor, which it does NOT cure (r26). With the deep idle states blocked, sleep and the picture's return work with it | this repository |
+| 0139 | Ours: the DisplayPort link is stopped for system sleep and plug events wait until the resume. Needed for sleeps in which the monitor goes to standby: without it (r30) the monitor stayed dark after 60 s sleeps, three of three, and one more reset the tablet; with it (r29, r31) the picture came back after 60, 60 and 180 s. Does not cure the reset in every sleep, that is 0142 | this repository |
 | 0140 | Ours: a monitor is accepted right after boot, without upstream's wait for the first sleep (0048). Works on the tablet (r25) | this repository |
 | 0141 | Ours: 0097 no longer lowers the display clock below what another display needs; with both screens on a 4K monitor turned solid blue. On the tablet since r27: clock stays at 514 MHz with both on | this repository |
-| 0142 | Ours: the USB PHY goes through USB3 mode before its last exit, written against the reset in sleep with a monitor, which it does NOT cure (r27) | this repository |
+| 0142 | Ours: the PS5169 redriver is put in its safe state for system sleep and programmed again at the resume. Cures the reset in every sleep with a monitor in DisplayPort mode. Works on the tablet (r31): 8 of 8 sleeps in CXSD, sound on, picture back each time | this repository |
 | 0094–0103 | The port's update: Wi-Fi power save and link recovery, audio probe, display idle release, refresh rates, touch | kat1ewolf/fedora-galaxy-tab-s9-plus, commit 200e349 (kernel release 982) |
 
 ### 1. The port (0001–0085)

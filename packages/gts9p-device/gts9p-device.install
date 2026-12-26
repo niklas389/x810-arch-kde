@@ -27,12 +27,13 @@ _lockscreen() {
 post_upgrade() {
   _lockscreen
   _splash
+  # 1.0.982-12 had a workaround for the reset in sleep with a monitor, which
+  # kernel series patch 0142 fixes.  Its unit is gone: drop what enabled it.
+  local l=/etc/systemd/system/sleep.target.wants/gts9p-monitor-sleep.service
+  [ ! -L "$l" ] || rm "$l"
   # Services added after the first release: enable them once, on the upgrade
   # that brings them.
   if [ "$(vercmp "$2" 1.0.935-6)" -lt 0 ]; then
     systemctl enable gts9p-speaker-tuning.service 2>/dev/null || :
-  fi
-  if [ "$(vercmp "$2" 1.0.982-12)" -lt 0 ]; then
-    systemctl enable gts9p-monitor-sleep.service 2>/dev/null || :
   fi
 }

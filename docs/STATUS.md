@@ -1971,7 +1971,36 @@ first-boot firmware provisioning, which upstream itself calls a draft.
     `gcc_usb3_phy_gdsc` off once the PHY's supplies are off, and first move
     the USB pipe clock mux from the PHY to XO. We leave the GDSC on for
     retention (patch gcc-sm8550-usb-gdsc-retention) with the supplies off,
-    and never move the mux. Suspects, NOT confirmed.
+    and never move the mux. Both tested with a parameter in a test kernel
+    (r28, 2026-12-26): GDSCs switched off, and also with the mux on XO, the
+    tablet was reset in the first sleep each time. NOT the cause.
+  - Qualcomm's own tree (CodeLinaro msm-5.15, kernel.lnx.5.15.r71-rel): its
+    PHY driver is the same file. Its redriver driver (another chip) switches
+    the chip off for system sleep, but not in four-lane DisplayPort mode.
+- Sleep with a monitor, FIXED in the kernel (tablet, 2026-12-26/27, monitor in
+  DisplayPort mode, `gts9p-monitor-sleep` off, sound on unless noted). Two
+  faults:
+  1. The PS5169 redriver stayed in DisplayPort mode through sleep: reset in
+     every sleep at CX power collapse. Its driver had no sleep handling.
+     Patch 0142 puts it in its safe state and programs it again at the resume.
+  2. A monitor that goes to standby during a longer sleep sends plug events
+     the DisplayPort driver must not act on while asleep. Patch 0139, written
+     earlier against fault 1 and wrongly given up, does that.
+  Seen:
+  - r29 (0139, old 0142, redriver): 13 of 13 sleeps in CXSD, three boots, of
+    them 60, 60 and 180 s. Picture back each time (owner watched the 8 s ones).
+  - r30 (redriver only): 6 of 6 short sleeps and one of 60 s fine, but after
+    each of three 60 s sleeps the monitor stayed dark, and one more 60 s sleep
+    reset the tablet.
+  - r31 (0139 and redriver, the series now): 8 of 8 in CXSD, of them 60, 60
+    and 180 s, the monitor back after each.
+    After a restart with the workaround's package removed: 4 of 4, one of 60 s.
+  The old 0142 (USB PHY through USB3 mode before its last exit) is dropped:
+  nothing showed a need for it. `gts9p-monitor-sleep` is removed again
+  (gts9p-device 1.0.982-13). linux-gts9p 7.4.0-10 is built from r31; the
+  image has NOT been rebuilt with these two packages yet (laptop disk full).
+  NOT tested yet: a night with a monitor, USB devices after such a sleep, a
+  monitor with a USB hub (two-lane mode), waking by a USB keyboard.
 - Both screens on (r26, owner): the 4K monitor solid blue, flickering when the
   tablet is touched. Our idle release (0097) set the shared display clock to
   200 MHz, the monitor needs 514. Fine with `dpu_idle_release` off; patch 0141.

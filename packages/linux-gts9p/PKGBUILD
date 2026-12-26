@@ -11,7 +11,7 @@
 # (kat1ewolf/fedora-galaxy-tab-s9-plus, packaging/gts9p-kernel, MIT).
 pkgname=linux-gts9p
 pkgver=7.4.0
-pkgrel=9
+pkgrel=10
 pkgdesc="Mainline kernel, modules and Android boot set for the Galaxy Tab S9+ Wi-Fi (SM-X810)"
 arch=('aarch64')
 url='https://github.com/niklas389/x810-arch-kde'

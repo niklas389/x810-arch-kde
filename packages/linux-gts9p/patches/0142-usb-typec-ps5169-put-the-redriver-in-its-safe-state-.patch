@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] usb: typec: ps5169: put the redriver in its safe state for
+ system sleep
+
+The redriver stays in the mode of the port through system sleep.  With a
+monitor in DisplayPort mode a Galaxy Tab S9+ was reset every time it
+entered CX power collapse; with the redriver in its safe state by hand it
+slept and woke.
+
+Put it in its safe state on suspend and program the mode of the port on
+resume.  A mode or orientation change in between is only noted.
+---
+ drivers/usb/typec/mux/ps5169.c | 38 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/drivers/usb/typec/mux/ps5169.c b/drivers/usb/typec/mux/ps5169.c
+index fa873385484f2cdc6453a69195e50df9fa108c55..e8b8d2a35926e416837b626cb4dd41928b168696 100644
+--- a/drivers/usb/typec/mux/ps5169.c
++++ b/drivers/usb/typec/mux/ps5169.c
+@@ -12,6 +12,7 @@
+ #include <linux/i2c.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
++#include <linux/pm.h>
+ #include <linux/regmap.h>
+ #include <linux/usb/role.h>
+ #include <linux/usb/typec_dp.h>
+@@ -37,6 +38,7 @@ struct ps5169 {
+ 	enum typec_orientation orientation;
+ 	unsigned long mode;
+ 	unsigned int svid;
++	bool suspended;
+ 	u8 reg50;
+ 	u8 reg51;
+ 	u8 reg54;
+@@ -73,6 +75,10 @@ static int ps5169_program(struct ps5169 *ps)
+ 	u8 mode;
+ 	int ret;
+ 
++	/* The bus is gone: ps5169_resume() programs the latest state. */
++	if (ps->suspended)
++		return 0;
++
+ 	if (ps->orientation == TYPEC_ORIENTATION_NONE ||
+ 	    ps->mode == TYPEC_STATE_SAFE)
+ 		return ps5169_set_safe(ps);
+@@ -327,6 +333,37 @@ static void ps5169_remove(struct i2c_client *client)
+ 	typec_switch_put(ps->typec_switch);
+ }
+ 
++/*
++ * In DisplayPort mode the redriver keeps driving the lanes of the SoC's PHY,
++ * which loses its supplies in system sleep.
++ */
++static int ps5169_suspend(struct device *dev)
++{
++	struct ps5169 *ps = i2c_get_clientdata(to_i2c_client(dev));
++	int ret;
++
++	mutex_lock(&ps->lock);
++	ret = ps5169_set_safe(ps);
++	if (!ret)
++		ps->suspended = true;
++	mutex_unlock(&ps->lock);
++	return ret;
++}
++
++static int ps5169_resume(struct device *dev)
++{
++	struct ps5169 *ps = i2c_get_clientdata(to_i2c_client(dev));
++	int ret;
++
++	mutex_lock(&ps->lock);
++	ps->suspended = false;
++	ret = ps5169_program(ps);
++	mutex_unlock(&ps->lock);
++	return ret;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(ps5169_pm_ops, ps5169_suspend, ps5169_resume);
++
+ static const struct of_device_id ps5169_of_match[] = {
+ 	{ .compatible = "parade,ps5169" },
+ 	{ }
+@@ -337,6 +374,7 @@ static struct i2c_driver ps5169_driver = {
+ 	.driver = {
+ 		.name = "ps5169",
+ 		.of_match_table = ps5169_of_match,
++		.pm = pm_sleep_ptr(&ps5169_pm_ops),
+ 	},
+ 	.probe = ps5169_probe,
+ 	.remove = ps5169_remove,

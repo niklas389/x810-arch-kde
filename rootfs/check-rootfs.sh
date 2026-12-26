@@ -31,7 +31,7 @@ done
 # Ours: the panel recovery waits for Bluetooth, Bluetooth stops after the
 # sessions, and the screen corners start with every graphical session.
 [ -x "$new/usr/libexec/gts9p-wait-bluetooth" ] && [ -f "$new/usr/lib/systemd/system/ubuntu-gts9u-panel-coldboot-recover.service.d/20-gts9p-bluetooth.conf" ] || err "the panel recovery does not wait for Bluetooth"
-[ -x "$new/usr/libexec/gts9p-monitor-sleep" ] && [ -L "$new/etc/systemd/system/sleep.target.wants/gts9p-monitor-sleep.service" ] || err "gts9p-monitor-sleep.service is not enabled: sleep with a monitor resets the tablet"
+[ ! -e "$new/etc/systemd/system/sleep.target.wants/gts9p-monitor-sleep.service" ] && [ ! -L "$new/etc/systemd/system/sleep.target.wants/gts9p-monitor-sleep.service" ] || err "the monitor sleep workaround of gts9p-device 1.0.982-12 is still enabled"
 [ -f "$new/usr/lib/systemd/system/bluetooth.service.d/20-gts9p-stop-order.conf" ] || err "bluetooth.service stop order drop-in is missing"
 [ -L "$new/usr/lib/systemd/user/graphical-session.target.wants/gts9p-screen-corners.service" ] && [ -x "$new/usr/bin/qml6" ] && [ -d "$new/usr/lib/qt6/qml/org/kde/layershell" ] || err "screen corners are not set up"
 [ ! -e "$new/usr/bin/tuned-gui" ] && [ ! -e "$new/usr/share/applications/tuned-gui.desktop" ] || err "tuned-gui is in the image"
