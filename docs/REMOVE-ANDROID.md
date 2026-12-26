@@ -20,17 +20,29 @@ gives up is `userdata` (112 GB), which holds nothing Linux uses.
 
 ## Plan
 
-1. Only `userdata` and `linuxroot` change: both become one `linuxroot`. All
-   other partitions stay, `super` included: 10.9 GB buy an installation that
-   can fetch its firmware again at any time.
-2. The clean install then runs as before.
+1. Only `userdata` and `linuxroot` change (sda34 and sda35). `userdata`
+   shrinks to 256 MiB instead of going away: every partition keeps its number,
+   and what looks for it (bootloader, recovery) still finds it. `linuxroot`
+   gets the rest, 223.7 GiB. All other partitions stay, `super` included:
+   10.9 GB buy an installation that can fetch its firmware again at any time.
+2. The installed Linux is lost too: `linuxroot` begins somewhere else. The
+   install ZIP has to follow at once; until then nothing starts but recovery.
 3. Dual boot stays installed. Galaxy Companion shows its page only while a
-   boot set of Android is saved, so it is gone after a clean install and
-   comes back with such a set. The boot sets of Linux itself stay in use.
+   boot set of Android is saved. The merge takes the saved one with it (a copy
+   is on the laptop), so the page is gone.
 
-To do: `repartition-update-binary` (upstream) only splits (5-95 % Android)
-and formats a new `userdata`; the merge needs a script of its own, with the
-same checks and the same saved partition table.
+Steps, in TWRP:
+
+    RELEASE=1 tools/make-install-zip.sh USER [SSH_PUBLIC_KEY_FILE]   # asks for the password
+    adb push all-storage-for-linux-sm-x810.zip /tmp/   # flash; adb pull the saved table
+    # if it says so: Reboot -> Recovery
+    adb push arch-kde-sm-x810.zip /tmp/                # flash, then start the system
+
+`tools/twrp/merge-update-binary` checks tablet, disk and table first, writes
+both entries in one go and compares the 33 others. `tools/twrp/test-merge.sh`
+runs it in a virtual machine with the tablet's own table (36 checks passed,
+2026-12-26). NOT run on the tablet, and TWRP's own shell and `sgdisk` are not
+part of the test.
 
 There is no way back to One UI without `userdata` and `metadata` being made
 again (Android does that from its recovery) and Android's own boot images.
@@ -42,4 +54,5 @@ On the laptop, in the ignored `device/`: `backup-2026-12-23` (all small
 partitions; without `super userdata cache prism`) and
 `before-android-removal-2026-12-25` (`super`, and what Linux has made from the
 Android side: firmware, fingerprint runtime, speaker table, display profile,
-animations, Android's boot set). They need a second place before the merge.
+animations, Android's boot set). The owner archived them on the NAS too
+(2026-12-26). Nothing on the tablet itself needs a backup (owner).

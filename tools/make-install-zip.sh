@@ -9,6 +9,11 @@
 #   [ANDROID_PERCENT=50] make-install-zip.sh USER [SSH_PUBLIC_KEY_FILE]
 #
 # The initial password is random and written to device/install/CREDENTIALS.txt.
+#
+# RELEASE=1: for the installation that stays.  Asks for the password and stores
+# only its hash in the image, no automatic login, SSH with keys only (and off
+# without SSH_PUBLIC_KEY_FILE), and the ZIP that gives Linux all of the storage
+# (tools/make-merge-zip.py) instead of the split.
 set -euo pipefail
 user=${1:?USER}; key=${2:-}
 repo=$(cd "$(dirname "$0")/.." && pwd); out=$repo/device/install
@@ -16,15 +21,20 @@ up=$repo/work/upstream/fedora-galaxy-tab-s9-plus
 [ -x "$repo/work/new/usr/lib/systemd/systemd" ] || { echo "build the rootfs first (docs/BUILDING.md)" >&2; exit 1; }
 mkdir -p "$out" "$repo/work/out/bundle"
 
-if [ ! -s "$out/CREDENTIALS.txt" ]; then
+release=${RELEASE:-0}
+if [ "$release" = 1 ]; then
+  read -rsp "Password for $user on the tablet: " p1; echo; read -rsp "Again: " p2; echo
+  [ -n "$p1" ] && [ "$p1" = "$p2" ] || { echo "empty or not the same" >&2; exit 1; }
+  hash=$(openssl passwd -6 -stdin <<< "$p1"); unset p1 p2
+elif [ ! -s "$out/CREDENTIALS.txt" ]; then
   (umask 077; printf 'user: %s\npassword: %s\n' "$user" "$(openssl rand -base64 12)" > "$out/CREDENTIALS.txt")
 fi
-hash=$(sed -n 's/^password: //p' "$out/CREDENTIALS.txt" | openssl passwd -6 -stdin)
+[ "$release" = 1 ] || hash=$(sed -n 's/^password: //p' "$out/CREDENTIALS.txt" | openssl passwd -6 -stdin)
 pub=; [ -z "$key" ] || pub=$(cat "$key")
 
-"$repo/tools/rootless-builder.sh" bash -s "$user" "$hash" "$pub" <<'EOF'
+"$repo/tools/rootless-builder.sh" bash -s "$user" "$hash" "$pub" "$release" <<'EOF'
 set -euo pipefail
-user=$1; hash=$2; pub=$3; new=/new
+user=$1; hash=$2; pub=$3; release=$4; new=/new
 inroot() { chroot "$new" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 "$@"; }
 # Groups: the ones upstream's services expect of the desktop user, where they exist.
 groups=wheel; for g in video audio input render plugdev; do
@@ -40,12 +50,24 @@ if [ -n "$pub" ]; then
   printf '%s\n' "$pub" > "$new/home/$user/.ssh/authorized_keys"; chmod 600 "$new/home/$user/.ssh/authorized_keys"
 fi
 inroot chown -R "$user:$user" "/home/$user"
+auto=$new/etc/plasmalogin.conf.d/20-x810-autologin.conf
+keys=$new/etc/ssh/sshd_config.d/10-x810-keys-only.conf
+if [ "$release" = 1 ]; then
+  # /new may have been used for a test image before.
+  rm -f "$auto"
+  printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' |
+    install -Dm644 /dev/stdin "$keys"
+  if [ -z "$pub" ]; then rm -f "$new/home/$user/.ssh/authorized_keys"; inroot systemctl disable sshd.service
+  else inroot systemctl enable sshd.service; fi
+else
+rm -f "$keys"
 # No keyboard at first boot: log the owner in; the lock screen still asks.
 install -Dm644 /dev/stdin "$new/etc/plasmalogin.conf.d/20-x810-autologin.conf" <<CONF
 [Autologin]
 User=$user
 Session=plasma
 CONF
+fi
 rm -f "$new"/etc/ssh/ssh_host_* "$new/etc/machine-id"; echo uninitialized > "$new/etc/machine-id"
 cp "$new"/usr/lib/modules/*/android/{boot,init_boot,vendor_boot,dtbo,vbmeta}.img /out/bundle/
 chmod 644 /out/bundle/*.img
@@ -77,6 +99,12 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 ' "$up/scripts/make-twrp-zip.py" "$repo/work/out/bundle" "$out/arch-kde-sm-x810.zip" \
   --project "$up" --update-binary "$up/configs/twrp/gts9p/ubuntu-update-binary" \
   --rootfs "$repo/work/out/rootfs.img" --label "Arch Linux ARM + KDE Plasma for SM-X810"
+
+if [ "$release" = 1 ]; then
+  python3 "$repo/tools/make-merge-zip.py" "$out/all-storage-for-linux-sm-x810.zip"
+  (cd "$out" && sha256sum arch-kde-sm-x810.zip all-storage-for-linux-sm-x810.zip | tee SHA256SUMS)
+  exit 0
+fi
 
 # The storage split: GPT entries 34 and 35 of sda; formats userdata and metadata.
 pct=${ANDROID_PERCENT:-50}

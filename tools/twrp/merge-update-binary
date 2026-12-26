@@ -1,0 +1,212 @@
+#!/sbin/sh
+# SPDX-License-Identifier: MIT
+# Give the storage of Android's `userdata` to Linux, for the SM-X810 only.
+# Runs in TWRP, as the update-binary of a ZIP (tools/make-merge-zip.py).
+#
+# The opposite of upstream's split (configs/twrp/gts9p/repartition-update-binary
+# of kat1ewolf/fedora-galaxy-tab-s9-plus), with the same checks.  It rewrites
+# two entries of sda's partition table: 34, `userdata`, shrinks to 256 MiB, and
+# 35, `linuxroot`, starts right behind it and ends where it ended.  A small
+# `userdata` stays, so that every entry keeps its number and whatever looks for
+# that partition (bootloader, recovery) still finds it.
+#
+# BOTH systems' data are lost: One UI's, and the installed Linux, whose file
+# system begins somewhere else afterwards.  The tablet has nothing to start
+# until the installation ZIP is flashed.
+#
+# It never touches another partition, and it does not restart the tablet.
+# X810-MERGE-CONTRACT: rewrites gpt entries 34 and 35, clears the start of linuxroot, formats userdata
+
+OUTFD=$2
+ZIPFILE=$3
+
+DISK=/dev/block/sda
+BB=/dev/block/by-name
+EXPECT_DISK_GUID=98101B32-BBE2-4BF2-A06E-2BB33D000C20
+EXPECT_UD_START=3568128
+UD_GUID=1B81E7E6-F50D-419B-A739-2AEEF8DA3335
+LR_GUID=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+# In sectors of 4096 bytes: 256 MiB.
+UD_KEEP=65536
+STATE="Nothing has been changed."
+
+ui_print() {
+    echo "ui_print $1" >> /proc/self/fd/$OUTFD
+    echo "ui_print" >> /proc/self/fd/$OUTFD
+}
+
+abort() {
+    ui_print "ERROR: $1"
+    ui_print "$STATE"
+    exit 1
+}
+
+# TWRP's shell counts in 32 bits: everything about sectors goes through awk.
+# Not %d: some awks cut that off at 32 bits too, and sizes in bytes need more.
+calc() { awk "BEGIN { printf \"%.0f\", $1 }"; }
+is() { [ "$(calc "($1) ? 1 : 0")" = 1 ]; }
+gib() { awk -v s="$1" 'BEGIN { printf "%.1f GiB", s * 4096 / 1073741824 }'; }
+number() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
+
+entry() { sgdisk --info="$1" "$DISK" 2>/dev/null; }
+name_of() { echo "$1" | sed -n "s/^Partition name: '\(.*\)'\$/\1/p"; }
+type_of() { echo "$1" | sed -n 's/^Partition GUID code: \([0-9A-Fa-f-]*\).*/\1/p'; }
+guid_of() { echo "$1" | sed -n 's/^Partition unique GUID: \([0-9A-Fa-f-]*\).*/\1/p'; }
+first_of() { echo "$1" | sed -n 's/^First sector: \([0-9]*\).*/\1/p'; }
+last_of() { echo "$1" | sed -n 's/^Last sector: \([0-9]*\).*/\1/p'; }
+# Every other entry, to compare before and after.
+others() { sgdisk --print "$DISK" 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $1 != 34 && $1 != 35'; }
+
+ui_print "---------------------------------------"
+ui_print " SM-X810: all of the storage for Linux"
+ui_print "---------------------------------------"
+
+# --- this tablet, this disk, this table -------------------------------------
+
+case "$(getprop ro.product.device)" in
+    gts9p|gts9pwifi) ;;
+    *) abort "this is not a gts9p" ;;
+esac
+EM_MODEL="$(getprop ro.boot.em.model)"
+case "$EM_MODEL" in
+    SM-X810) ;;
+    '') case "$(getprop ro.bootloader)" in
+            X810*) ;;
+            *) abort "cannot tell that this is an SM-X810" ;;
+        esac ;;
+    *) abort "expected SM-X810; got '$EM_MODEL'" ;;
+esac
+
+for tool in sgdisk awk sed dd blockdev sha256sum; do
+    command -v $tool >/dev/null 2>&1 || abort "this recovery has no $tool"
+done
+[ -b "$DISK" ] || abort "$DISK is not a block device"
+[ "$(blockdev --getss "$DISK" 2>/dev/null)" = 4096 ] || abort "unexpected sector size"
+
+DISK_GUID="$(sgdisk --print "$DISK" 2>/dev/null | sed -n 's/^Disk identifier (GUID): //p')"
+[ "$DISK_GUID" = "$EXPECT_DISK_GUID" ] || abort "this is not the internal storage"
+sgdisk --verify "$DISK" 2>/dev/null | grep -q '^No problems found' || \
+    abort "the partition table has problems; look at it first"
+
+UD="$(entry 34)"; LR="$(entry 35)"
+UD_FIRST="$(first_of "$UD")"; UD_LAST="$(last_of "$UD")"
+LR_FIRST="$(first_of "$LR")"; LR_LAST="$(last_of "$LR")"; LR_UNIQUE="$(guid_of "$LR")"
+
+[ "$(name_of "$UD")" = userdata ] && [ "$(type_of "$UD")" = "$UD_GUID" ] || \
+    abort "entry 34 is not userdata"
+[ "$(name_of "$LR")" = linuxroot ] && [ "$(type_of "$LR")" = "$LR_GUID" ] || \
+    abort "entry 35 is not linuxroot; this storage was never split"
+[ "$UD_FIRST" = "$EXPECT_UD_START" ] || abort "userdata starts at '$UD_FIRST'"
+for n in "$UD_LAST" "$LR_FIRST" "$LR_LAST"; do
+    number "$n" || abort "cannot read the partition table"
+done
+[ "${#LR_UNIQUE}" = 36 ] || abort "cannot read linuxroot's GUID"
+[ "$LR_FIRST" = "$(calc "$UD_LAST + 1")" ] || abort "linuxroot does not follow userdata"
+is "$LR_LAST > $LR_FIRST" || abort "linuxroot has no size"
+
+NEW_UD_LAST="$(calc "$UD_FIRST + $UD_KEEP - 1")"
+NEW_LR_FIRST="$(calc "$UD_FIRST + $UD_KEEP")"
+
+if [ "$UD_LAST" = "$NEW_UD_LAST" ]; then
+    ui_print "Already done: linuxroot has $(gib "$(calc "$LR_LAST - $LR_FIRST + 1")")."
+    ui_print "Nothing has been changed. Flash the installation ZIP next."
+    exit 0
+fi
+is "$UD_LAST > $NEW_UD_LAST" || abort "userdata is smaller than expected"
+
+# Both partitions lose their contents, so the ZIP must not lie on one of them.
+case "$ZIPFILE" in
+    /data/*|/sdcard/*|/mnt/sdcard/*|/storage/*)
+        abort "the ZIP lies on userdata; put it in /tmp or on a microSD" ;;
+esac
+
+ui_print "userdata   $(gib "$(calc "$UD_LAST - $UD_FIRST + 1")") -> $(gib "$UD_KEEP")"
+ui_print "linuxroot  $(gib "$(calc "$LR_LAST - $LR_FIRST + 1")") -> $(gib "$(calc "$LR_LAST - $NEW_LR_FIRST + 1")")"
+
+# --- nothing may use either partition ---------------------------------------
+
+mounts_of() {
+    node="$1"; real="$(readlink -f "$node" 2>/dev/null)"
+    while read -r dev mnt rest; do
+        [ "$dev" = "$node" ] || [ "$dev" = "${real:-$node}" ] || continue
+        echo "$mnt"
+    done < /proc/mounts
+}
+# /sdcard is a view of /data/media.
+umount /sdcard 2>/dev/null
+for part in userdata linuxroot; do
+    [ -e "$BB/$part" ] || abort "$BB/$part is missing"
+    for mnt in $(mounts_of "$BB/$part"); do
+        umount "$mnt" 2>/dev/null || abort "cannot unmount $mnt; restart recovery and try again"
+    done
+    [ -z "$(mounts_of "$BB/$part")" ] || abort "$part is still in use"
+done
+
+# --- keep the old table -----------------------------------------------------
+
+BACKUP=/tmp/gpt-sda-before-merge.bin
+rm -f "$BACKUP"
+sgdisk --backup="$BACKUP" "$DISK" >/dev/null 2>&1 && [ -s "$BACKUP" ] || \
+    abort "cannot save the partition table"
+ZIPDIR="$(dirname "$ZIPFILE")"
+[ "$ZIPDIR" = /tmp ] || cp "$BACKUP" "$ZIPDIR/" 2>/dev/null
+ui_print "Old table: $BACKUP (gone after a restart)"
+ui_print "  adb pull $BACKUP"
+OTHERS="$(others)"
+[ "$(echo "$OTHERS" | wc -l | tr -d ' ')" = 33 ] || abort "expected 33 other partitions"
+
+# --- the write: one call, so there is never a table without the entries -----
+
+STATE="The table may have changed. Restore: sgdisk --load-backup=$BACKUP $DISK"
+ui_print "Rewriting entries 34 and 35..."
+sgdisk --set-alignment=1 \
+    --delete=35 --delete=34 \
+    --new=34:"$UD_FIRST":"$NEW_UD_LAST" \
+    --typecode=34:"$UD_GUID" --partition-guid=34:"$UD_GUID" \
+    --change-name=34:userdata \
+    --new=35:"$NEW_LR_FIRST":"$LR_LAST" \
+    --typecode=35:"$LR_GUID" --partition-guid=35:"$LR_UNIQUE" \
+    --change-name=35:linuxroot \
+    "$DISK" >/tmp/x810-merge.log 2>&1 || abort "sgdisk failed (/tmp/x810-merge.log)"
+sync
+
+UD="$(entry 34)"; LR="$(entry 35)"
+[ "$(first_of "$UD")" = "$UD_FIRST" ] && [ "$(last_of "$UD")" = "$NEW_UD_LAST" ] && \
+    [ "$(name_of "$UD")" = userdata ] && [ "$(type_of "$UD")" = "$UD_GUID" ] || \
+    abort "userdata reads back wrong"
+[ "$(first_of "$LR")" = "$NEW_LR_FIRST" ] && [ "$(last_of "$LR")" = "$LR_LAST" ] && \
+    [ "$(name_of "$LR")" = linuxroot ] && [ "$(type_of "$LR")" = "$LR_GUID" ] || \
+    abort "linuxroot reads back wrong"
+[ "$(others)" = "$OTHERS" ] || abort "another entry changed"
+sgdisk --verify "$DISK" 2>/dev/null | grep -q '^No problems found' || abort "the new table has problems"
+ui_print "The new table is written and checked."
+
+# --- the running kernel has to know it before anything is written -----------
+
+STATE="The table is done. Restart into recovery, then flash this ZIP or the installation ZIP."
+blockdev --rereadpt "$DISK" >/dev/null 2>&1
+sleep 1
+size() { blockdev --getsize64 "$BB/$1" 2>/dev/null; }
+if [ "$(size userdata)" != "$(calc "$UD_KEEP * 4096")" ] || \
+   [ "$(size linuxroot)" != "$(calc "($LR_LAST - $NEW_LR_FIRST + 1) * 4096")" ]; then
+    ui_print "The recovery still uses the old table."
+    ui_print "Reboot -> Recovery, then flash the installation ZIP."
+    exit 0
+fi
+
+# No remains of an old file system where the new one will begin.
+dd if=/dev/zero of="$BB/linuxroot" bs=1048576 count=16 2>/dev/null || \
+    abort "cannot write to linuxroot"
+# Android's own set-up is not needed; this only gives recovery a /data.
+if command -v make_f2fs >/dev/null 2>&1; then
+    make_f2fs -g android "$BB/userdata" >/dev/null 2>&1
+elif command -v mkfs.f2fs >/dev/null 2>&1; then
+    mkfs.f2fs -f "$BB/userdata" >/dev/null 2>&1
+fi || ui_print "userdata was not formatted (harmless)."
+sync
+
+ui_print "---------------------------------------"
+ui_print " Done. Do not start the system yet:"
+ui_print " flash the installation ZIP next."
+ui_print "---------------------------------------"
+exit 0
