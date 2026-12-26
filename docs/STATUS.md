@@ -1998,7 +1998,15 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   The old 0142 (USB PHY through USB3 mode before its last exit) is dropped:
   nothing showed a need for it. `gts9p-monitor-sleep` is removed again
   (gts9p-device 1.0.982-13). linux-gts9p 7.4.0-10 is built from r31; the
-  image has NOT been rebuilt with these two packages yet (laptop disk full).
+  image is rebuilt with both, 2026-12-27, and `rootfs/check-rootfs.sh` passes.
+  Owner's test on r31 (2026-12-27): power-button sleep of 10 s with the
+  monitor, picture back on both screens; monitor after the laptop: picture.
+  NOT working, cause unknown: the laptop 4 s after the monitor was unplugged.
+  It charged, the gadget was bound, the controller stayed "not attached" for
+  the 13 s it was plugged in and the laptop logged nothing. The PHY and mux
+  calls were the same as in a plug that worked four minutes later, after a
+  second monitor. With the laptop left in: sleep, role to host, sleep, role
+  to device, connected again within 2 s.
   NOT tested yet: a night with a monitor, USB devices after such a sleep, a
   monitor with a USB hub (two-lane mode), waking by a USB keyboard.
 - Both screens on (r26, owner): the 4K monitor solid blue, flickering when the
