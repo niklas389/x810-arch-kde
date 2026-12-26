@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] arm64: dts: qcom: sm8550-samsung-gts9pwifi: switch the USB
+ clock for monitors
+
+A USB-C monitor that takes all four lanes for DisplayPort leaves the USB
+controller without the PHY's pipe clock. "usb: dwc3: qcom: Use the UTMI clock
+as PIPE clock in DisplayPort-only modes" handles that, but only for a
+controller with the "mode-switch" property, which this one did not have: after
+the monitor was unplugged its device mode failed to start (-19) and the next
+host session ended in "Host halt failed, -110", until the controller had been
+powered off once.
+
+Add the property.
+---
+ arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+index d217f16f47772fc5a1fcfc95fada19bf6b044e0d..90dc39c178eb5216f28d671b3f17d1435b83ea94 100644
+--- a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
++++ b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+@@ -1958,6 +1958,12 @@ &usb_1 {
+ 	 * attached: with it, the controller stays powered through the sleep.
+ 	 */
+ 	wakeup-source;
++
++	/*
++	 * A monitor that takes all four lanes leaves the controller without
++	 * the PHY's pipe clock: it has to run on the UTMI clock meanwhile.
++	 */
++	mode-switch;
+ 	status = "okay";
+ };
+ 

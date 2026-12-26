@@ -34,6 +34,7 @@ What has run on the tablet is recorded in docs/STATUS.md.
 | 0134 | Ours: SM8550's PCIe port no longer claims hot-plug, and `pcie_qcom.d3cold_in_suspend` (off by default) switches link and Wi-Fi chip off in sleep. Works on the tablet (one timed sleep) | this repository |
 | 0135 | Ours: the bootloader's picture stays readable through the SMMU until the display driver takes over (Samsung: `qcom,handoff-smrs`). On the tablet since 2026-12-26 (r22) | this repository |
 | 0136 | Ours: the display clocks are not switched to 19.2 MHz when their driver registers them, which froze the bootloader's picture. Works on the tablet (r23): with 0131-0135 the logo stays until Linux takes over | this repository |
+| 0137 | Ours: `mode-switch` for the USB controller, without which 0090 does nothing: USB failed after a monitor was unplugged. NOT yet on the tablet | this repository |
 | 0094–0103 | The port's update: Wi-Fi power save and link recovery, audio probe, display idle release, refresh rates, touch | kat1ewolf/fedora-galaxy-tab-s9-plus, commit 200e349 (kernel release 982) |
 
 ### 1. The port (0001–0085)

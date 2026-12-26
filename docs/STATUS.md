@@ -1870,3 +1870,29 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   upstream's overlay places it once and can only guess Plasma's rotation.
   Fix in `galaxy-companion-gts9p` -25 (asks `kscreen-doctor`; -24 had left and
   right swapped). Owner: the icon is in the right spot now.
+
+## Before the clean installation (2026-12-26)
+
+- Power menu: holding the power button shows Plasma's shut down / restart
+  screen (`galaxy-companion-gts9p` -26, action `power-menu`, the default).
+  Works (owner). Not shown above the lock screen.
+- USB after a monitor (r23, the owner's plug test twice, once with the
+  controller on `auto`, once on `on`): laptop: network up; monitor: picture;
+  laptop again: only charging, `failed to start x810net: -19` when the monitor
+  was removed. In the second run the stick after that failed too:
+  `Host halt failed, -110`. So power saving is not the cause. Switching the
+  controller off once (role `device`, `auto`, wait for `suspended`, `host`)
+  brought the stick back. That -110 is the symptom patch 0090 describes, but
+  our device tree lacked the `mode-switch` it needs. Patch 0137 adds it: NOT
+  yet on the tablet.
+- USB autosuspend stays off (`on`): idle it suspends and resumes without
+  errors, but no saving was visible (4 x 8 s, too noisy to tell).
+- USB stick (owner): XFS on the whole disk. The kernel package did not ship
+  the module; now it ships xfs, btrfs and f2fs. The xfs module, loaded by hand
+  on r23, mounted the stick read-only and read from it. btrfs and f2fs: loaded
+  only, nothing mounted.
+- `tools/twrp/merge-update-binary` and `tools/make-merge-zip.py` give Linux all
+  of the storage (docs/REMOVE-ANDROID.md); 36 checks passed in a virtual
+  machine. `RELEASE=1 tools/make-install-zip.sh` makes the image that stays.
+  Neither has run for real yet.
+- The backups in `device/` are archived and copied to the owner's NAS (owner).

@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: 546d395eee716fc3a02242db248d7ecf68b52745
+# tree: f29e8e61522b903bf96cd3b92d346b5f7608c9dc
 #
 # 1. Port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased from v7.2.9
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -166,3 +166,5 @@
 # 15. Ours: no noise between the bootloader's picture and Linux
 0135-iommu-arm-smmu-qcom-arm64-dts-sm8550-samsung-gts9pwi.patch
 0136-clk-qcom-dispcc-sm8550-don-t-park-the-display-clocks.patch
+# 16. Ours: USB after a monitor
+0137-arm64-dts-qcom-sm8550-samsung-gts9pwifi-switch-the-U.patch

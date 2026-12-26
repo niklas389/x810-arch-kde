@@ -166,7 +166,7 @@ fi
 root=$out/modules-root
 mods=$root/lib/modules/$release
 upd=$mods/updates
-install -d "$upd/netfilter"
+install -d "$upd/netfilter" "$upd/fs"
 
 sign() { "$build/scripts/sign-file" "$sig_hash" "$key" "$cert" "$1"; }
 # install MODULE.ko [SUBDIR]: sign it, check signature and version, install.
@@ -203,6 +203,21 @@ ln -s "$src"/fs/erofs/* "$stage/erofs/"
 kmake -j"$jobs" M="$stage/erofs" modules
 [ -z "$(modinfo -F depends "$stage/erofs/erofs.ko")" ] || die "erofs.ko depends on other modules"
 install_ko "$stage/erofs/erofs.ko"
+
+# File systems of other Linux computers' disks (USB sticks, SD cards).
+for s in XFS_FS BTRFS_FS F2FS_FS XOR_BLOCKS RAID6_PQ CRYPTO_LIB_BLAKE2B; do
+	grep -qx "CONFIG_$s=m" "$build/.config" || die "CONFIG_$s=m expected"
+done
+kmake -j"$jobs" M="$src/lib/raid" modules
+kmake M="$src/lib/crypto" libblake2b.ko
+kmake -j"$jobs" M="$src/fs/xfs" modules
+kmake -j"$jobs" M="$src/fs/f2fs" modules
+kmake -j"$jobs" M="$src/fs/btrfs" \
+	KBUILD_EXTRA_SYMBOLS="$src/lib/raid/Module.symvers $src/lib/crypto/Module.symvers" modules
+for m in lib/crypto/libblake2b lib/raid/xor/xor lib/raid/raid6/raid6_pq fs/xfs/xfs fs/f2fs/f2fs fs/btrfs/btrfs; do
+	llvm-strip --strip-debug "$src/$m.ko"
+	install_ko "$src/$m.ko" fs
+done
 
 grep -qx 'CONFIG_QCOM_STATS=m' "$build/.config" || die "CONFIG_QCOM_STATS=m expected"
 stage_dir qcom_stats
