@@ -1896,3 +1896,77 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   machine. `RELEASE=1 tools/make-install-zip.sh` makes the image that stays.
   Neither has run for real yet.
 - The backups in `device/` are archived and copied to the owner's NAS (owner).
+- r24 on the tablet (patch 0137), the owner's plug test: stick mounted
+  read-write by Plasma; laptop's network up; monitor: no picture, see below;
+  laptop after the monitor: network up, no `-19` (fixed); stick after that:
+  not detected, `can't setup: -110`. Traced: at the unplug the PHY was asked
+  for USB mode while DisplayPort was still powered and never made the change.
+  Patch 0138, not yet on the tablet.
+- Monitor after a restart: no picture until the tablet has slept once AND the
+  monitor is plugged in again. Upstream's workaround (patch 0048) holds the
+  plug signal back; its replay after the sleep did not come, probably
+  cancelled by KWin's own probe at the wake. Plugged in again: picture. Patch
+  0139 drops the workaround, not yet on the tablet. Its reason was a reset in
+  the first sleep after using the monitor: test that first.
+- Same wake (Wi-Fi in "stay connected"): the link was down again, `failed to
+  wakeup from wow: -110`, Wi-Fi gone until ath11k was rebound, about a minute.
+  Second such failure by itself after 2026-12-25; "stay connected" is still
+  not reliable.
+- Sleep drain over a night (r24, tablet, 2026-12-26 04:04:38-13:28:23, one
+  sleep, not charging): 71 % to 63 %, about 0.85 % per hour. 9.40 of 9.40 h
+  in CXSD, the deepest state. Whole percent steps, so +-0.1 % per hour. Wi-Fi
+  off in that sleep; connected again about 5 s after the wake.
+  Same as with Wi-Fi left in its reset state (0.87 %/h, 2026-12-24): the
+  Wi-Fi chip is NOT the unexplained drain. Cause still open.
+- Monitor and sleep, r25, tablet, 2026-12-26: picture right after a restart
+  (0140 works). Going to sleep with the picture on reset the tablet, once
+  before and once after a first sleep, so upstream's "first sleep" was not the
+  cause; the three hangs of 2026-12-23/24 look the same. No crash record. A
+  sleep with the monitor attached but its output never started was fine
+  (2026-12-26 03:51). Traced awake: 34 ms after the output stops the monitor
+  reports in, and the port manager's kthread initialises PHY and AUX again for
+  about 120 ms. In a sleep that falls into the power-down. Patch 0139 stops
+  the link before; that this is the reset is NOT confirmed until r26 has slept
+  with a monitor on.
+- Monitor and sleep, r26, tablet, 2026-12-26: still a reset, so 0139 and the
+  theory above were wrong. Narrowed down, monitor attached each time:
+  - `pm_test` freezer, devices, platform with the picture on: fine.
+  - Real sleep with the picture on, or with its output off: reset.
+  - Real sleep, output never on since the restart: reset. Not the picture.
+  - Picture on, deep CPU idle states blocked: fine, the picture came back.
+    No interrupt but timer and IPI during that sleep.
+  - `typec_displayport` unbound first, output never on: fine twice, 19.9 of
+    20 s in CXSD. After a picture: woke, but CXSD was not reached (once).
+  - Clocks, regulators, RPMh votes, dispcc registers: same in both cases.
+  - USB controller unbound: no reset, but no CXSD either, so no evidence.
+  So the reset comes in CX power collapse. Unbinding the alternate mode also
+  takes the muxes, and with them the USB PHY, out of DP-only mode: patch 0142
+  does that for sleep. r27: does NOT cure it, reset again (first try ended
+  with -EBUSY, the second slept and reset).
+  Further with r27:
+  - The PMIC's power-on log (PMK8550 SDAM) shows a warm reset, no fault.
+  - SBU switch opened, or sound card detached: reset.
+  - PS5169 redriver set to its safe state: first sleep fine, second a reset.
+    So the redriver has a part in it; the cause is still NOT known.
+  - Alternate mode dropped before and entered again after each sleep: three of
+    three cycles in CXSD.
+  - `gts9p-monitor-sleep.service` does that. Two normal sleeps with monitor
+    and sound: no reset, CXSD reached, the picture came back by itself.
+  - A sound still playing when sleep starts keeps the tablet out of CXSD for
+    that whole sleep (three of three; fine without PipeWire). Plasma plays one
+    about 1-2 s after a monitor goes away. Not fixed.
+- Owner's plug test, r27 with `gts9p-monitor-sleep`, 2026-12-26 23:00: slept
+  20 s with the monitor, picture back at once; monitor unplugged during an 8 s
+  sleep, fine. Stick after the monitor mounted read-write (0138 works).
+  Monitor after the laptop: picture.
+  NOT working: the laptop right after the stick. It never enumerated the
+  tablet (`device descriptor read/64, error -110`, then -71); the tablet's
+  controller stayed in `default` with no network. Power contract was fine.
+  Longer sleeps with a monitor are not tested.
+- Both screens on (r26, owner): the 4K monitor solid blue, flickering when the
+  tablet is touched. Our idle release (0097) set the shared display clock to
+  200 MHz, the monitor needs 514. Fine with `dpu_idle_release` off; patch 0141.
+- Reading all of dispcc's registers through debugfs regmap oopses above
+  0xffff and leaves the clock controller locked: the next sleep hangs.
+- Standby 2026-12-26 15:09-21:42 (r26, nothing attached): 65 % to 58 %, about
+  1 % per hour.

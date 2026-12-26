@@ -34,7 +34,12 @@ What has run on the tablet is recorded in docs/STATUS.md.
 | 0134 | Ours: SM8550's PCIe port no longer claims hot-plug, and `pcie_qcom.d3cold_in_suspend` (off by default) switches link and Wi-Fi chip off in sleep. Works on the tablet (one timed sleep) | this repository |
 | 0135 | Ours: the bootloader's picture stays readable through the SMMU until the display driver takes over (Samsung: `qcom,handoff-smrs`). On the tablet since 2026-12-26 (r22) | this repository |
 | 0136 | Ours: the display clocks are not switched to 19.2 MHz when their driver registers them, which froze the bootloader's picture. Works on the tablet (r23): with 0131-0135 the logo stays until Linux takes over | this repository |
-| 0137 | Ours: `mode-switch` for the USB controller, without which 0090 does nothing: USB failed after a monitor was unplugged. NOT yet on the tablet | this repository |
+| 0137 | Ours: `mode-switch` for the USB controller, without which 0090 does nothing: USB failed after a monitor was unplugged. On the tablet since 2026-12-26 (r24): the laptop's network works again after the monitor, a USB stick did not yet | this repository |
+| 0138 | Ours: the USB PHY leaves DP-only mode as soon as DisplayPort has stopped; it stayed there and a USB stick after a monitor failed. Works on the tablet (r27): the stick is mounted after a monitor | this repository |
+| 0139 | Ours: the DisplayPort link is stopped for system sleep and plug events wait until the resume; written against the reset in sleep with a monitor, which it does NOT cure (r26). With the deep idle states blocked, sleep and the picture's return work with it | this repository |
+| 0140 | Ours: a monitor is accepted right after boot, without upstream's wait for the first sleep (0048). Works on the tablet (r25) | this repository |
+| 0141 | Ours: 0097 no longer lowers the display clock below what another display needs; with both screens on a 4K monitor turned solid blue. On the tablet since r27: clock stays at 514 MHz with both on | this repository |
+| 0142 | Ours: the USB PHY goes through USB3 mode before its last exit, written against the reset in sleep with a monitor, which it does NOT cure (r27) | this repository |
 | 0094–0103 | The port's update: Wi-Fi power save and link recovery, audio probe, display idle release, refresh rates, touch | kat1ewolf/fedora-galaxy-tab-s9-plus, commit 200e349 (kernel release 982) |
 
 ### 1. The port (0001–0085)

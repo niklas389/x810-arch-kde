@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] phy: qcom: qmp-combo: leave DP-only mode before the last exit
+
+A four-lane monitor puts the PHY into DP-only mode, with the USB3 PHY held in
+reset. System sleep then exits the PHY from there. On the Galaxy Tab S9+ the
+SoC was reset as soon as it entered CX power collapse, picture on or off,
+while the same sleep without the collapse was fine. With the Type-C muxes out
+of DisplayPort mode, which returns the PHY to USB3 mode, it reached the
+collapse and woke up.
+
+Do the same on the last exit: switch to USB3 mode first and remember the mode
+the mux asked for, so that the next init returns to it.
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-combo.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+index 133252675d63c4ee6f19d827a3816a3027f2c59d..2f13bae81f096bca595093cee8a2d058f4fc4ca0 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -4515,6 +4515,24 @@ static int qmp_combo_usb_exit(struct phy *phy)
+ 		return 0;
+ 	}
+ 
++	/*
++	 * Last user, still in DP-only mode for a monitor (system sleep): the
++	 * USB3 PHY sits in reset and was never powered down in order.  A
++	 * Galaxy Tab S9+ left like that is reset in CX power collapse.  Go
++	 * through USB3 mode, the next init returns to the mode of the mux.
++	 */
++	if (qmp->init_count == 1 && !qmp->dp_init_count &&
++	    qmp->qmpphy_mode == QMPPHY_MODE_DP_ONLY) {
++		enum qmpphy_mode next = qmp->mode_pending ?
++					qmp->pending_mode : QMPPHY_MODE_DP_ONLY;
++
++		qmp_combo_reconfigure_phy(qmp, QMPPHY_MODE_USB3_ONLY);
++		if (next != QMPPHY_MODE_USB3_ONLY) {
++			qmp->pending_mode = next;
++			qmp->mode_pending = true;
++		}
++	}
++
+ 	ret = qmp_combo_usb_power_off(phy);
+ 	if (ret)
+ 		return ret;

@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm/dpu: idle release: keep the clock other displays need
+
+With dpu_idle_release an idle command-mode panel lowers the core clock to
+its slowest operating point. All CRTCs share that clock: with a 4K monitor
+next to the panel of the Galaxy Tab S9+ it fell from 514 to 200 MHz, and the
+monitor showed the solid blue of an underrun.
+
+Go no lower than the other enabled CRTCs need, as the bandwidth vote already
+does.
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
+index dda2076ddc75fe084fc15f50195962be073da3cb..e5e53e404236a41c1f1c6c31f962e792778d3b18 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
+@@ -303,10 +303,24 @@ static bool dpu_core_perf_cmd_only(struct drm_crtc *crtc)
+ 	return true;
+ }
+ 
+-static void dpu_core_perf_idle_clk(struct dpu_kms *kms, struct dpu_crtc *dpu_crtc)
++/*
++ * All CRTCs share the core clock: go no lower than the other enabled ones
++ * need, a video-mode one among them fetches all the time.
++ */
++static void dpu_core_perf_idle_clk(struct dpu_kms *kms, struct drm_crtc *crtc)
+ {
++	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
+ 	unsigned long rate = 0;
+ 	struct dev_pm_opp *opp;
++	struct drm_crtc *tmp;
++
++	drm_for_each_crtc(tmp, crtc->dev) {
++		if (tmp == crtc || !tmp->enabled)
++			continue;
++		rate = max_t(u64, rate,
++			     to_dpu_crtc_state(tmp->state)->new_perf.core_clk_rate);
++	}
++	rate = min_t(u64, rate, kms->perf.max_core_clk_rate);
+ 
+ 	opp = dev_pm_opp_find_freq_ceil(&kms->pdev->dev, &rate);
+ 	if (IS_ERR(opp))
+@@ -362,7 +376,7 @@ void dpu_core_perf_crtc_release_bw(struct drm_crtc *crtc)
+ 			_dpu_core_perf_crtc_update_bus(kms, crtc);
+ 		if (READ_ONCE(dpu_idle_release) &&
+ 		    kms->perf.perf_tune.mode == DPU_PERF_MODE_NORMAL)
+-			dpu_core_perf_idle_clk(kms, dpu_crtc);
++			dpu_core_perf_idle_clk(kms, crtc);
+ 	}
+ }
+ 

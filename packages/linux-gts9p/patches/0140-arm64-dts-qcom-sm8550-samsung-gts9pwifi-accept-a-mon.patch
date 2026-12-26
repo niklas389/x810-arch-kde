@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] arm64: dts: qcom: sm8550-samsung-gts9pwifi: accept a monitor
+ right after boot
+
+The port ignored monitors until the tablet had slept once, because a sleep
+after using the external output reset the board. That reset had nothing to do
+with the first sleep, see "drm/msm/dp: stop the link for system sleep". The
+replay after that sleep was also lost if the compositor probed the connector
+first, so a monitor plugged in before it stayed dark until the next plug.
+
+Drop the property.
+---
+ arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts | 7 -------
+ 1 file changed, 7 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+index 90dc39c178eb5216f28d671b3f17d1435b83ea94..346ba61d1aa4a5046d18943fb2680328d7616067 100644
+--- a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
++++ b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+@@ -1982,13 +1982,6 @@ &usb_dp_qmpphy_out {
+ };
+ 
+ &mdss_dp0 {
+-	/*
+-	 * The ANA38407 needs one platform suspend/resume after a cold boot.
+-	 * Activating the external DPU encoder before that cycle makes the
+-	 * platform suspend reset the board.  Keep Type-C negotiation and USB
+-	 * host mode alive, but replay its out-of-band HPD after the recovery.
+-	 */
+-	qcom,defer-hpd-until-first-resume;
+ 	status = "okay";
+ };
+ 

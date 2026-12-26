@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] phy: qcom: qmp-combo: apply a delayed mode change when
+ DisplayPort stops
+
+When a USB-C monitor is unplugged, the Type-C mux asks for USB mode while the
+DP PHY is still powered. The change is put off then, and picked up by the next
+qmp_combo_com_init() that finds nothing initialised. With the USB PHY still in
+use that never comes: the PHY stays in DP-only mode without a pipe clock, and
+a USB device plugged in later fails with "can't setup: -110".
+
+Make the change as soon as the DP PHY has been released.
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-combo.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+index 838f923a9461245b4eca73014227dc045f65bd6a..133252675d63c4ee6f19d827a3816a3027f2c59d 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -4281,6 +4281,9 @@ static int qmp_combo_dp_init(struct phy *phy)
+ 	return ret;
+ }
+ 
++static int qmp_combo_reconfigure_phy(struct qmp_combo *qmp,
++				     enum qmpphy_mode new_mode);
++
+ static int qmp_combo_dp_exit(struct phy *phy)
+ {
+ 	struct qmp_combo *qmp = phy_get_drvdata(phy);
+@@ -4291,6 +4294,14 @@ static int qmp_combo_dp_exit(struct phy *phy)
+ 
+ 	qmp->dp_init_count--;
+ 
++	/*
++	 * A mode change had to wait for the DP PHY.  With the USB PHY still
++	 * initialised, no qmp_combo_com_init() is going to pick it up.
++	 */
++	if (qmp->mode_pending && qmp->init_count && !qmp->dp_init_count &&
++	    !qmp->dp_powered_on)
++		qmp_combo_reconfigure_phy(qmp, qmp->pending_mode);
++
+ 	mutex_unlock(&qmp->phy_mutex);
+ 
+ 	return 0;
