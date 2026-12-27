@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] net: qrtr: mhi: nothing to prepare while the controller is
+ powered down
+
+With ath11k's background resume the controller is powered up from a work
+after the system has resumed, and the client's resume_early is called
+again then. The call from the PM core comes before that and fails:
+
+  qcom_mhi_qrtr mhi0_IPCR: failed to prepare for autoqueue transfer -107
+  qcom_mhi_qrtr mhi0_IPCR: PM: failed to resume early: error -107
+
+Return early while the controller is powered down.
+---
+ net/qrtr/mhi.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/net/qrtr/mhi.c b/net/qrtr/mhi.c
+index ffcc49be090521b5c68bdf2a4d3ea8482cca1a73..7b9740d66b1c613d6d9e87dd6cf9cbb5055197b9 100644
+--- a/net/qrtr/mhi.c
++++ b/net/qrtr/mhi.c
+@@ -198,6 +198,14 @@ static int __maybe_unused qcom_mhi_qrtr_pm_resume_early(struct device *dev)
+ 	if (state == MHI_STATE_M3 || mhi_dev->mhi_cntrl->fast_suspended)
+ 		return 0;
+ 
++	/*
++	 * The controller is still powered down: there are no channels to
++	 * prepare.  Its driver powers it up later and calls this again, see
++	 * ath11k's background resume.
++	 */
++	if (mhi_dev->mhi_cntrl->ee == MHI_EE_DISABLE_TRANSITION)
++		return 0;
++
+ 	rc = mhi_prepare_for_transfer(mhi_dev);
+ 	if (rc) {
+ 		dev_err(dev, "failed to prepare for autoqueue transfer %d\n", rc);

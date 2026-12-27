@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] usb: dwc3: qcom: restart the gadget after a PIPE clock change
+
+When a DisplayPort-only sink is unplugged the role goes to none and the
+device controller is started, with the UTMI clock still selected as PIPE
+clock. A host plugged in next makes the mux select the PHY's clock again
+under the running controller.
+
+On a Galaxy Tab S9+ a computer plugged in two to four seconds after a
+monitor then charged the tablet but never saw it, in two of two tries;
+the controller stayed "not attached" and got no bus reset. Turning its
+pull-up off and on through soft_connect made the computer enumerate it.
+Without a monitor before, or with the clock already switched back, the
+same plug worked.
+
+Stop and start the gadget after such a change, which resets the core.
+---
+ drivers/usb/dwc3/dwc3-qcom.c | 73 ++++++++++++++++++++++++++----------
+ 1 file changed, 54 insertions(+), 19 deletions(-)
+
+diff --git a/drivers/usb/dwc3/dwc3-qcom.c b/drivers/usb/dwc3/dwc3-qcom.c
+index 8f6fecbf0823437e9637513cf02735a12b86c353..e1e972d280c46da19750d65fbe0a76c7dadb8f8e 100644
+--- a/drivers/usb/dwc3/dwc3-qcom.c
++++ b/drivers/usb/dwc3/dwc3-qcom.c
+@@ -385,13 +385,43 @@ static bool dwc3_qcom_utmi_clk_selected(struct dwc3_qcom *qcom)
+ 	       PIPE_UTMI_CLK_SEL;
+ }
+ 
+-static void dwc3_qcom_update_pipe_clk(struct dwc3_qcom *qcom)
++/* Returns true if the source of the PIPE clock was changed. */
++static bool dwc3_qcom_update_pipe_clk(struct dwc3_qcom *qcom)
+ {
+ 	lockdep_assert_held(&qcom->pipe_clk_lock);
+ 
+-	if (qcom->mode_switch && !qcom->utmi_as_pipe_clk &&
+-	    qcom->dp_only != dwc3_qcom_utmi_clk_selected(qcom))
+-		dwc3_qcom_select_utmi_clk(qcom, qcom->dp_only);
++	if (!qcom->mode_switch || qcom->utmi_as_pipe_clk ||
++	    qcom->dp_only == dwc3_qcom_utmi_clk_selected(qcom))
++		return false;
++
++	dwc3_qcom_select_utmi_clk(qcom, qcom->dp_only);
++
++	return true;
++}
++
++/*
++ * The device controller does not get over a change of its PIPE clock while it
++ * runs: it stays without its pull-up and a host never sees it. That happens
++ * when a host follows a DisplayPort-only sink, as the controller is started
++ * when the sink leaves, with the UTMI clock still selected. Stop and start
++ * it, which resets the core.
++ */
++static void dwc3_qcom_restart_gadget(struct dwc3_qcom *qcom)
++{
++	struct dwc3 *dwc = &qcom->dwc;
++
++	if (!IS_ENABLED(CONFIG_USB_GADGET))
++		return;
++
++	/* the role must not change under us, see __dwc3_set_mode() */
++	guard(mutex)(&dwc->mutex);
++
++	if (dwc->current_dr_role != DWC3_GCTL_PRTCAP_DEVICE || !dwc->gadget ||
++	    !dwc->pullups_connected)
++		return;
++
++	usb_gadget_disconnect(dwc->gadget);
++	usb_gadget_connect(dwc->gadget);
+ }
+ 
+ static void dwc3_qcom_defer_mux(struct dwc3_qcom *qcom)
+@@ -513,24 +543,29 @@ static int dwc3_qcom_mux_set(struct typec_mux_dev *mux,
+ 	struct dwc3_qcom *qcom = typec_mux_get_drvdata(mux);
+ 	bool dp = state->mode >= TYPEC_STATE_MODAL && state->alt &&
+ 		  state->alt->svid == USB_TYPEC_DP_SID;
+-
+-	guard(mutex)(&qcom->pipe_clk_lock);
+-
+-	if (state->mode == TYPEC_STATE_SAFE) {
+-		qcom->dp_active = false;
+-	} else if (dp) {
+-		if (state->mode == TYPEC_DP_STATE_C ||
+-		    state->mode == TYPEC_DP_STATE_E)
+-			qcom->dp_only = true;
+-		else if (!qcom->dp_active)
++	bool changed = false;
++
++	scoped_guard(mutex, &qcom->pipe_clk_lock) {
++		if (state->mode == TYPEC_STATE_SAFE) {
++			qcom->dp_active = false;
++		} else if (dp) {
++			if (state->mode == TYPEC_DP_STATE_C ||
++			    state->mode == TYPEC_DP_STATE_E)
++				qcom->dp_only = true;
++			else if (!qcom->dp_active)
++				qcom->dp_only = false;
++			qcom->dp_active = true;
++		} else if (!qcom->dp_active) {
+ 			qcom->dp_only = false;
+-		qcom->dp_active = true;
+-	} else if (!qcom->dp_active) {
+-		qcom->dp_only = false;
++		}
++
++		if (!qcom->mux_deferred)
++			changed = dwc3_qcom_update_pipe_clk(qcom);
+ 	}
+ 
+-	if (!qcom->mux_deferred)
+-		dwc3_qcom_update_pipe_clk(qcom);
++	/* without pipe_clk_lock, which a runtime resume takes */
++	if (changed)
++		dwc3_qcom_restart_gadget(qcom);
+ 
+ 	return 0;
+ }

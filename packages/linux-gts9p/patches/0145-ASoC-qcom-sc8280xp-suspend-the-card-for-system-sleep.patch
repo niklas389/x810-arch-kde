@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ASoC: qcom: sc8280xp: suspend the card for system sleep
+
+The machine driver has no system sleep operations, so streams stay in the
+state they are in, the DAPM paths stay powered and the delayed power-down
+of a stream that was just closed is not carried out before the sleep.
+
+On a Galaxy Tab S9+ every sleep that began with a stream open, or within
+a few seconds of one being closed, did not reach CX power collapse.
+PipeWire leaves a device open for some seconds after the last sound.
+
+Use snd_soc_pm_ops, and clear ignore_suspend, which the common code sets
+for the DPCM links: nothing here plays or records without the CPU.
+---
+ sound/soc/qcom/sc8280xp.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/sound/soc/qcom/sc8280xp.c b/sound/soc/qcom/sc8280xp.c
+index 189268c52fc06331ad1bf26c90cc20c766c3b31f..039e65be1e79e7f217cdcac6b2221ebb361e5af7 100644
+--- a/sound/soc/qcom/sc8280xp.c
++++ b/sound/soc/qcom/sc8280xp.c
+@@ -565,6 +565,12 @@ static void sc8280xp_add_be_ops(struct snd_soc_card *card)
+ 	int i;
+ 
+ 	for_each_card_prelinks(card, i, link) {
++		/*
++		 * Nothing here plays or records without the CPU: stop the
++		 * streams for system sleep, which the DSP stays awake with.
++		 */
++		link->ignore_suspend = 0;
++
+ 		if (link->no_pcm == 1) {
+ 			link->init = sc8280xp_snd_init;
+ 			link->exit = sc8280xp_snd_exit;
+@@ -833,6 +839,7 @@ static struct platform_driver snd_sc8280xp_driver = {
+ 	.driver = {
+ 		.name = "snd-sc8280xp",
+ 		.of_match_table = snd_sc8280xp_dt_match,
++		.pm = &snd_soc_pm_ops,
+ 	},
+ };
+ module_platform_driver(snd_sc8280xp_driver);

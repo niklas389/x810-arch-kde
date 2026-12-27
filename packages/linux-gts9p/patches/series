@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: 1c7e6470b849754a328c802c80f13b5340709c23
+# tree: 65fc92db1c0b0289cd90cec35a02425df299ce4b
 #
 # 1. Port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased from v7.2.9
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -173,3 +173,7 @@
 0140-arm64-dts-qcom-sm8550-samsung-gts9pwifi-accept-a-mon.patch
 0141-drm-msm-dpu-idle-release-keep-the-clock-other-displa.patch
 0142-usb-typec-ps5169-put-the-redriver-in-its-safe-state-.patch
+0143-usb-dwc3-qcom-restart-the-gadget-after-a-PIPE-clock-.patch
+0144-ASoC-qcom-q6apm-stop-the-graphs-for-system-sleep.patch
+0145-ASoC-qcom-sc8280xp-suspend-the-card-for-system-sleep.patch
+0146-net-qrtr-mhi-nothing-to-prepare-while-the-controller.patch

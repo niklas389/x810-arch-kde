@@ -1954,7 +1954,7 @@ first-boot firmware provisioning, which upstream itself calls a draft.
     and sound: no reset, CXSD reached, the picture came back by itself.
   - A sound still playing when sleep starts keeps the tablet out of CXSD for
     that whole sleep (three of three; fine without PipeWire). Plasma plays one
-    about 1-2 s after a monitor goes away. Not fixed.
+    about 1-2 s after a monitor goes away. Fixed in r34, see below.
 - Owner's plug test, r27 with `gts9p-monitor-sleep`, 2026-12-26 23:00: slept
   20 s with the monitor, picture back at once; monitor unplugged during an 8 s
   sleep, fine. Stick after the monitor mounted read-write (0138 works).
@@ -2009,6 +2009,42 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   to device, connected again within 2 s.
   NOT tested yet: a night with a monitor, USB devices after such a sleep, a
   monitor with a USB hub (two-lane mode), waking by a USB keyboard.
+- Laptop right after a monitor, cause found (r31, 2026-12-27). Repeated with
+  the laptop 2 s after the unplug: again charging only, "not attached". A
+  trace shows the order: the monitor goes, the role returns to none and the
+  device controller is started while the UTMI clock is still selected as its
+  PIPE clock (DisplayPort-only mode); the laptop's plug then switches the
+  clock back under the running controller and no bus reset is ever seen.
+  Plugs that work have no clock change. Pulling the gadget off the bus and
+  back by hand (`soft_connect`) made the laptop see the tablet within 2 s.
+  Patch 0143 does that in the kernel after such a switch. In r32-r34 on the
+  tablet; the plug test with it is NOT done.
+  The Companion's "allow USB data" question appears after a computer
+  connected: it is a result, not the cause.
+- A sound at the start of a sleep, fixed (r34, 2026-12-27). Cause: the sound
+  card had no system sleep handling at all, and the audio DSP keeps a
+  stream's graph running from "prepare" until the stream is prepared again
+  or closed, whatever the stream does. Seen on r32 without a fix: a silent
+  stream playing: no CXSD, and none 8 s after it was closed either.
+  A first fix that stopped the graphs only for streams that were playing
+  (r33) reached CXSD in 3 of 3, then in 4 of 6: an underrun shortly before
+  the sleep left the graph running.
+  r34 (patches 0144, 0145) stops them when the card is suspended: 17 of 17
+  sleeps in CXSD: 9 with a silent stream playing through PipeWire, 3 with
+  PipeWire halted first, 1 with a stream in underrun (aplay halted), 2 while
+  recording, 2 right after a stream was closed. The streams went on after
+  each wake; the recording has all its seconds; no error in the log.
+  NOT checked: that a sound is audible after a sleep (owner's ears),
+  compressed streams, sound over DisplayPort.
+- Log lines at every wake (r34): `qcom_mhi_qrtr ... -107` is gone (patch
+  0146, no such line in 17 sleeps). zram's `modprobe crypto-zstd failed` at
+  boot is gone (`CONFIG_CRYPTO_ZSTD=y`; the module was not shipped).
+  Left as they are, both from mainline code and without effect here:
+  "qcom-pcie: Timeout waiting for L2 entry" (the Wi-Fi chip is powered down
+  and does not answer the link's turn-off message; the wait is 10 ms) and
+  "dwc3-qcom: HS-PHY not in L2".
+  linux-gts9p 7.4.0-11 is built from r34; the image is rebuilt with it,
+  2026-12-27, and `rootfs/check-rootfs.sh` passes.
 - Both screens on (r26, owner): the 4K monitor solid blue, flickering when the
   tablet is touched. Our idle release (0097) set the shared display clock to
   200 MHz, the monitor needs 514. Fine with `dpu_idle_release` off; patch 0141.

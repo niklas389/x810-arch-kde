@@ -40,6 +40,10 @@ What has run on the tablet is recorded in docs/STATUS.md.
 | 0140 | Ours: a monitor is accepted right after boot, without upstream's wait for the first sleep (0048). Works on the tablet (r25) | this repository |
 | 0141 | Ours: 0097 no longer lowers the display clock below what another display needs; with both screens on a 4K monitor turned solid blue. On the tablet since r27: clock stays at 514 MHz with both on | this repository |
 | 0142 | Ours: the PS5169 redriver is put in its safe state for system sleep and programmed again at the resume. Cures the reset in every sleep with a monitor in DisplayPort mode. Works on the tablet (r31): 8 of 8 sleeps in CXSD, sound on, picture back each time | this repository |
+| 0143 | Ours: the USB device controller is stopped and started after its PIPE clock was switched under it. A computer plugged in two to four seconds after a monitor charged the tablet but never saw it (two of two). On the tablet since 2026-12-27 (r32); the plug test with it is NOT done yet | this repository |
+| 0144 | Ours: the audio DSP's graphs are stopped for system sleep. They ran on for any open stream and the SoC did not reach CX power collapse. Works on the tablet (r34) together with 0145: 17 of 17 sleeps in CXSD with a stream playing, stopped by an underrun, only prepared, just closed, or recording; streams go on after the wake | this repository |
+| 0145 | Ours: the sound card is suspended for system sleep (`snd_soc_pm_ops`), which the machine driver did not do. See 0144 | this repository |
+| 0146 | Ours: QRTR does not try to prepare its channels while the Wi-Fi chip is still powered down; ath11k's background resume (0018) calls it again. Removes two error lines at every wake. Works on the tablet (r34): no such line in 17 sleeps, Wi-Fi back after each | this repository |
 | 0094–0103 | The port's update: Wi-Fi power save and link recovery, audio probe, display idle release, refresh rates, touch | kat1ewolf/fedora-galaxy-tab-s9-plus, commit 200e349 (kernel release 982) |
 
 ### 1. The port (0001–0085)
