@@ -2230,19 +2230,20 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   that. NOT reproduced: 0 of 16 on r40 with the laptop attached (6 sleeps
   0.3 to 2 s after the contract, 10 sleeps 0.3 to 2.5 s after a wake). No
   change made.
-- Sleeps with no CX power-down at all, cause found, NOT fixed (r46,
-  2026-12-27, laptop attached, 30 s sleeps by RTC alarm):
-  - 5 of 14 sleeps that began 80 s or more after the previous wake entered
-    neither CXSD nor AOSD nor the DDR's low power state (0.0 s), while the
-    application processor (29.2 s) and the ADSP (30.7 s) slept as in the
-    good ones. 9 of 9 sleeps that began within 45 s of a wake or of the
-    boot were good (28.7 to 29.9 s in CXSD, 119.4 of 120 s).
+- Sleeps with no CX power-down at all: fixed in the reader's driver
+  (gts9p-fingerprint 1.94.100.935-7, patch 0006), seen on the tablet,
+  2026-12-27, r46, charger attached, 30 s sleeps by RTC alarm:
+  - Before (-6): 5 of 14 sleeps that began 80 s or more after the previous
+    wake entered neither CXSD nor AOSD nor the DDR's low power state
+    (0.0 s), while the application processor (29.2 s) and the ADSP (30.7 s)
+    slept as in the good ones. 9 of 9 sleeps that began within 45 s of a
+    wake or of the boot were good (28.7 to 29.9 s in CXSD, 119.4 of 120 s).
   - On the lock screen the display goes off 67 s after a wake. From then on
-    the fingerprint service fails every 3 s (`cannot write
-    .../fod_mode: Broken pipe`), is asked again, power-cycles the reader's
-    rail (`vreg_l2b_3p3`) and arms the reader again. A request that arrives
-    between logind's sleep signal and the freeze arms the reader while the
-    kernel suspends: in the traced bad sleep fprintd cycled the rail 240 ms
+    the fingerprint service failed every 3 s (`cannot write
+    .../fod_mode: Broken pipe`), was asked again, power-cycled the reader's
+    rail (`vreg_l2b_3p3`) and armed the reader again. A request that arrived
+    between logind's sleep signal and the freeze armed the reader while the
+    kernel suspended: in the traced bad sleep fprintd cycled the rail 240 ms
     before the suspend began and logged `EL721 verify armed` 20 ms after
     `PM: suspend entry`; the 4 traced good sleeps have nothing from fprintd.
   - The RPMh sleep set of the application processor is the same in good
@@ -2250,13 +2251,27 @@ first-boot firmware provisioning, which upstream itself calls a draft.
     power domains and interconnects 10 s before. So the vote that holds CX
     is not Linux's; the trusted side waiting for the reader is the guess,
     not shown.
-  - A change to the reader's driver is written and built
-    (gts9p-fingerprint 1.94.100.935-7: an identify that starts with the
-    display off, or between logind's sleep signal and the wake, waits
-    without powering or arming the reader; no command of the trusted app is
-    added). It is NOT in the repository, NOT installed and NOT tested: the
-    fingerprint rule asks for the owner's word before it goes on the tablet.
-    Kept in `work/fp-arm-display/`.
+  - -7: an identify that starts with the display off, or between logind's
+    sleep signal and the wake, waits without powering or arming the reader
+    (`EL721 verify waits for the display`); no command of the trusted app
+    is added or sent differently. 20 of 20 sleeps reached CXSD: 10 that
+    began 90 s after a wake (28.9 to 29.9 s of 31 s) and 10 with gaps of 70
+    to 180 s (29.0 to 29.5 s of 30 to 32 s). A sleep of 1 h 55 min in
+    between (not started by the test) spent 6914 of 6915 s in CXSD and
+    AOSD. In the first 20 minutes the service logged the wait 10 times and
+    `Broken pipe` once (an armed identify whose display went off), no loop.
+    Unlock by finger on the lock screen: works (owner).
+  - NOT seen with -7: enrolment, sudo by finger, a sleep started by the
+    power button while the reader is armed (that path was already good
+    before), battery drain.
+  - Found on the way, NOT fixed in -7: every time the service closes the
+    reader, one file descriptor of `/dev/tee0` stays open (37 after 2 h of
+    tests, the limit is 1024). The service of -6 died of it after 80
+    minutes of the 3 s loop (`Creating pipes for GWakeup: Too many open
+    files`, core dump). Cause, from a trace of `qcomtee_supp_recv` and the
+    library's source: the last reference to the TrustZone connection is
+    dropped by the driver's own callback thread, whose release routine
+    cancels and joins itself and so ends before the descriptor is closed.
   - Not known: since when. Every earlier series slept within seconds of a
     wake. The counter also shows 2 CXSD entries instead of 1 for sleeps
     that begin 8 to 12 s after a wake (the sensor recovery is still
@@ -2264,7 +2279,9 @@ first-boot firmware provisioning, which upstream itself calls a draft.
 - linux-gts9p 7.4.0-14 is built from r46 (r43 and 0151-0157), gts9p-device is
   1.0.982-16, galaxy-companion-kde 0.3.1; the image is rebuilt with them,
   2026-12-27, and `rootfs/check-rootfs.sh` passes. On the tablet: r46's
-  `boot`, gts9p-device 1.0.982-16 installed with pacman. Writes on
+  `boot`, gts9p-device 1.0.982-16 installed with pacman. gts9p-fingerprint
+  1.94.100.935-7 is installed on the tablet with pacman (owner's yes) and
+  NOT in the image yet. Writes on
   2026-12-27: `boot` and `vendor_boot` for r41 (the device tree with the
   decoder; `vendor_boot` was written without asking the owner first, the
   install script writes every boot partition that differs), `boot` alone

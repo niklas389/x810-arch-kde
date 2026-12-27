@@ -1,0 +1,221 @@
+The reader is armed only while the display is on and no sleep is coming
+
+With the display off the reader cannot be used: the light cannot be shown.
+An identify still powered the reader, opened the matcher in TrustZone and
+armed it, failed at the last step ("cannot write .../fod_mode: Broken pipe"),
+and the lock screen asked again 3 s later, for as long as the screen was off.
+One of those tries in three or so was caught half done by the freeze of a
+sleep: fprintd handles logind's sleep signal for what runs at that moment and
+takes a new verify after it. The reader then stayed armed, with TrustZone
+waiting for its interrupt, and the SoC did not power CX down for the whole
+sleep (x810, r46: 5 of 14 sleeps that began more than 80 s after a wake, none
+of 9 that began with the display on).
+
+An identify that starts with the display off, or between logind's sleep
+signal and the wake, now waits: nothing is powered and TrustZone is not
+asked until the reader can be used. A cancel in that state sends nothing
+either. Enrolment is unchanged.
+
+No command of the HwVault trusted app is added or sent differently.
+---
+--- a/packaging/libfprint/el721.c
++++ b/packaging/libfprint/el721.c
+@@ -43,6 +43,8 @@
+ #define EL721_BATTERY_TEMP "/sys/class/power_supply/battery/temp"
+ #define EL721_BATTERY_TEMP_FALLBACK "/sys/class/power_supply/sm5714-battery/temp"
+ #define EL721_ACTION_TIMEOUT_US (90 * G_USEC_PER_SEC)
++#define EL721_WAIT_POLL_MS 250
++#define EL721_LOGIND_TIMEOUT_MS 500
+ #define EL721_UDFPS_REFRESH_US (5 * G_USEC_PER_SEC)
+ #define EL721_ENROLL_STAGES 17
+ #define EL721_OP_WAIT_INTERRUPT 4U
+@@ -348,6 +350,52 @@
+   self->enroll_arm_status = 0;
+ }
+ 
++/* The panel takes fod_mode only while it shows a picture, and 0 changes
++ * nothing then: the light is off before an action. */
++static gboolean
++el721_display_on (void)
++{
++  return write_child (EL721_PANEL, "fod_mode", "0\n", NULL);
++}
++
++/* From logind's sleep signal on, until it has seen the wake. fprintd cancels
++ * what runs then, but takes a new verify in between. */
++static gboolean
++el721_sleep_pending (void)
++{
++  g_autoptr(GDBusConnection) bus = g_bus_get_sync (G_BUS_TYPE_SYSTEM, NULL, NULL);
++  g_autoptr(GVariant) reply = NULL;
++  g_autoptr(GVariant) value = NULL;
++
++  if (!bus)
++    return FALSE;
++  reply = g_dbus_connection_call_sync (bus, "org.freedesktop.login1",
++                                       "/org/freedesktop/login1",
++                                       "org.freedesktop.DBus.Properties", "Get",
++                                       g_variant_new ("(ss)",
++                                                      "org.freedesktop.login1.Manager",
++                                                      "PreparingForSleep"),
++                                       G_VARIANT_TYPE ("(v)"),
++                                       G_DBUS_CALL_FLAGS_NO_AUTO_START,
++                                       EL721_LOGIND_TIMEOUT_MS, NULL, NULL);
++  if (!reply)
++    return FALSE;
++  g_variant_get (reply, "(v)", &value);
++  return g_variant_is_of_type (value, G_VARIANT_TYPE_BOOLEAN) &&
++         g_variant_get_boolean (value);
++}
++
++/* An armed reader has TrustZone waiting for its interrupt, and that keeps
++ * the SoC from powering CX down for as long as a sleep lasts. With the
++ * display off nobody can use the reader: the light cannot be shown, the arm
++ * fails at its last step, the lock screen asks again 3 s later, and one of
++ * those tries is caught half done by the freeze of a sleep. */
++static gboolean
++el721_can_arm (void)
++{
++  return el721_display_on () && !el721_sleep_pending ();
++}
++
+ static void
+ stop_poll (FpiDeviceEl721 *self)
+ {
+@@ -364,6 +412,7 @@
+   udfps_end (self);
+   set_sensor_power (self, FALSE, NULL);
+   self->action = EL721_ACTION_NONE;
++  self->waiting = FALSE;
+   self->finger_present = FALSE;
+   self->enroll_armed = FALSE;
+   self->enroll_arm_status = 0;
+@@ -444,6 +493,17 @@
+ static gboolean initialize_identify (FpiDeviceEl721 *self, GError **error);
+ 
+ static void
++schedule_wait (FpiDeviceEl721 *self)
++{
++  self->poll_source = fpi_device_add_timeout (FP_DEVICE (self), EL721_WAIT_POLL_MS,
++                                               poll_action, NULL, NULL);
++  g_source_ref (self->poll_source);
++}
++
++static gboolean arm_identify (FpiDeviceEl721 *self, GError **error);
++static void identify_arm_failed (FpiDeviceEl721 *self, GError *error);
++
++static void
+ schedule_poll (FpiDeviceEl721 *self)
+ {
+   guint interval = el721_touch_light_poll_ms (self->light_requested != 0);
+@@ -948,6 +1008,24 @@
+                                                "fingerprint operation cancelled"));
+       return;
+     }
++  if (self->waiting)
++    {
++      if (!el721_can_arm ())
++        {
++          schedule_wait (self);
++          return;
++        }
++      self->waiting = FALSE;
++      if (!arm_identify (self, &error))
++        {
++          identify_arm_failed (self, g_steal_pointer (&error));
++          return;
++        }
++      self->action_started = g_get_monotonic_time ();
++      fpi_device_report_finger_status (device, FP_FINGER_STATUS_NEEDED);
++      schedule_poll (self);
++      return;
++    }
+   if (g_get_monotonic_time () - self->action_started > EL721_ACTION_TIMEOUT_US)
+     {
+       action_fail (self, fpi_device_error_new_msg (FP_DEVICE_ERROR_GENERAL,
+@@ -1234,23 +1312,51 @@
+   return ok;
+ }
+ 
++static gboolean
++arm_identify (FpiDeviceEl721 *self, GError **error)
++{
++  return build_gallery (self, error) && operation_prepare (self, error) &&
++         initialize_identify (self, error) && udfps_begin (self, error);
++}
++
++/* Takes the error. */
++static void
++identify_arm_failed (FpiDeviceEl721 *self, GError *error)
++{
++  FpDevice *device = FP_DEVICE (self);
++  FpiDeviceAction current = fpi_device_get_current_action (device);
++  El721Reply reply = { 0 };
++
++  el721_qtee_identify_final (self->qtee, &reply, NULL);
++  el721_reply_clear (&reply);
++  action_cleanup (self);
++  if (current == FPI_DEVICE_ACTION_VERIFY)
++    fpi_device_verify_complete (device, error);
++  else
++    fpi_device_identify_complete (device, error);
++}
++
+ static void
+ start_identify (FpDevice *device)
+ {
+   FpiDeviceEl721 *self = FPI_DEVICE_EL721 (device);
+   g_autoptr(GError) error = NULL;
+   FpiDeviceAction current = fpi_device_get_current_action (device);
+-  if (!build_gallery (self, &error) || !operation_prepare (self, &error) ||
+-      !initialize_identify (self, &error) || !udfps_begin (self, &error))
++
++  if (!el721_can_arm ())
+     {
+-      El721Reply reply = { 0 };
+-      el721_qtee_identify_final (self->qtee, &reply, NULL);
+-      el721_reply_clear (&reply);
+-      action_cleanup (self);
+-      if (current == FPI_DEVICE_ACTION_VERIFY)
+-        fpi_device_verify_complete (device, g_steal_pointer (&error));
+-      else
+-        fpi_device_identify_complete (device, g_steal_pointer (&error));
++      /* Nothing is powered and TrustZone is not asked until the reader can
++       * be used; the time waited is not the operation's. */
++      self->action = current == FPI_DEVICE_ACTION_VERIFY ?
++                     EL721_ACTION_VERIFY : EL721_ACTION_IDENTIFY;
++      self->waiting = TRUE;
++      g_message ("EL721 verify waits for the display");
++      schedule_wait (self);
++      return;
++    }
++  if (!arm_identify (self, &error))
++    {
++      identify_arm_failed (self, g_steal_pointer (&error));
+       return;
+     }
+   self->action = current == FPI_DEVICE_ACTION_VERIFY ?
+@@ -1267,8 +1373,12 @@
+   El721Reply reply = { 0 };
+   if (self->action == EL721_ACTION_NONE)
+     return;
+-  el721_qtee_cancel (self->qtee, &reply, NULL);
+-  el721_reply_clear (&reply);
++  /* A verify that waits has asked TrustZone for nothing */
++  if (!self->waiting)
++    {
++      el721_qtee_cancel (self->qtee, &reply, NULL);
++      el721_reply_clear (&reply);
++    }
+   action_fail (self, g_error_new_literal (G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                                            "fingerprint operation cancelled"));
+ }
+--- a/packaging/libfprint/el721.h
++++ b/packaging/libfprint/el721.h
+@@ -41,4 +41,6 @@
+   GPtrArray *match_prints;
+   gboolean match_continue;
+   gint64 action_started;
++  /* A verify that could not arm the reader yet (el721_can_arm) */
++  gboolean waiting;
+ };
