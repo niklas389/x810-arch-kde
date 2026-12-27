@@ -2250,6 +2250,13 @@ first-boot firmware provisioning, which upstream itself calls a draft.
     power domains and interconnects 10 s before. So the vote that holds CX
     is not Linux's; the trusted side waiting for the reader is the guess,
     not shown.
+  - A change to the reader's driver is written and built
+    (gts9p-fingerprint 1.94.100.935-7: an identify that starts with the
+    display off, or between logind's sleep signal and the wake, waits
+    without powering or arming the reader; no command of the trusted app is
+    added). It is NOT in the repository, NOT installed and NOT tested: the
+    fingerprint rule asks for the owner's word before it goes on the tablet.
+    Kept in `work/fp-arm-display/`.
   - Not known: since when. Every earlier series slept within seconds of a
     wake. The counter also shows 2 CXSD entries instead of 1 for sleeps
     that begin 8 to 12 s after a wake (the sensor recovery is still
