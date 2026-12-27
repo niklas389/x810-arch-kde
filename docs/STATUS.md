@@ -2279,8 +2279,9 @@ first-boot firmware provisioning, which upstream itself calls a draft.
     CXSD (29.0 to 29.4 s of 30 to 31 s); the service of -7 stopped without
     a core dump. 3 more sleeps that began 90 s after a wake, display off:
     all in CXSD (29.0 to 29.4 s), descriptors and threads unchanged.
-    NOT seen with -8: unlock by finger (asked for, nobody tried within 15
-    minutes), enrolment, the service after days of use.
+    Unlock by finger on the lock screen with -8: works (owner, 2026-12-28).
+    NOT seen with -8: enrolment, sudo by finger, the service after days of
+    use.
   - Not known: since when. Every earlier series slept within seconds of a
     wake. The counter also shows 2 CXSD entries instead of 1 for sleeps
     that begin 8 to 12 s after a wake (the sensor recovery is still
