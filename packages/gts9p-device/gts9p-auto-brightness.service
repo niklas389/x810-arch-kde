@@ -1,0 +1,13 @@
+[Unit]
+Description=Screen brightness from the light sensor
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionUser=!@system
+
+[Service]
+ExecStart=/usr/bin/gts9p-auto-brightness run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

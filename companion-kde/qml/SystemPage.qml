@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // System: the torch, what a double press or a hold of the hardware buttons
-// does, the screen's colours, and USB data.
+// does, the screen's brightness and colours, and USB data.
 
 pragma ComponentBehavior: Bound
 
@@ -90,6 +90,24 @@ FormCard.FormCardPage {
             description: App.tr("For screen protectors and gloves, as Touch sensitivity on Android. May register touches more easily.")
             checked: System.touchSensitivity.enabled
             onToggled: System.setTouchSensitivity(checked)
+        }
+    }
+
+    FormCard.FormHeader {
+        visible: System.features.autoBrightness
+        title: "Screen brightness"
+    }
+
+    FormCard.FormCard {
+        visible: System.features.autoBrightness
+
+        FormCard.FormSwitchDelegate {
+            icon.name: "video-display-brightness-symbolic"
+            text: "Automatic brightness"
+            description: "Follows the light around the tablet. "
+                + "A brightness you set yourself becomes the level for that light."
+            checked: System.autoBrightness
+            onToggled: System.setAutoBrightness(checked)
         }
     }
 

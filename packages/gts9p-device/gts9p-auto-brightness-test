@@ -1,0 +1,86 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""The arithmetic of gts9p-auto-brightness; the package build runs it.
+
+    gts9p-auto-brightness-test PATH-OF-THE-SCRIPT
+"""
+import importlib.machinery
+import importlib.util
+import sys
+import unittest
+
+loader = importlib.machinery.SourceFileLoader("auto_brightness", sys.argv.pop(1))
+ab = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(ab)
+
+
+class Curve(unittest.TestCase):
+    def test_ends_and_the_owner_s_point(self):
+        self.assertEqual(ab.curve(0), ab.CURVE[0][1])
+        self.assertEqual(ab.curve(-5), ab.CURVE[0][1])
+        self.assertEqual(ab.curve(1e6), 1.0)
+        self.assertAlmostEqual(ab.curve(200), 0.18)
+
+    def test_never_falls_with_more_light(self):
+        levels = [ab.curve(lux) for lux in range(0, 21000, 3)]
+        self.assertTrue(all(a <= b for a, b in zip(levels, levels[1:])))
+
+    def test_the_user_s_choice_is_the_answer_for_that_light(self):
+        gain = ab.gain_for(0.36, 200)
+        self.assertAlmostEqual(gain, 2.0)
+        self.assertAlmostEqual(ab.wanted_share(200, gain), 0.36)
+        # and moves the rest of the curve with it
+        self.assertAlmostEqual(ab.wanted_share(30, gain), 2 * ab.curve(30))
+
+    def test_limits(self):
+        self.assertEqual(ab.gain_for(1.0, 0), ab.GAIN_RANGE[1])
+        self.assertEqual(ab.gain_for(0.001, 20000), ab.GAIN_RANGE[0])
+        self.assertEqual(ab.wanted_share(0, ab.GAIN_RANGE[0]), ab.FLOOR)
+        self.assertEqual(ab.wanted_share(20000, ab.GAIN_RANGE[1]), 1.0)
+
+
+class Changes(unittest.TestCase):
+    def test_small_differences_are_left_alone(self):
+        wish = ab.Wish()
+        self.assertFalse(any(wish.due(0.18, 0.19, t) for t in range(60)))
+        self.assertFalse(any(wish.due(0.18, 0.165, t) for t in range(60)))
+
+    def test_brighter_soon_darker_later(self):
+        wish = ab.Wish()
+        self.assertFalse(wish.due(0.18, 0.30, 10.0))
+        self.assertFalse(wish.due(0.18, 0.30, 10.9))
+        self.assertTrue(wish.due(0.18, 0.30, 11.0))
+        wish = ab.Wish()
+        self.assertFalse(wish.due(0.18, 0.10, 10.0))
+        self.assertFalse(wish.due(0.18, 0.10, 12.9))
+        self.assertTrue(wish.due(0.18, 0.10, 13.0))
+
+    def test_a_passing_shadow_starts_the_wait_again(self):
+        wish = ab.Wish()
+        self.assertFalse(wish.due(0.18, 0.10, 0.0))
+        self.assertFalse(wish.due(0.18, 0.18, 2.0))
+        self.assertFalse(wish.due(0.18, 0.10, 2.5))
+        self.assertFalse(wish.due(0.18, 0.10, 5.0))
+        self.assertTrue(wish.due(0.18, 0.10, 5.5))
+
+    def test_ramps_arrive_and_darkening_is_the_slow_one(self):
+        def steps(start, target):
+            count, share = 0, start
+            while share != target:
+                share, count = ab.ramp_step(share, target), count + 1
+                self.assertLess(count, 1000)
+            return count
+        up, down = steps(0.05, 0.5), steps(0.5, 0.05)
+        self.assertLess(up * ab.RAMP_MS, 2000)
+        self.assertGreater(down, 2 * up)
+        self.assertEqual(steps(0.01, 0.011), 1)
+
+    def test_smoothing(self):
+        self.assertEqual(ab.smooth(None, 5.0, 1.0), 5.0)
+        self.assertEqual(ab.smooth(100.0, 200.0, 0.0), 100.0)
+        self.assertAlmostEqual(ab.smooth(100.0, 200.0, ab.SMOOTH_SECONDS), 163.2, places=1)
+        self.assertAlmostEqual(ab.smooth(100.0, 200.0, 3600.0), 200.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

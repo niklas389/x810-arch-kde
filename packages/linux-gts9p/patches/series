@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: b2af8074037ccc329db3f1f4909bb66f146bcafd
+# tree: 3c56678f2618b470585e9e4a8b14f65886a3675f
 #
 # 1. Port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased from v7.2.9
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -180,3 +180,4 @@
 0147-power-supply-sm5714_battery-record-the-gauge-around-.patch
 0148-PCI-qcom-DRV-leave-the-pipe-clock-mux-alone-at-the-h.patch
 0149-PCI-qcom-DRV-unmask-the-L1-substate-timeout-for-the-.patch
+0150-arm64-dts-qcom-sm8550-samsung-gts9pwifi-enable-the-v.patch

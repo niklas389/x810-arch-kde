@@ -36,4 +36,9 @@ post_upgrade() {
   if [ "$(vercmp "$2" 1.0.935-6)" -lt 0 ]; then
     systemctl enable gts9p-speaker-tuning.service 2>/dev/null || :
   fi
+  if [ "$(vercmp "$2" 1.0.982-14)" -lt 0 ]; then
+    systemctl --global enable gts9p-auto-brightness.service 2>/dev/null || :
+    [ -e /usr/lib/firmware/qcom/vpu/vpu30_4v.mbn ] ||
+      echo "The video decoder needs its firmware from the tablet: gts9p-arch-firstboot --retry"
+  fi
 }

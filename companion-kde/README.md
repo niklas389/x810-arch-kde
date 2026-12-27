@@ -85,7 +85,7 @@ pages say so when it does not run, and what does not work without it.
 | S Pen | Picture and state of the pen, its information and battery, touch rejection and digitizer switches, remote features and mode, an action for the button and each air gesture, pointer mode, and a box to try the pen in (pressure, tilt, button) |
 | Cover keyboard | The connected cover, the compatible covers, "Forget" for a remembered cover, an action for every special key, "Restore defaults" |
 | Sound & vibration | Equalizer presets and bands, speaker protection status, vibration for notifications |
-| System | Torch and its brightness, an action for a double press and a hold of each hardware button, increased touch sensitivity, screen colours (Vivid or Natural, with `gts9p-display-calibration`), USB data |
+| System | Torch and its brightness, an action for a double press and a hold of each hardware button, increased touch sensitivity, automatic brightness (`gts9p-auto-brightness`), screen colours (Vivid or Natural, with `gts9p-display-calibration`), USB data |
 | Dualboot | The saved systems with "On next restart" / "Restart now" / "Keep this system", the storage shares, restart into recovery or Download mode, switching without the password, factory reset |
 | Fingerprint | The fingers fprintd has, adding one (finger chooser, progress, cancel), testing, deleting, the diagnostics log, the overlay switch |
 | Battery | Level and readings, charger, fast charging, charge limit, double tap to wake, Wi-Fi in sleep, details |

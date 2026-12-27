@@ -2045,6 +2045,27 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   "dwc3-qcom: HS-PHY not in L2".
   linux-gts9p 7.4.0-11 is built from r34; the image is rebuilt with it,
   2026-12-27, and `rootfs/check-rootfs.sh` passes.
+- Hardware list rechecked on the tablet (r40, 2026-12-27, read-only apart
+  from the LED):
+  - Light sensor: iio-sensor-proxy reports it, 194-195 lux at the desk.
+    Nothing on the system set the brightness from it (now: see "Automatic
+    brightness" below).
+  - Flash LED (`white:flash`): takes a brightness and reads it back; whether
+    it lit was not watched. Galaxy Companion has a flashlight action.
+  - Hardware video decode: NOT there on r40. The Iris node is `disabled`
+    in its device tree, no video codec device exists, `vainfo` fails (now:
+    see "Hardware video decode" below).
+  - Gyroscope: not an iio device and not in iio-sensor-proxy (accelerometer
+    and light only); `ssccli` is installed, the Companion's rows not looked
+    at again.
+  - microSD: the controller is up with its card-detect line (`mmc1`); no
+    card was in. NOT tested with a card.
+  - Keyboard cover: its controller is ready (`STM32 pogo controller ready
+    (connected=0)`); no cover was on. NOT tested with a cover.
+  - Charging: 5 V 3 A contract from the laptop. The port lists PPS; NOT
+    tested with a PPS charger.
+  - GPS: `gts9p-gnssd` waits on its socket, not started; no new test.
+  - cdsp is offline (nothing uses it).
 - linux-gts9p 7.4.0-12 is built from r40 (0147-0149 added); the image is
   rebuilt with it, 2026-12-27, and `rootfs/check-rootfs.sh` passes. r40 is
   the kernel on the tablet.
@@ -2085,13 +2106,122 @@ first-boot firmware provisioning, which upstream itself calls a draft.
     tablet). The SoC leaves AOSD about 6 times a second in it. NOT tested:
     a whole night, roaming, a lost access point.
 - Seen on the way, not followed up:
-  - A suspend started 0.7 s after USB power was negotiated again failed with
-    `dwc3_qcom_pm_suspend returns -11` (once).
   - Two ordinary sleeps started straight after reading debugfs (regulator
     summary, GPIO, GCC registers) reached no CXSD; with 16 s in between
     they did.
-  - After an ADSP restart the sound card does not come back (`q6apm-dai:
-    Audio Start: Buffer Allocation failed`).
+- Hardware video decode (0150; r41-r43, 2026-12-27, on the tablet):
+  - Kernel: the Iris node is enabled with Samsung's firmware name, and the
+    driver, V4L2 mem2mem and the video clock controller are built in (the
+    kernel build ships only the modules it lists). The device tree is in
+    `vendor_boot`.
+  - Firmware: `vpu30_4v.mbn` of the tablet's own vendor partition, 2.3 MB,
+    to `/usr/lib/firmware/qcom/vpu/`. gts9p-device 1.0.982-15 adds it to the
+    first-boot firmware provisioning; an installation that is already
+    provisioned gets it with `gts9p-arch-firstboot --retry`. It is in no
+    package and not in this repository. On the test tablet it was copied by
+    hand through the provisioner's read-only mount of the vendor partition;
+    the patched provisioner itself has NOT run on the tablet. Whether
+    linux-firmware's `vpu30_p4.mbn` would load was not tried.
+  - Seen: video devices `qcom-iris-decoder` and `qcom-iris-encoder`; the
+    decoder lists H.264, HEVC, VP9 and AV1 in, NV12 and P010 out. ffmpeg's
+    `h264_v4l2m2m` gives the same first 30 frames as the software decoder
+    (md5). Decoding at playback speed without a display: 1080p60 H.264
+    keeps 0.7 % of all cores busy, 15 % in software; 2160p60 HEVC 0.8 %,
+    21 % in software. 10-bit HEVC is decoded in hardware, MPEG-4 falls back
+    to software. GStreamer's decodebin takes `v4l2h264dec` by itself.
+  - Played full screen with mpv (`--hwdec=v4l2m2m-copy`): 1080p60 H.264 and
+    2160p60 HEVC at 60 fps with 1 to 4 frames dropped by the output of 1200
+    and 600 (software: 0 to 1); the whole system 9.5 % busy for 2160p60
+    against 29 % in software, 8.9 % against 11.6 % for 1080p60. Nobody was
+    asked to watch the picture.
+  - The decoder suspends itself 4 s after use; sleeps after decoding reach
+    CXSD (29.7 of 32 s, r41; 29.2 of 31 s, r43). No kernel messages.
+  - Players: mpv's automatic choice does not try this decoder. The image
+    gets Haruna (with mpv) and system defaults that name it
+    (`/etc/xdg/haruna/haruna.conf`, `/etc/mpv/mpv.conf`). On the test
+    tablet (both installed with pacman, the two files tried from a
+    temporary directory): Haruna opens the decoder with the default and
+    does not without.
+  - NOT tested: Firefox and Qt Multimedia applications (whether they use
+    it), VP9 and AV1 streams, the encoder, power drawn.
+- Automatic brightness (gts9p-device 1.0.982-15, Companion 0.3.1;
+  2026-12-27, on the tablet, values read over SSH, the screen not watched):
+  - Plasma 6.8 has none. `gts9p-auto-brightness` is a service of the
+    session: light level from iio-sensor-proxy, brightness through
+    PowerDevil's `org.kde.ScreenBrightness`, without the on-screen display.
+    A fixed curve (18 % at 200 lux, where the owner had it); a brightness
+    the user sets becomes the level for that light and moves the curve
+    with it (kept in `~/.local/state`). Small differences are left alone,
+    brighter after 1 s, darker after 3 s and slowly. On by default; the
+    switch is on the Companion's System page, or `gts9p-auto-brightness
+    on|off`.
+  - Seen: holds 1800 of 10000 at 165 lux; a change made as the user (4000)
+    stays and is stored; a too bright value comes down to about 1800 in
+    4 s, a too dark one is up within 2 s; switched off it leaves the
+    brightness alone, switched on it corrects again. Starts with the
+    session after a boot (r42, r43).
+  - PowerDevil's dimming of an idle screen multiplies the backlight (369
+    to 111 raw) without changing the brightness value or announcing
+    anything, and keeps the factor for values set meanwhile: the two do
+    not meet.
+  - The sensor reads 147 to 176 lux at the desk while the screen goes from
+    3 % to 60 %: no feedback from the screen's own light seen.
+  - Sleep: with the sensor claimed, a 31 s sleep left CXSD 20 times and
+    AOSD 585 times (without: once each), the sensor DSP kept sampling. The
+    service now gives the sensor back before a sleep (a delay lock of
+    logind) and takes it again after the wake: once each, 29.3 of 31 s in
+    CXSD, and the first level after the wake is applied at once (6000 to
+    1688 within 3 s of the wake).
+  - NOT seen: the switch in the Companion's window (its tests pass on the
+    laptop), the dark, daylight outdoors (the curve away from 200 lux is
+    an estimate), and all of it by eye.
+- Sound after an ADSP restart: two causes found, NOT fixed (r40-r42,
+  2026-12-27; the restart by `stop`/`start` of the remoteproc):
+  - r40: `CMD timeout for [100100c]`, `Audio Start: Buffer Allocation
+    failed rc = -110`, no sound card until a restart. Before that, at the
+    stop: `__pm_clk_enable ... error -6` from the LPASS VA macro and the LPI
+    pinctrl.
+  - Cause 1 (`drivers/soc/qcom/apr.c`): a GPR service gets its callback
+    after its driver's probe, and q6apm's probe is where the card is bound
+    again, so the DSP's answer to the first command is dropped. With the
+    callback set first (r41) the DSP answers, with an error: `Error (1)
+    Processing 0x0100100c cmd`, `rc = -22`. Still no card. The 5 s timeout
+    at every boot that patch 0096 removed was this dropped answer, not a
+    DSP that does not answer.
+  - Then (r42) the probe waited for the DSP's framework to report ready
+    before registering: the tablet RESET right after the ADSP start (once;
+    nothing in pstore, the journal ends at the stop). A manual re-bind of
+    the sound card on r40 had reset it the same way.
+  - What is left: the LPASS macros and the LPI pinctrl hold clocks of the
+    DSP's clock service (q6prm), and those handles are dead after the
+    restart; a card that binds again touches their registers unclocked.
+    The clocks have to outlive the restart. A draft exists, not built.
+  - Neither patch is in the series (kernel tree tag `wip-adsp-ssr`): alone
+    they turn "no sound until a restart" into a reset. iio-sensor-proxy
+    also fails after an ADSP restart.
+- Failed suspend `dwc3_qcom_pm_suspend returns -11` (once, boot of
+  2026-12-27 02:51): the only failing return on that path is the time-out
+  of the controller's halt in `dwc3_gadget_run_stop`, the PM core then
+  aborts the sleep. In the journal the USB power contract dropped 0.7 s
+  after a wake and came back 7.6 s later, the sleep started 0.7 s after
+  that. NOT reproduced: 0 of 16 on r40 with the laptop attached (6 sleeps
+  0.3 to 2 s after the contract, 10 sleeps 0.3 to 2.5 s after a wake). No
+  change made.
+- linux-gts9p 7.4.0-13 is built from r43 (r40 and 0150), gts9p-device is
+  1.0.982-15, galaxy-companion-kde 0.3.1; the image is rebuilt with them and
+  with Haruna, 2026-12-27, and `rootfs/check-rootfs.sh` passes. On the
+  tablet: r43's partitions, the two packages installed with pacman. Writes
+  on 2026-12-27: `boot` and `vendor_boot` for r41 (the device tree with the
+  decoder; `vendor_boot` was written without asking the owner first, the
+  install script writes every boot partition that differs), `boot` alone
+  for r42, r43 and r42 again.
+- Laptop right after a USB stick (no connection until the cable is turned
+  or the data switch is used), analysis only, cause NOT proven: patch 0143
+  cannot act in that order (no change of the UTMI/PIPE mux); after a host
+  session the VBUS-valid override stays set with nothing attached; the QMP
+  PHY is reset under the running controller on an orientation change;
+  nothing discharges VBUS (Samsung pulses a GPIO for 70 ms). Needs plug
+  tests with the recorder: same and turned plug, at once and after 30 s.
 - Gauge (r35+): `last_sleep` of the sm5714 device holds the gauge's state of
   charge in 1/256 % before and after the last sleep, its length and the
   current at the resume. Not used for a measurement yet (laptop attached).

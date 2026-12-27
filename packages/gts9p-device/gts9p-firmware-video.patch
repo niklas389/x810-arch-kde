@@ -1,0 +1,22 @@
+--- a/usr/libexec/gts9p-firmware-provision
++++ b/usr/libexec/gts9p-firmware-provision
+@@ -20,6 +20,7 @@
+                                                      /usr/lib/firmware/qcom/
+                            firmware/cs35l45-dsp1-spk-prot*   /usr/lib/firmware/
+                            firmware/keyboard_stm/    /usr/lib/firmware/keyboard_stm/
++                           firmware/vpu30_4v.mbn     /usr/lib/firmware/qcom/vpu/
+                            firmware/hpbtfw21.tlv, hpnv21*    /usr/lib/firmware/qca/
+                            firmware/qca6490/         Wi-Fi calibration (below)
+                            etc/sensors/config/, sns_reg_config   the sensor tree
+@@ -228,6 +229,11 @@
+     if keyboard.is_file():
+         stage.copy(keyboard, f'{FW}/keyboard_stm/stm32_gts9family.bin',
+                    'vendor:firmware/keyboard_stm/stm32_gts9family.bin')
++    # The video decoder's firmware: the kernel's device tree asks for it by
++    # this name, and only the copy this device's key has signed is accepted.
++    video = fw / 'vpu30_4v.mbn'
++    if video.is_file():
++        stage.copy(video, f'{FW}/qcom/vpu/vpu30_4v.mbn', 'vendor:firmware/vpu30_4v.mbn')
+     bluetooth = sorted(p.name for p in fw.iterdir()
+                        if p.is_file() and p.name.startswith(('hpbtfw21', 'hpnv21')))
+     if 'hpbtfw21.tlv' not in bluetooth:

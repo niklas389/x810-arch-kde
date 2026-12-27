@@ -49,6 +49,24 @@ class FakeColour:
         return self.error
 
 
+class FakeBrightness:
+    """auto_brightness.AutoBrightness without the command."""
+
+    def __init__(self, present=True):
+        self.present, self.on, self.error = present, True, None
+
+    def available(self):
+        return self.present
+
+    def enabled(self):
+        return self.on
+
+    def set_enabled(self, wanted):
+        if self.error is None:
+            self.on = wanted
+        return self.error
+
+
 class System(unittest.TestCase):
     def setUp(self):
         application()
@@ -60,8 +78,9 @@ class System(unittest.TestCase):
     def bridge(self, service_running=False):
         self.service = FakeTorchService(service_running)
         self.colour = getattr(self, "colour", None) or FakeColour()
+        self.brightness = getattr(self, "brightness", None) or FakeBrightness()
         bridge = SystemBridge(privileged=self.tablet.privileged, api=self.service,
-                              colour=self.colour)
+                              colour=self.colour, brightness=self.brightness)
         bridge.changeFailed.connect(self.failures.append)
         bridge.sync()
         return bridge
@@ -79,6 +98,26 @@ class System(unittest.TestCase):
         bridge.setNaturalColours(True)
         self.assertFalse(bridge.naturalColours)
         self.assertEqual(self.failures, ["no such output"])
+
+    def test_automatic_brightness_follows_the_service_choice(self):
+        bridge = self.bridge()
+        self.assertTrue(bridge.features["autoBrightness"] and bridge.autoBrightness)
+        bridge.setAutoBrightness(False)
+        self.assertFalse(self.brightness.on or bridge.autoBrightness)
+        self.brightness.on = True           # gts9p-auto-brightness on, in a terminal
+        bridge.sync()
+        self.assertTrue(bridge.autoBrightness)
+        self.brightness.error = "read-only file system"
+        bridge.setAutoBrightness(False)
+        self.assertTrue(bridge.autoBrightness)
+        self.assertEqual(self.failures, ["read-only file system"])
+
+    def test_no_automatic_brightness_without_the_service(self):
+        self.brightness = FakeBrightness(present=False)
+        bridge = self.bridge()
+        self.assertFalse(bridge.features["autoBrightness"])
+        bridge.setAutoBrightness(False)
+        self.assertTrue(self.brightness.on)
 
     def test_no_screen_colours_without_the_profile(self):
         self.colour = FakeColour(present=False)

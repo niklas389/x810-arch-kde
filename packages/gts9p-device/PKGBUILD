@@ -3,7 +3,7 @@
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=gts9p-device
 pkgver=1.0.982
-pkgrel=13
+pkgrel=15
 pkgdesc="Services, audio, power, GPS and firmware provisioning for the Galaxy Tab S9+ Wi-Fi on Arch"
 arch=('aarch64')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
@@ -37,12 +37,20 @@ source=("$_base/gts9p-device-1.0-982.git222ac11.fc45.noarch.rpm"
         'gts9p-lockscreen-fingerprint'
         'gts9p-lockscreen-fingerprint.hook'
         'gts9p-wifi-wake-plasma.patch'
-        'gts9p-wifi-sleep-chip-off.patch')
+        'gts9p-wifi-sleep-chip-off.patch'
+        'gts9p-firmware-video.patch'
+        'gts9p-auto-brightness'
+        'gts9p-auto-brightness.service'
+        'gts9p-auto-brightness-test')
 noextract=('gts9p-device-1.0-982.git222ac11.fc45.noarch.rpm' 'gts9p-charger-1.0-892.git88c4548.fc45.aarch64.rpm' 'gts9p-gnss-1.0-893.git0e7514b.fc45.aarch64.rpm' 'umtprd-1.8.1-2.gts9p.fc45.aarch64.rpm')
 sha256sums=('ad917b26a7adf63b10e99632baf54d5e7b6b166dc4a72ea04b2b2f0193b76887'
             '62b95cf93b035b55a09476bbc894b59dc69fd8d4ad030b43f87fc304b0b22c2a'
             'e7381b4a3ac8f55b4c29ee5bd83d8085ed7678e68963c9a06517f47044fec595'
             '4f568c1c6c01f741c82d086ed636be01e52bd17f78ad2e4dba11dc84d857fbd0'
+            'SKIP'
+            'SKIP'
+            'SKIP'
+            'SKIP'
             'SKIP'
             'SKIP'
             'SKIP'
@@ -210,6 +218,16 @@ UNIT
   ! grep -q 'Mutter\|gdbus' usr/libexec/gts9p-wifi-wake
   # Wi-Fi not kept in sleep: the kernel switches the chip off.
   patch -Np1 -i "$srcdir/gts9p-wifi-sleep-chip-off.patch"
+  # The video decoder's firmware, from the vendor partition like the GPU's.
+  patch -Np1 -i "$srcdir/gts9p-firmware-video.patch"
+  grep -q 'vpu30_4v.mbn' usr/libexec/gts9p-firmware-provision
+  # Brightness from the light sensor (Plasma has none); the Companion's
+  # System page switches it.
+  # (tools/build-packages.sh runs makepkg --nocheck: its arithmetic is tested here.)
+  PYTHONDONTWRITEBYTECODE=1 python3 "$srcdir/gts9p-auto-brightness-test" "$srcdir/gts9p-auto-brightness"
+  install -Dm755 "$srcdir/gts9p-auto-brightness" usr/bin/gts9p-auto-brightness
+  install -Dm644 "$srcdir/gts9p-auto-brightness.service" usr/lib/systemd/user/gts9p-auto-brightness.service
+  echo 'enable gts9p-auto-brightness.service' >> usr/lib/systemd/user-preset/80-gts9p.preset
   sed -i 's|filter-path = "/usr/share/gts9p-audio/speakers.conf"|filter-path = "/etc/gts9p-audio/speakers.conf"|' \
     usr/share/wireplumber/wireplumber.conf.d/53-gts9p-speakers.conf
   grep -q 'filter-path = "/etc/gts9p-audio/speakers.conf"' usr/share/wireplumber/wireplumber.conf.d/53-gts9p-speakers.conf

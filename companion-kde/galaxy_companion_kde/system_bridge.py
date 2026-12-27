@@ -10,6 +10,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from galaxy_companion import device, flashlight, touch_sensitivity, usb_data
 from galaxy_companion.hardware import ApiInterface
 
+from .auto_brightness import AutoBrightness
 from .display_colour import DisplayColour
 from .helper import Refused, run_privileged
 from .i18n import _
@@ -43,17 +44,22 @@ class SystemBridge(QObject):
     usbDataChanged = Signal()
     touchSensitivityChanged = Signal()
     displayColourChanged = Signal()
+    autoBrightnessChanged = Signal()
     changeFailed = Signal(str)
 
-    def __init__(self, parent=None, privileged=run_privileged, api=None, colour=None):
+    def __init__(self, parent=None, privileged=run_privileged, api=None, colour=None,
+                 brightness=None):
         super().__init__(parent)
         self._privileged = privileged
         self._colour = colour if colour is not None else DisplayColour()
         self._natural = False
+        self._brightness = brightness if brightness is not None else AutoBrightness()
+        self._auto_brightness = False
         has_flashlight = device.current().has("flashlight") and flashlight.available()
         self._features = {"flashlight": has_flashlight, "usbData": usb_data.available(),
                           "touchSensitivity": touch_sensitivity.available(), "buttons": buttons(),
-                          "displayColour": self._colour.available()}
+                          "displayColour": self._colour.available(),
+                          "autoBrightness": self._brightness.available()}
         self._touch = {"enabled": touch_sensitivity.available() and touch_sensitivity.enabled(),
                        "busy": False}
         self._flashlight = {"on": False, "level": flashlight.DEFAULT_LEVEL}
@@ -94,6 +100,24 @@ class SystemBridge(QObject):
         if self._features["displayColour"]:
             self._natural = self._colour.natural()
             self.displayColourChanged.emit()
+        if self._features["autoBrightness"]:
+            self._auto_brightness = self._brightness.enabled()
+            self.autoBrightnessChanged.emit()
+
+    @Property(bool, notify=autoBrightnessChanged)
+    def autoBrightness(self):
+        return self._auto_brightness
+
+    @Slot(bool)
+    def setAutoBrightness(self, wanted):
+        if not self._features["autoBrightness"] or wanted == self._auto_brightness:
+            return
+        reason = self._brightness.set_enabled(wanted)
+        # Whatever happened: show what the service will read.
+        self._auto_brightness = self._brightness.enabled()
+        self.autoBrightnessChanged.emit()
+        if reason is not None:
+            self.changeFailed.emit(reason)
 
     @Property(bool, notify=displayColourChanged)
     def naturalColours(self):

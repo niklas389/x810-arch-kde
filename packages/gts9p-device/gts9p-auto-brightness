@@ -1,0 +1,428 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Brightness of the built-in screen from the light sensor.
+
+    gts9p-auto-brightness run       the session service
+    gts9p-auto-brightness status    prints on or off
+    gts9p-auto-brightness on|off    the user's choice, kept in ~/.config
+
+Plasma has no automatic brightness.  The light level comes from
+iio-sensor-proxy, the brightness is set through PowerDevil's
+org.kde.ScreenBrightness, which names the client behind every change: a
+change that is not ours is the user's and moves the whole curve to it.
+PowerDevil dims an idle screen by a factor on top of this brightness and
+without a change signal, so the two do not meet.
+
+The sensor is given back before a system sleep: a claimed sensor keeps the
+sensor DSP sampling, which woke the SoC from its deepest state about 19
+times a second (2026-12-27).  After the wake the first light level is
+applied at once.
+"""
+import json
+import math
+import os
+import sys
+import time
+
+CONTEXT = "gts9p-auto-brightness"
+CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                      "gts9p-auto-brightness")
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+                     "gts9p-auto-brightness.json")
+GROUP, KEY = "auto-brightness", "enabled"
+
+# (lux, share of the full brightness), between the points straight in
+# log(lux).  200 lux, a desk by day, is where the owner had set 18 %.
+CURVE = ((0, 0.015), (2, 0.03), (10, 0.055), (30, 0.085), (80, 0.125), (200, 0.18),
+         (500, 0.28), (1200, 0.42), (3000, 0.62), (8000, 0.85), (20000, 1.0))
+FLOOR = 0.01            # never darker: 0 switches this panel off
+GAIN_RANGE = (0.2, 5.0)  # how far the user's choice may move the curve
+SMOOTH_SECONDS = 1.5    # time constant of the light level
+BRIGHTER, DARKER = 1.15, 0.87     # a change smaller than this is left alone
+WAIT_BRIGHTER, WAIT_DARKER = 1.0, 3.0   # s the wish has to last
+STEP_BRIGHTER, STEP_DARKER = 1.10, 0.97  # per 50 ms tick of a ramp
+TICK_MS, RAMP_MS = 500, 50
+QUIET_AFTER_USER = 3.0  # s without changes of ours after one of the user's
+FIRST_READING_WAIT = 1.5  # s for the sensor's first level before asking for it
+NO_INDICATOR = 1        # org.kde.ScreenBrightness: no on-screen display
+
+
+def curve(lux):
+    """Share of the full brightness for a light level."""
+    lux = max(0.0, lux)
+    if lux >= CURVE[-1][0]:
+        return CURVE[-1][1]
+    for (lux0, share0), (lux1, share1) in zip(CURVE, CURVE[1:]):
+        if lux <= lux1:
+            where = (math.log10(lux + 1) - math.log10(lux0 + 1)) / \
+                    (math.log10(lux1 + 1) - math.log10(lux0 + 1))
+            return share0 + (share1 - share0) * where
+    return CURVE[-1][1]
+
+
+def wanted_share(lux, gain):
+    return min(1.0, max(FLOOR, curve(lux) * gain))
+
+
+def gain_for(share, lux):
+    """The gain that makes `share` the answer for `lux`."""
+    low, high = GAIN_RANGE
+    return min(high, max(low, share / curve(lux)))
+
+
+def smooth(old, new, seconds):
+    if old is None:
+        return new
+    return old + (new - old) * (1 - math.exp(-max(0.0, seconds) / SMOOTH_SECONDS))
+
+
+class Wish:
+    """Whether a wanted brightness differs enough, for long enough."""
+
+    def __init__(self):
+        self.direction, self.since = 0, 0.0
+
+    def due(self, current, wanted, now):
+        ratio = wanted / max(current, 1e-6)
+        direction = 1 if ratio > BRIGHTER else -1 if ratio < DARKER else 0
+        if direction != self.direction:
+            self.direction, self.since = direction, now
+        if direction == 0:
+            return False
+        return now - self.since >= (WAIT_BRIGHTER if direction > 0 else WAIT_DARKER)
+
+    def reset(self):
+        self.direction = 0
+
+
+def ramp_step(current, target):
+    """The next brightness on the way to `target` (both shares)."""
+    if target > current:
+        return min(target, max(current * STEP_BRIGHTER, current + 0.002))
+    return max(target, min(current * STEP_DARKER, current - 0.002))
+
+
+# --- the user's choice ----------------------------------------------------------
+
+def enabled(path=CONFIG):
+    from gi.repository import GLib
+    keys = GLib.KeyFile()
+    try:
+        keys.load_from_file(path, GLib.KeyFileFlags.NONE)
+        return keys.get_boolean(GROUP, KEY)
+    except GLib.Error:
+        return True
+
+
+def set_enabled(value, path=CONFIG):
+    from gi.repository import GLib
+    keys = GLib.KeyFile()
+    keys.set_boolean(GROUP, KEY, value)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    keys.save_to_file(path)
+
+
+def load_gain(path=STATE):
+    try:
+        with open(path, encoding="utf-8") as state:
+            low, high = GAIN_RANGE
+            return min(high, max(low, float(json.load(state)["gain"])))
+    except (OSError, ValueError, KeyError, TypeError):
+        return 1.0
+
+
+def save_gain(gain, path=STATE):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".new", "w", encoding="utf-8") as state:
+        json.dump({"gain": round(gain, 4)}, state)
+    os.replace(path + ".new", path)
+
+
+# --- the service ----------------------------------------------------------------
+
+DEBUG = bool(os.environ.get("GTS9P_AUTO_BRIGHTNESS_DEBUG"))
+
+
+def log(message):
+    print(f"gts9p-auto-brightness: {message}", file=sys.stderr, flush=True)
+
+
+def debug(message):
+    if DEBUG:
+        log(message)
+
+
+class Service:
+    def __init__(self):
+        from gi.repository import Gio, GLib
+        self.Gio, self.GLib = Gio, GLib
+        self.session = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.system = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+        self.gain = load_gain()
+        self.on = False
+        self.claimed = False
+        self.lux = None          # smoothed
+        self.raw_lux = 0.0       # the last reading
+        self.lux_at = 0.0
+        self.display = None      # object path of the built-in screen
+        self.name = None         # and its name in the signals
+        self.maximum = 0
+        self.share = None        # the brightness as we know it
+        self.ours = None         # the last value we wrote
+        self.target = None       # of a ramp in progress
+        self.quiet_until = 0.0
+        self.wish = Wish()
+        self.fresh = True        # the next level is applied without waiting
+        self.claimed_at = 0.0
+        self.asleep = False
+        self.sleep_lock = None   # logind's delay lock, a file descriptor
+        self.system.signal_subscribe(
+            "org.freedesktop.login1", "org.freedesktop.login1.Manager", "PrepareForSleep",
+            "/org/freedesktop/login1", None, Gio.DBusSignalFlags.NONE, self._sleep)
+        self._take_sleep_lock()
+        self.sensor = Gio.DBusProxy.new_sync(
+            self.system, Gio.DBusProxyFlags.NONE, None, "net.hadess.SensorProxy",
+            "/net/hadess/SensorProxy", "net.hadess.SensorProxy", None)
+        self.sensor.connect("g-properties-changed", self._light)
+        self.sensor.connect("notify::g-name-owner", lambda *_a: self._sensor_owner())
+        Gio.bus_watch_name_on_connection(
+            self.session, "org.kde.ScreenBrightness", Gio.BusNameWatcherFlags.NONE,
+            lambda *_a: self._find_display(), lambda *_a: self._lost_display())
+        self.session.signal_subscribe(
+            "org.kde.ScreenBrightness", "org.kde.ScreenBrightness", "BrightnessChanged",
+            "/org/kde/ScreenBrightness", None, Gio.DBusSignalFlags.NONE, self._changed)
+        self.config = Gio.File.new_for_path(CONFIG)
+        self.monitor = self.config.monitor_file(Gio.FileMonitorFlags.NONE, None)
+        self.monitor.connect("changed", lambda *_a: self._apply_choice())
+        self._apply_choice()
+        GLib.timeout_add(TICK_MS, self._tick)
+
+    # the choice, and the sensor that is only held while it is on
+    def _apply_choice(self):
+        on = enabled()
+        if on != self.on:
+            log("on" if on else "off")
+        self.on = on
+        if on:
+            self._claim()
+        else:
+            self.target = None
+            self._release()
+
+    def _sensor_owner(self):
+        self.claimed = False
+        self.lux = None
+        if self.on:
+            self._claim()
+
+    def _claim(self):
+        if self.claimed or self.asleep or not self.sensor.get_name_owner():
+            return
+        try:
+            self.sensor.call_sync("ClaimLight", None, self.Gio.DBusCallFlags.NONE, 3000, None)
+        except self.GLib.Error as error:
+            log(f"no light sensor: {error.message}")
+            return
+        # The level the proxy has is from the last time the sensor ran.
+        self.claimed, self.lux, self.claimed_at = True, None, time.monotonic()
+
+    def _ask_level(self):
+        """For a light that does not change: the sensor then announces nothing."""
+        GLib = self.GLib
+        try:
+            level = self.system.call_sync(
+                "net.hadess.SensorProxy", "/net/hadess/SensorProxy",
+                "org.freedesktop.DBus.Properties", "Get",
+                GLib.Variant("(ss)", ("net.hadess.SensorProxy", "LightLevel")),
+                GLib.VariantType("(v)"), self.Gio.DBusCallFlags.NONE, 3000, None).unpack()[0]
+        except GLib.Error:
+            return
+        self._reading(level)
+
+    # system sleep
+    def _take_sleep_lock(self):
+        GLib = self.GLib
+        try:
+            reply, fds = self.system.call_with_unix_fd_list_sync(
+                "org.freedesktop.login1", "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager", "Inhibit",
+                GLib.Variant("(ssss)", ("sleep", CONTEXT, "Light sensor off for the sleep", "delay")),
+                GLib.VariantType("(h)"), self.Gio.DBusCallFlags.NONE, 3000, None, None)
+            self.sleep_lock = fds.get(reply.unpack()[0])
+        except GLib.Error as error:
+            log(f"sleep not announced: {error.message}")
+
+    def _sleep(self, _bus, _sender, _path, _interface, _signal, parameters):
+        if parameters.unpack()[0]:
+            self.asleep, self.target = True, None
+            self._release()
+            if self.sleep_lock is not None:
+                os.close(self.sleep_lock)
+                self.sleep_lock = None
+            return
+        self.asleep, self.fresh = False, True
+        self.wish.reset()
+        self._take_sleep_lock()
+        if self.on:
+            self._claim()
+
+    def _release(self):
+        if not self.claimed:
+            return
+        self.claimed = False
+        try:
+            self.sensor.call_sync("ReleaseLight", None, self.Gio.DBusCallFlags.NONE, 3000, None)
+        except self.GLib.Error:
+            pass
+
+    def _light(self, _proxy, changed, _invalidated):
+        level = changed.lookup_value("LightLevel", None)
+        if level is not None and self.claimed:
+            self._reading(level.unpack())
+
+    def _reading(self, lux):
+        now = time.monotonic()
+        self.lux = smooth(self.lux, float(lux), now - self.lux_at)
+        self.raw_lux = float(lux)
+        self.lux_at = now
+
+    # the screen
+    def _call(self, path, interface, method, arguments=None, reply=None):
+        return self.session.call_sync("org.kde.ScreenBrightness", path, interface, method,
+                                      arguments, reply, self.Gio.DBusCallFlags.NONE, 3000, None)
+
+    def _property(self, path, interface, name):
+        GLib = self.GLib
+        return self._call(path, "org.freedesktop.DBus.Properties", "Get",
+                          GLib.Variant("(ss)", (interface, name)),
+                          GLib.VariantType("(v)")).unpack()[0]
+
+    def _find_display(self):
+        self.display = None
+        try:
+            names = self._property("/org/kde/ScreenBrightness", "org.kde.ScreenBrightness",
+                                   "DisplaysDBusNames")
+            for name in names:
+                path = f"/org/kde/ScreenBrightness/{name}"
+                if self._property(path, "org.kde.ScreenBrightness.Display", "IsInternal"):
+                    self.maximum = self._property(path, "org.kde.ScreenBrightness.Display",
+                                                  "MaxBrightness")
+                    value = self._property(path, "org.kde.ScreenBrightness.Display", "Brightness")
+                    if self.maximum > 0:
+                        self.display, self.name = path, name
+                        self.share = value / self.maximum
+                        return
+        except self.GLib.Error as error:
+            log(f"no brightness control: {error.message}")
+
+    def _lost_display(self):
+        self.display, self.target = None, None
+
+    def _changed(self, _bus, _sender, _path, _interface, _signal, parameters):
+        name, value, _client, context = parameters.unpack()
+        if self.display is None or name != self.name:
+            return
+        share = value / self.maximum
+        if context == CONTEXT:
+            self.share = share
+            return
+        echo = self.ours is not None and abs(share - self.ours) <= 0.01
+        self.share = share
+        if echo or not self.on:
+            return
+        self.target = None
+        self.wish.reset()
+        if share <= 0:
+            return
+        self.quiet_until = time.monotonic() + QUIET_AFTER_USER
+        if self.lux is not None:
+            self.gain = gain_for(share, self.lux)
+            debug(f"user: {share:.3f} at {self.lux:.0f} lux, gain {self.gain:.2f}")
+            try:
+                save_gain(self.gain)
+            except OSError as error:
+                log(f"choice not kept: {error}")
+
+    def _set(self, share):
+        value = max(1, round(share * self.maximum))
+        self.ours = value / self.maximum
+        try:
+            self._call(self.display, "org.kde.ScreenBrightness.Display", "SetBrightnessWithContext",
+                       self.GLib.Variant("(ius)", (value, NO_INDICATOR, CONTEXT)))
+        except self.GLib.Error as error:
+            log(f"brightness not set: {error.message}")
+            self.target = None
+            return
+        self.share = self.ours
+
+    def _ramp(self):
+        if self.target is None or self.display is None or not self.on:
+            self.target = None
+            return False
+        self._set(ramp_step(self.share, self.target))
+        if abs(self.share - self.target) <= 0.5 / self.maximum or self.share == self.target:
+            self.target = None
+        return self.target is not None
+
+    def _tick(self):
+        now = time.monotonic()
+        if not self.on or self.asleep:
+            return True
+        if not self.claimed:
+            self._claim()
+        if self.display is None:
+            self._find_display()
+        if self.claimed and self.lux is None and now - self.claimed_at > FIRST_READING_WAIT:
+            self._ask_level()
+        if self.display is None or self.lux is None or self.share is None or self.target is not None:
+            return True
+        # a level that does not move sends no readings: let it settle
+        self.lux = smooth(self.lux, self.raw_lux, now - self.lux_at)
+        self.lux_at = now
+        if now < self.quiet_until or self.share <= 0:
+            return True
+        wanted = wanted_share(self.lux, self.gain)
+        if self.fresh:
+            # Just started or woken up: no waiting and no ramp, but the same
+            # band in which nothing is changed.
+            self.fresh = False
+            if not DARKER <= wanted / max(self.share, 1e-6) <= BRIGHTER:
+                debug(f"{self.lux:.0f} lux at once: {self.share:.3f} -> {wanted:.3f}")
+                self._set(wanted)
+            return True
+        if not self.wish.due(self.share, wanted, now):
+            return True
+        self.wish.reset()
+        debug(f"{self.lux:.0f} lux: {self.share:.3f} -> {wanted:.3f}")
+        self.target = wanted
+        self.GLib.timeout_add(RAMP_MS, self._ramp)
+        return True
+
+    def run(self):
+        loop = self.GLib.MainLoop()
+        try:
+            loop.run()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self._release()
+            if self.sleep_lock is not None:
+                os.close(self.sleep_lock)
+
+
+def main(argv):
+    command = argv[1] if len(argv) == 2 else ""
+    if command == "run":
+        Service().run()
+    elif command == "status":
+        print("on" if enabled() else "off")
+    elif command in ("on", "off"):
+        set_enabled(command == "on")
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
