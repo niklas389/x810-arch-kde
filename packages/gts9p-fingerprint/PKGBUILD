@@ -7,7 +7,7 @@
 # DAC2AEFA5D1814BE, tools/verify-upstream.sh).
 pkgname=gts9p-fingerprint
 pkgver=1.94.100.935
-pkgrel=7
+pkgrel=8
 _upstream=3ce9561441099a2a8a8ea21470a8262756c8adfe
 # libfprint tag v1.94.100; pinned by commit because the archive of a tag is
 # not byte-stable on gitlab.freedesktop.org.
@@ -37,6 +37,7 @@ source=("$_base/fprintd-1.94.5-6.gts9p2.fc45.aarch64.rpm"
         '0004-el721-light-off-when-finger-lifted.patch'
         '0005-el721-close-the-k250a-bus-after-the-restore.patch'
         '0006-el721-arm-only-with-the-display-on.patch'
+        '0007-el721-qtee-close-the-connection-from-its-own-thread.patch'
         'check-hwvault-commands'
         'generic-finger-prompt')
 noextract=('fprintd-1.94.5-6.gts9p2.fc45.aarch64.rpm' 'fprintd-pam-1.94.5-6.gts9p2.fc45.aarch64.rpm')
@@ -52,6 +53,7 @@ sha256sums=('40d2ad627d27831b3d528d382b2b39162c698ce5058a451a320ca7196b326c48'
             '462875fb6425380400fe8dd302e304c6c13f70e8aa0cdcba935c656b323ca46f'
             '96b6ce5ca076bf0ad6414c98c34e99bde70775c7d7c70ca70bef3d024285690c'
             'c82f9f4c5933a35bf3fe5f60a7c837581f2dc67efbda2c101f990f44a7f447ff'
+            '8d13164b3a9d71ccb02dbff5b829c3c99f4f58cdc873978e6dcfefeff35a3c38'
             '9e4628820eda7b694446a4ec683d2c19207cad89c8501f7872570c7de2dc849d'
             'cb7824ebf6087e3f78076b19392a7a348921cbeb40f4f22c70813cefd6f7da52')
 
@@ -69,6 +71,8 @@ prepare() {
   # No arming with the display off or on the way into a sleep: an armed
   # reader keeps the SoC from powering CX down.
   patch -d "$up" -p1 < "$srcdir/0006-el721-arm-only-with-the-display-on.patch"
+  # Every close of the reader left a descriptor of /dev/tee0 open.
+  patch -d "$up" -p1 < "$srcdir/0007-el721-qtee-close-the-connection-from-its-own-thread.patch"
   if grep -q '"/dev/k250a' "$drv/el721-qtee.c"; then
     echo "el721-qtee.c still opens the secure element" >&2; return 1
   fi

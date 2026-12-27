@@ -1,0 +1,71 @@
+el721-qtee: close the TrustZone connection when its own thread drops it
+
+Every close of the reader left one descriptor of /dev/tee0 open and one
+thread's stack mapped. fprintd ran out of descriptors after about 1000
+closes and died ("Creating pipes for GWakeup: Too many open files"); with
+the lock screen's retry loop that took 80 minutes (x810, r46).
+
+QTEE hands the callback objects back after the session has released
+everything else, so the last reference to the root object is dropped by the
+supplicant thread while it handles that release. The root's release routine
+then cancelled and joined the thread it was running in. With a cancellation
+pending pthread_join does not refuse to join itself, it acts on the
+cancellation: the thread ended there, before libqcomtee closed the
+descriptor and freed the root.
+
+In its own thread the routine now only marks the worker to return and
+detaches it. Released from another thread, it cancels and joins as before.
+
+No command of the HwVault trusted app is added or sent differently.
+---
+--- a/packaging/libfprint/el721-qtee.c
++++ b/packaging/libfprint/el721-qtee.c
+@@ -259,16 +259,25 @@
+   return result;
+ }
+ 
++/* Set in the supplicant's own thread once the connection it serves has been
++ * released under it (supplicant_release). */
++static __thread gboolean supplicant_released;
++
+ static void *
+ supplicant_worker (void *data)
+ {
+   El721Supplicant *supplicant = data;
++  struct qcomtee_object *root = supplicant->root;
++
+   while (TRUE)
+     {
+       int result;
+ 
+       pthread_testcancel ();
+-      result = qcomtee_object_process_one (supplicant->root);
++      result = qcomtee_object_process_one (root);
++      /* Neither the root nor the supplicant exists any more */
++      if (supplicant_released)
++        break;
+       if (result)
+         {
+           g_debug ("QTEE supplicant stopped with result %d", result);
+@@ -283,7 +292,20 @@
+ supplicant_release (void *data)
+ {
+   El721Supplicant *supplicant = data;
+-  if (supplicant->thread)
++
++  if (supplicant->thread && pthread_equal (supplicant->thread, pthread_self ()))
++    {
++      /* QTEE gives its callback objects back after the session has let go
++       * of everything else, so the last reference to the root is dropped
++       * here, in the thread that handles that release. It cannot cancel and
++       * join itself: the pending cancellation ends it inside pthread_join,
++       * before the caller has closed /dev/tee0, and every session left one
++       * descriptor and one thread's stack behind until fprintd ran out of
++       * descriptors. Let the worker return by itself instead. */
++      supplicant_released = TRUE;
++      pthread_detach (pthread_self ());
++    }
++  else if (supplicant->thread)
+     {
+       pthread_cancel (supplicant->thread);
+       pthread_join (supplicant->thread, NULL);

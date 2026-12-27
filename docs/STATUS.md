@@ -2264,14 +2264,23 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   - NOT seen with -7: enrolment, sudo by finger, a sleep started by the
     power button while the reader is armed (that path was already good
     before), battery drain.
-  - Found on the way, NOT fixed in -7: every time the service closes the
-    reader, one file descriptor of `/dev/tee0` stays open (37 after 2 h of
+  - Found on the way: with -6 and -7, every time the service closes the
+    reader one file descriptor of `/dev/tee0` stays open (37 after 2 h of
     tests, the limit is 1024). The service of -6 died of it after 80
     minutes of the 3 s loop (`Creating pipes for GWakeup: Too many open
     files`, core dump). Cause, from a trace of `qcomtee_supp_recv` and the
     library's source: the last reference to the TrustZone connection is
     dropped by the driver's own callback thread, whose release routine
     cancels and joins itself and so ends before the descriptor is closed.
+    Fixed in -8 (patch 0007: in its own thread the routine marks the
+    worker to return and detaches it). Seen with -8: after 5 closes and
+    opens over 5 sleeps the service has 15 descriptors as at its start,
+    1 of `/dev/tee0` (the open reader), 7 threads; the 5 sleeps reached
+    CXSD (29.0 to 29.4 s of 30 to 31 s); the service of -7 stopped without
+    a core dump. 3 more sleeps that began 90 s after a wake, display off:
+    all in CXSD (29.0 to 29.4 s), descriptors and threads unchanged.
+    NOT seen with -8: unlock by finger (asked for, nobody tried within 15
+    minutes), enrolment, the service after days of use.
   - Not known: since when. Every earlier series slept within seconds of a
     wake. The counter also shows 2 CXSD entries instead of 1 for sleeps
     that begin 8 to 12 s after a wake (the sensor recovery is still
@@ -2280,8 +2289,9 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   1.0.982-16, galaxy-companion-kde 0.3.1; the image is rebuilt with them,
   2026-12-27, and `rootfs/check-rootfs.sh` passes. On the tablet: r46's
   `boot`, gts9p-device 1.0.982-16 installed with pacman. gts9p-fingerprint
-  1.94.100.935-7 is installed on the tablet with pacman (owner's yes) and
-  NOT in the image yet. Writes on
+  1.94.100.935-8 is installed on the tablet with pacman (owner's yes, for
+  -7 and for -8). The image is rebuilt with -8 the same day and
+  `rootfs/check-rootfs.sh` passes. Writes on
   2026-12-27: `boot` and `vendor_boot` for r41 (the device tree with the
   decoder; `vendor_boot` was written without asking the owner first, the
   install script writes every boot partition that differs), `boot` alone
