@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] power: supply: sm5714_battery: record the gauge around a
+ system sleep
+
+The capacity in whole percent needs hours of sleep to show what a sleep
+costs. The gauge's state of charge has 1/256 % steps, about 0.4 mAh of
+this battery.
+
+Keep it from before and after the last system sleep, with the length of
+the sleep and the current the gauge held at the resume, in the device's
+last_sleep attribute.
+---
+ drivers/power/supply/sm5714_battery.c | 38 +++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/drivers/power/supply/sm5714_battery.c b/drivers/power/supply/sm5714_battery.c
+index 9ab7ad0a14aff3aeb5b2ab913638563f3fe0c59c..bf91e292ebf14ea928636d1d0fa7b2cf7fabd6d5 100644
+--- a/drivers/power/supply/sm5714_battery.c
++++ b/drivers/power/supply/sm5714_battery.c
+@@ -133,6 +133,15 @@ struct sm5714_battery {
+ 	unsigned int temp_failures;
+ 	bool direct_charging;
+ 	bool otg_active;
++	/* The gauge before and after the last system sleep, see last_sleep. */
++	struct {
++		ktime_t entered;
++		s64 ms;
++		int soc_before;
++		int soc_after;
++		int current_ua;
++		int current_avg_ua;
++	} sleep;
+ 	/*
+ 	 * Charge limit (charge_control_{start,end}_threshold, as GNOME's
+ 	 * "Preserve Battery Health" / UPower write them).  At end% charging
+@@ -861,8 +870,28 @@ static ssize_t capacity_max_store(struct device *dev,
+ }
+ static DEVICE_ATTR_RW(capacity_max);
+ 
++static int sm5714_get_current(struct sm5714_battery *sm, u8 sram_addr, int *val);
++
++/*
++ * What the last system sleep took from the battery: its length in ms, the
++ * gauge's state of charge before and after in 1/256 %, and the current and
++ * averaged current in uA the gauge held when its resume ran, which is before
++ * most of the system is back.
++ */
++static ssize_t last_sleep_show(struct device *dev,
++			       struct device_attribute *attr, char *buf)
++{
++	struct sm5714_battery *sm = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%lld %d %d %d %d\n", sm->sleep.ms,
++			  sm->sleep.soc_before, sm->sleep.soc_after,
++			  sm->sleep.current_ua, sm->sleep.current_avg_ua);
++}
++static DEVICE_ATTR_RO(last_sleep);
++
+ static struct attribute *sm5714_capacity_attrs[] = {
+ 	&dev_attr_capacity_max.attr,
++	&dev_attr_last_sleep.attr,
+ 	NULL,
+ };
+ ATTRIBUTE_GROUPS(sm5714_capacity);
+@@ -1337,6 +1366,8 @@ static int sm5714_suspend(struct device *dev)
+ 	struct sm5714_battery *sm = dev_get_drvdata(dev);
+ 
+ 	cancel_delayed_work_sync(&sm->poll_work);
++	sm->sleep.soc_before = sm5714_fg_read_sram(sm, SM5714_FG_SRAM_SOC);
++	sm->sleep.entered = ktime_get_boottime();
+ 	return 0;
+ }
+ 
+@@ -1344,6 +1375,13 @@ static int sm5714_resume(struct device *dev)
+ {
+ 	struct sm5714_battery *sm = dev_get_drvdata(dev);
+ 
++	sm->sleep.ms = ktime_ms_delta(ktime_get_boottime(), sm->sleep.entered);
++	sm->sleep.soc_after = sm5714_fg_read_sram(sm, SM5714_FG_SRAM_SOC);
++	if (sm5714_get_current(sm, SM5714_FG_SRAM_CURRENT, &sm->sleep.current_ua))
++		sm->sleep.current_ua = 0;
++	if (sm5714_get_current(sm, SM5714_FG_SRAM_CURRENT_AVG,
++			       &sm->sleep.current_avg_ua))
++		sm->sleep.current_avg_ua = 0;
+ 	schedule_delayed_work(&sm->poll_work, 0);
+ 	return 0;
+ }

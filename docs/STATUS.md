@@ -2045,6 +2045,56 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   "dwc3-qcom: HS-PHY not in L2".
   linux-gts9p 7.4.0-11 is built from r34; the image is rebuilt with it,
   2026-12-27, and `rootfs/check-rootfs.sh` passes.
+- linux-gts9p 7.4.0-12 is built from r40 (0147-0149 added); the image is
+  rebuilt with it, 2026-12-27, and `rootfs/check-rootfs.sh` passes. r40 is
+  the kernel on the tablet.
+- Wi-Fi "stay connected": link loss and missing deep sleep fixed (0148,
+  0149; test kernels r35-r40, 2026-12-27, laptop on USB the whole time):
+  - r35 (the series before): the first connected sleep after a restart lost
+    the link, 2 of 2 restarts (`link back from the ADSP, link DOWN`, `failed
+    to wakeup from wow: -110`); once the link could not be trained again and
+    Wi-Fi was gone until a restart.
+  - Cause 1, from a comparison with Samsung's pci-msm (read): at the
+    hand-over we gate the pipe clock, and mainline then parks the clock's
+    mux on the reference clock, under a link that is up and already the
+    ADSP's. pci-msm leaves the mux alone. With the mux held (r36-r40) the
+    link was up after 41 of 41 connected sleeps, 10 of them the first
+    after a restart; with the hold switched off in the same boot (r37) the next
+    sleep lost the link.
+  - Cause 2: a connected sleep reached no CXSD and no AOSD at all for as
+    long as the PCIe controller was the one set up at boot, 14 of 14; after
+    one ordinary sleep, which resets the controller, 15 of 16. A dump of the
+    controller's registers in both states (r38) showed the difference: the
+    L1 substate timeout event is masked after boot (the driver writes link
+    down and MSI only) and unmasked after the reset. pci-msm unmasks it. On
+    one boot (r39, by a switch): as before, 0 CXSD in 61 s; pending events
+    cleared, 0; event unmasked, 3. One of two 5 min sleeps that followed
+    with the switch left on reached none: r39 did not clear a pending event
+    first, r40 does.
+  - r40 (0148 + 0149, no test code): 15 of 15 connected sleeps of 1 to 5 min
+    over 3 restarts with the link up and 98 to 99.5 % of the sleep in CXSD
+    and in AOSD (5 min: 299.5 s), the first after each restart included; an
+    ordinary sleep in between is fine; a wake by an incoming TCP connection
+    works (`WOW_REASON_PATTERN_MATCH_FOUND`, the laptop's SSH).
+  - cnss2 also forbids the ADSP to power collapse while Wi-Fi runs (command
+    0xc0000007). Tried in r36/r37, no effect seen, not in the series. Sent a
+    second time it stops the ADSP's firmware (`pciedrv_core.c:1656: DRVSS PC
+    Already disabled`); the ADSP restarts and the sound card does not come
+    back until a restart.
+  - NOT measured: what a connected sleep draws (the laptop was charging the
+    tablet). The SoC leaves AOSD about 6 times a second in it. NOT tested:
+    a whole night, roaming, a lost access point.
+- Seen on the way, not followed up:
+  - A suspend started 0.7 s after USB power was negotiated again failed with
+    `dwc3_qcom_pm_suspend returns -11` (once).
+  - Two ordinary sleeps started straight after reading debugfs (regulator
+    summary, GPIO, GCC registers) reached no CXSD; with 16 s in between
+    they did.
+  - After an ADSP restart the sound card does not come back (`q6apm-dai:
+    Audio Start: Buffer Allocation failed`).
+- Gauge (r35+): `last_sleep` of the sm5714 device holds the gauge's state of
+  charge in 1/256 % before and after the last sleep, its length and the
+  current at the resume. Not used for a measurement yet (laptop attached).
 - Both screens on (r26, owner): the 4K monitor solid blue, flickering when the
   tablet is touched. Our idle release (0097) set the shared display clock to
   200 MHz, the monitor needs 514. Fine with `dpu_idle_release` off; patch 0141.

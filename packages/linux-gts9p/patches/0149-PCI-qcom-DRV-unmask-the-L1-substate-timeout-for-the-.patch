@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] PCI: qcom: DRV: unmask the L1 substate timeout for the sleep
+
+With the link handed to the ADSP a Galaxy Tab S9+ did not reach CX
+power down, nor AOSS sleep, once in a sleep, for as long as the
+controller was the one set up at boot. After one ordinary sleep, which
+resets the controller, the same sleeps reached both.
+
+The two states differ in PARF_INT_ALL_MASK: the driver writes link down
+and MSI at probe, and the reset leaves 0x7fc0bb2e, which has the L1
+substate timeout in it. The resume does not write the register again.
+The ADSP sets PARF_L1SUB_AHB_CLK_MAX_TIMER for the sleep and leaves the
+mask alone. pci-msm unmasks the event at init.
+
+On one boot, three sleeps of 61 s in a row: mask as written at probe,
+no power down; pending events cleared before the hand-over, none; the
+timeout unmasked, three.
+
+Unmask it for the time the ADSP has the link.
+---
+ drivers/pci/controller/dwc/pcie-qcom.c | 31 +++++++++++++++++++++++++-
+ 1 file changed, 30 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+index 9c18a053044b13e2cc40ad5667cb3b8943a6f244..68d9d2197750d1a99396471f7c089c2530f874f8 100644
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -165,6 +165,7 @@
+ /* PARF_INT_ALL_{STATUS/CLEAR/MASK} register fields */
+ #define INT_ALL_LINK_DOWN			1
+ #define PARF_INT_ALL_LINK_DOWN			BIT(INT_ALL_LINK_DOWN)
++#define PARF_INT_ALL_L1SUB_TIMEOUT		BIT(9)
+ #define PARF_INT_MSI_DEV_0_7			GENMASK(30, 23)
+ 
+ /* PARF_NO_SNOOP_OVERRIDE register fields */
+@@ -2764,6 +2765,30 @@ static bool qcom_pcie_drv_wanted(struct qcom_pcie *pcie)
+ 	return in_d0;
+ }
+ 
++/*
++ * The ADSP sets the controller's L1 substate timer for the sleep but leaves
++ * the mask of the timer's event as it finds it.  With the event masked the
++ * SoC does not power down once in such a sleep.  pci-msm has it unmasked at
++ * all times.
++ */
++static void qcom_pcie_drv_l1sub_timeout_event(struct qcom_pcie *pcie, bool on)
++{
++	u32 val;
++
++	val = readl_relaxed(pcie->parf + PARF_INT_ALL_MASK);
++	if (on) {
++		writel_relaxed(PARF_INT_ALL_L1SUB_TIMEOUT,
++			       pcie->parf + PARF_INT_ALL_CLEAR);
++		val |= PARF_INT_ALL_L1SUB_TIMEOUT;
++	} else {
++		val &= ~PARF_INT_ALL_L1SUB_TIMEOUT;
++	}
++	writel_relaxed(val, pcie->parf + PARF_INT_ALL_MASK);
++	if (!on)
++		writel_relaxed(PARF_INT_ALL_L1SUB_TIMEOUT,
++			       pcie->parf + PARF_INT_ALL_CLEAR);
++}
++
+ static int qcom_pcie_drv_suspend(struct qcom_pcie *pcie)
+ {
+ 	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
+@@ -2772,9 +2797,12 @@ static int qcom_pcie_drv_suspend(struct qcom_pcie *pcie)
+ 
+ 	qcom_pcie_drv_link_prep(pcie);
+ 	qcom_pcie_drv_dump(pcie, "suspend");
++	qcom_pcie_drv_l1sub_timeout_event(pcie, true);
+ 	ret = qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_ENABLE, 0);
+-	if (ret)
++	if (ret) {
++		qcom_pcie_drv_l1sub_timeout_event(pcie, false);
+ 		return ret;
++	}
+ 
+ 	clk_bulk_disable_unprepare(res->num_clks, res->clks);
+ 	qcom_pcie_drv_phys(pcie, true, false);
+@@ -2845,6 +2873,7 @@ static void qcom_pcie_drv_resume(struct qcom_pcie *pcie)
+ 	qcom_pcie_drv_clear_clkreq_override(pcie);
+ 
+ 	ret = qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_DISABLE, 0);
++	qcom_pcie_drv_l1sub_timeout_event(pcie, false);
+ 	pcie->drv_active = false;
+ 	dev_info(dev, "DRV: link back from the ADSP%s, link %s\n",
+ 		 ret ? " (no answer)" : "",

@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] PCI: qcom: DRV: leave the pipe clock mux alone at the
+ hand-over
+
+For a DRV sleep the host drops its clock votes after the ADSP has taken
+the link. Gating the pipe clock makes the clock framework park the
+clock's mux on the reference clock, a register the ADSP shares, under a
+link that is up.
+
+On a Galaxy Tab S9+ the link was down at the end of the first such sleep
+after every boot, and with the ADSP awake through a sleep also later:
+
+  qcom-pcie 1c00000.pcie: DRV: link back from the ADSP, link DOWN
+  ath11k_pci 0000:01:00.0: failed to wakeup from wow: -110
+
+pci-msm gates the clock and leaves the mux where it is. Hold the mux
+through the sleep. At the resume select the pipe clock again where the
+ADSP left the link in L1ss with CLKREQ overridden, as pci-msm does, for
+which the controller's clocks have to be on first.
+---
+ drivers/pci/controller/dwc/pcie-qcom.c   | 11 +++++++----
+ drivers/phy/qualcomm/phy-qcom-qmp-pcie.c | 25 +++++++++++++++++++++++-
+ include/linux/phy/qcom-qmp-pcie-drv.h    |  8 ++++++--
+ 3 files changed, 37 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+index 18f355c6c1965e9aa581812be1a55480473a5df8..9c18a053044b13e2cc40ad5667cb3b8943a6f244 100644
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -2724,7 +2724,8 @@ static bool qcom_pcie_drv_capable(struct qcom_pcie *pcie)
+ 	return pcie->cfg->ops->get_resources == qcom_pcie_get_resources_2_7_0;
+ }
+ 
+-static void qcom_pcie_drv_phys(struct qcom_pcie *pcie, bool suspend)
++static void qcom_pcie_drv_phys(struct qcom_pcie *pcie, bool suspend,
++			       bool mux_parked)
+ {
+ 	struct qcom_pcie_port *port;
+ 
+@@ -2734,7 +2735,7 @@ static void qcom_pcie_drv_phys(struct qcom_pcie *pcie, bool suspend)
+ 		if (suspend)
+ 			qcom_qmp_pcie_drv_suspend(port->phy);
+ 		else
+-			qcom_qmp_pcie_drv_resume(port->phy);
++			qcom_qmp_pcie_drv_resume(port->phy, mux_parked);
+ 	}
+ }
+ 
+@@ -2776,7 +2777,7 @@ static int qcom_pcie_drv_suspend(struct qcom_pcie *pcie)
+ 		return ret;
+ 
+ 	clk_bulk_disable_unprepare(res->num_clks, res->clks);
+-	qcom_pcie_drv_phys(pcie, true);
++	qcom_pcie_drv_phys(pcie, true, false);
+ 	icc_disable(pcie->icc_mem);
+ 	icc_disable(pcie->icc_cpu);
+ 	if (pcie->use_pm_opp)
+@@ -2833,10 +2834,12 @@ static void qcom_pcie_drv_resume(struct qcom_pcie *pcie)
+ 		qcom_pcie_set_max_opp(dev);
+ 	icc_enable(pcie->icc_cpu);
+ 	icc_enable(pcie->icc_mem);
+-	qcom_pcie_drv_phys(pcie, false);
+ 	ret = clk_bulk_prepare_enable(res->num_clks, res->clks);
+ 	if (ret)
+ 		dev_err(dev, "DRV: failed to enable clocks: %d\n", ret);
++	qcom_pcie_drv_phys(pcie, false,
++			   readl(pcie->parf + PARF_CLKREQ_OVERRIDE) &
++			   PARF_CLKREQ_IN_ENABLE);
+ 
+ 	qcom_pcie_drv_dump(pcie, "resume");
+ 	qcom_pcie_drv_clear_clkreq_override(pcie);
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c b/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
+index 09a1276991b66fc148a2d374ef0e143c3c93b8c9..e0eab2d3f438884abd5d4fbcc8bf293669b6c590 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
+@@ -4076,6 +4076,7 @@ struct qmp_pcie {
+ 	struct clk_bulk_data *clks;
+ 	struct clk_bulk_data pipe_clks[2];
+ 	int num_pipe_clks;
++	struct clk *drv_pipe_mux;
+ 
+ 	struct reset_control_bulk_data *resets;
+ 	struct reset_control *nocsr_reset;
+@@ -5961,6 +5962,16 @@ int qcom_qmp_pcie_drv_suspend(struct phy *phy)
+ 	struct qmp_pcie *qmp = phy_get_drvdata(phy);
+ 	int i;
+ 
++	/*
++	 * The mux of the pipe clock is parked on the reference clock when
++	 * the pipe clock loses its last user.  This link is up and now the
++	 * ADSP's, and it does not survive that: hold the mux where it is, as
++	 * pci-msm does.
++	 */
++	qmp->drv_pipe_mux = clk_get_parent(qmp->pipe_clks[0].clk);
++	if (qmp->drv_pipe_mux && clk_prepare_enable(qmp->drv_pipe_mux))
++		qmp->drv_pipe_mux = NULL;
++
+ 	clk_bulk_disable_unprepare(qmp->num_pipe_clks, qmp->pipe_clks);
+ 	for (i = ARRAY_SIZE(qmp_pciephy_clk_l) - 1; i >= 0; i--)
+ 		if (strcmp(qmp->clks[i].id, "ref"))
+@@ -5970,7 +5981,11 @@ int qcom_qmp_pcie_drv_suspend(struct phy *phy)
+ }
+ EXPORT_SYMBOL_GPL(qcom_qmp_pcie_drv_suspend);
+ 
+-int qcom_qmp_pcie_drv_resume(struct phy *phy)
++/*
++ * @mux_parked: the ADSP left the link in L1ss with CLKREQ overridden and the
++ * mux of the pipe clock on the reference clock: select the pipe clock again.
++ */
++int qcom_qmp_pcie_drv_resume(struct phy *phy, bool mux_parked)
+ {
+ 	struct qmp_pcie *qmp = phy_get_drvdata(phy);
+ 	int i, ret;
+@@ -5983,9 +5998,17 @@ int qcom_qmp_pcie_drv_resume(struct phy *phy)
+ 			dev_err(qmp->dev, "DRV: failed to enable %s clock: %d\n",
+ 				qmp->clks[i].id, ret);
+ 	}
++	if (mux_parked && qmp->drv_pipe_mux) {
++		clk_disable_unprepare(qmp->drv_pipe_mux);
++		qmp->drv_pipe_mux = NULL;
++	}
+ 	ret = clk_bulk_prepare_enable(qmp->num_pipe_clks, qmp->pipe_clks);
+ 	if (ret)
+ 		dev_err(qmp->dev, "DRV: failed to enable pipe clock: %d\n", ret);
++	if (qmp->drv_pipe_mux) {
++		clk_disable_unprepare(qmp->drv_pipe_mux);
++		qmp->drv_pipe_mux = NULL;
++	}
+ 
+ 	return ret;
+ }
+diff --git a/include/linux/phy/qcom-qmp-pcie-drv.h b/include/linux/phy/qcom-qmp-pcie-drv.h
+index 6b1f4a87c87a3df7482c6521bb04ad1254677906..badcaa309dfae1807ed999fe99e901e3e2d98fd4 100644
+--- a/include/linux/phy/qcom-qmp-pcie-drv.h
++++ b/include/linux/phy/qcom-qmp-pcie-drv.h
+@@ -12,10 +12,14 @@ struct phy;
+ 
+ #if IS_BUILTIN(CONFIG_PHY_QCOM_QMP_PCIE)
+ int qcom_qmp_pcie_drv_suspend(struct phy *phy);
+-int qcom_qmp_pcie_drv_resume(struct phy *phy);
++int qcom_qmp_pcie_drv_resume(struct phy *phy, bool mux_parked);
+ #else
+ static inline int qcom_qmp_pcie_drv_suspend(struct phy *phy) { return -EOPNOTSUPP; }
+-static inline int qcom_qmp_pcie_drv_resume(struct phy *phy) { return -EOPNOTSUPP; }
++
++static inline int qcom_qmp_pcie_drv_resume(struct phy *phy, bool mux_parked)
++{
++	return -EOPNOTSUPP;
++}
+ #endif
+ 
+ #endif
