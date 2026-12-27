@@ -1,0 +1,325 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ASoC: qcom: q6dsp-lpass-clocks: keep the clocks over a
+ restart of the DSP
+
+The clocks are registered by the device that talks to the DSP, and that
+device goes away and comes back with every restart of the DSP. Their
+consumers stay: the LPASS codec macros and the LPI pin controller keep
+handles of clocks that are unregistered, and every later enable fails
+with -ENXIO. pm_clk_resume() only logs that, so the VA macro goes on to
+write its registers without a clock, which resets the SoC once the DSP
+has let go of the LPASS core:
+
+  va_macro 6d44000.codec: __pm_clk_enable: failed to enable clk ..., error -6
+
+Register the clocks once per clock controller node and keep them. The
+device attaches to them at probe and detaches when it goes; a request
+without a device fails with -ENODEV, a release is nothing to do. What is
+still prepared when the DSP comes back is requested again.
+---
+ sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c | 217 +++++++++++++++-------
+ 1 file changed, 154 insertions(+), 63 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+index c3628f90fdb212bb76b66151c3eea7c1653ce1d3..8cb4f72ae5ec88e1b6f68a2c60f91a7de35f50ef 100644
+--- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
++++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+@@ -3,6 +3,9 @@
+ 
+ #include <linux/err.h>
+ #include <linux/init.h>
++#include <linux/cleanup.h>
++#include <linux/list.h>
++#include <linux/mutex.h>
+ #include <linux/clk-provider.h>
+ #include <linux/module.h>
+ #include <linux/device.h>
+@@ -16,39 +19,84 @@
+ #define Q6DSP_LPASS_CLK_ROOT_DEFAULT		0
+ 
+ 
++struct q6dsp_cc;
++
+ struct q6dsp_clk {
+-	struct device *dev;
++	struct q6dsp_cc *cc;
+ 	int q6dsp_clk_id;
+ 	int attributes;
+ 	int rate;
+ 	uint32_t handle;
++	bool vote;
++	bool prepared;
+ 	struct clk_hw hw;
+ };
+ 
+ #define to_q6dsp_clk(_hw) container_of(_hw, struct q6dsp_clk, hw)
+ 
++/*
++ * The clocks outlive the device that talks to the DSP: that device goes away
++ * and comes back with every restart of the DSP, while the consumers (the
++ * LPASS codec macros, the LPI pin controller) keep their clocks.  Unregistered
++ * with the device, those clocks would be dead for good (-ENXIO).
++ */
+ struct q6dsp_cc {
+-	struct device *dev;
++	struct list_head node;
++	struct device_node *np;
++	struct mutex lock;	/* dev, desc and the clocks' prepared state */
++	struct device *dev;	/* NULL while the DSP is away */
+ 	struct q6dsp_clk *clks[Q6DSP_MAX_CLK_ID];
+ 	const struct q6dsp_clk_desc *desc;
+ };
+ 
++static LIST_HEAD(q6dsp_ccs);
++static DEFINE_MUTEX(q6dsp_ccs_lock);
++
++static int q6dsp_clk_request(struct q6dsp_clk *clk, bool on)
++{
++	struct q6dsp_cc *cc = clk->cc;
++
++	lockdep_assert_held(&cc->lock);
++
++	/* Nothing to release in a DSP that is gone, nothing to ask of it. */
++	if (!cc->dev)
++		return on ? -ENODEV : 0;
++
++	if (!clk->vote)
++		return cc->desc->lpass_set_clk(cc->dev, clk->q6dsp_clk_id,
++					       clk->attributes,
++					       Q6DSP_LPASS_CLK_ROOT_DEFAULT,
++					       on ? clk->rate : 0);
++	if (on)
++		return cc->desc->lpass_vote_clk(cc->dev, clk->q6dsp_clk_id,
++						clk_hw_get_name(&clk->hw),
++						&clk->handle);
++
++	return cc->desc->lpass_unvote_clk(cc->dev, clk->q6dsp_clk_id, clk->handle);
++}
++
+ static int clk_q6dsp_prepare(struct clk_hw *hw)
+ {
+ 	struct q6dsp_clk *clk = to_q6dsp_clk(hw);
+-	struct q6dsp_cc *cc = dev_get_drvdata(clk->dev);
++	int ret;
++
++	guard(mutex)(&clk->cc->lock);
++
++	ret = q6dsp_clk_request(clk, true);
++	if (!ret)
++		clk->prepared = true;
+ 
+-	return cc->desc->lpass_set_clk(clk->dev, clk->q6dsp_clk_id, clk->attributes,
+-				     Q6DSP_LPASS_CLK_ROOT_DEFAULT, clk->rate);
++	return ret;
+ }
+ 
+ static void clk_q6dsp_unprepare(struct clk_hw *hw)
+ {
+ 	struct q6dsp_clk *clk = to_q6dsp_clk(hw);
+-	struct q6dsp_cc *cc = dev_get_drvdata(clk->dev);
+ 
+-	cc->desc->lpass_set_clk(clk->dev, clk->q6dsp_clk_id, clk->attributes,
+-			      Q6DSP_LPASS_CLK_ROOT_DEFAULT, 0);
++	guard(mutex)(&clk->cc->lock);
++
++	clk->prepared = false;
++	q6dsp_clk_request(clk, false);
+ }
+ 
+ static int clk_q6dsp_set_rate(struct clk_hw *hw, unsigned long rate,
+@@ -83,26 +131,9 @@ static const struct clk_ops clk_q6dsp_ops = {
+ 	.recalc_rate	= clk_q6dsp_recalc_rate,
+ };
+ 
+-static int clk_vote_q6dsp_block(struct clk_hw *hw)
+-{
+-	struct q6dsp_clk *clk = to_q6dsp_clk(hw);
+-	struct q6dsp_cc *cc = dev_get_drvdata(clk->dev);
+-
+-	return cc->desc->lpass_vote_clk(clk->dev, clk->q6dsp_clk_id,
+-				  clk_hw_get_name(&clk->hw), &clk->handle);
+-}
+-
+-static void clk_unvote_q6dsp_block(struct clk_hw *hw)
+-{
+-	struct q6dsp_clk *clk = to_q6dsp_clk(hw);
+-	struct q6dsp_cc *cc = dev_get_drvdata(clk->dev);
+-
+-	cc->desc->lpass_unvote_clk(clk->dev, clk->q6dsp_clk_id, clk->handle);
+-}
+-
+ static const struct clk_ops clk_vote_q6dsp_ops = {
+-	.prepare	= clk_vote_q6dsp_block,
+-	.unprepare	= clk_unvote_q6dsp_block,
++	.prepare	= clk_q6dsp_prepare,
++	.unprepare	= clk_q6dsp_unprepare,
+ };
+ 
+ 
+@@ -114,7 +145,7 @@ static struct clk_hw *q6dsp_of_clk_hw_get(struct of_phandle_args *clkspec,
+ 	unsigned int attr = clkspec->args[1];
+ 
+ 	if (idx >= Q6DSP_MAX_CLK_ID || attr > LPASS_CLK_ATTRIBUTE_COUPLE_DIVISOR) {
+-		dev_err(cc->dev, "Invalid clk specifier (%d, %d)\n", idx, attr);
++		pr_err("%pOF: Invalid clk specifier (%d, %d)\n", cc->np, idx, attr);
+ 		return ERR_PTR(-EINVAL);
+ 	}
+ 
+@@ -126,60 +157,120 @@ static struct clk_hw *q6dsp_of_clk_hw_get(struct of_phandle_args *clkspec,
+ 	return ERR_PTR(-ENOENT);
+ }
+ 
+-int q6dsp_clock_dev_probe(struct platform_device *pdev)
++static void q6dsp_cc_free(struct q6dsp_cc *cc)
++{
++	int i;
++
++	for (i = 0; i < Q6DSP_MAX_CLK_ID; i++) {
++		if (!cc->clks[i])
++			continue;
++		clk_hw_unregister(&cc->clks[i]->hw);
++		kfree(cc->clks[i]);
++	}
++	of_node_put(cc->np);
++	kfree(cc);
++}
++
++/* The clocks of a clock controller node: registered once, never removed. */
++static struct q6dsp_cc *q6dsp_cc_get(struct device *dev,
++				     const struct q6dsp_clk_desc *desc)
+ {
+ 	struct q6dsp_cc *cc;
+-	struct device *dev = &pdev->dev;
+-	const struct q6dsp_clk_init *q6dsp_clks;
+-	const struct q6dsp_clk_desc *desc;
+ 	int i, ret;
+ 
+-	cc = devm_kzalloc_obj(dev, *cc);
+-	if (!cc)
+-		return -ENOMEM;
++	guard(mutex)(&q6dsp_ccs_lock);
+ 
+-	desc = of_device_get_match_data(&pdev->dev);
+-	if (!desc)
+-		return -EINVAL;
++	list_for_each_entry(cc, &q6dsp_ccs, node)
++		if (cc->np == dev->of_node)
++			return cc;
+ 
+-	cc->desc = desc;
+-	cc->dev = dev;
+-	q6dsp_clks = desc->clks;
++	cc = kzalloc_obj(*cc);
++	if (!cc)
++		return ERR_PTR(-ENOMEM);
+ 
+-	/*
+-	 * The clk ops look up cc through the driver data, so set it before
+-	 * any of the clocks can be prepared.
+-	 */
+-	dev_set_drvdata(dev, cc);
++	cc->np = of_node_get(dev->of_node);
++	mutex_init(&cc->lock);
+ 
+ 	for (i = 0; i < desc->num_clks; i++) {
+-		unsigned int id = q6dsp_clks[i].clk_id;
+ 		struct clk_init_data init = {
+-			.name =  q6dsp_clks[i].name,
++			.name = desc->clks[i].name,
+ 		};
+ 		struct q6dsp_clk *clk;
+ 
+-		clk = devm_kzalloc_obj(dev, *clk);
+-		if (!clk)
+-			return -ENOMEM;
++		clk = kzalloc_obj(*clk);
++		if (!clk) {
++			ret = -ENOMEM;
++			goto err_free;
++		}
+ 
+-		clk->dev = dev;
+-		clk->q6dsp_clk_id = q6dsp_clks[i].q6dsp_clk_id;
+-		clk->rate = q6dsp_clks[i].rate;
++		clk->cc = cc;
++		clk->q6dsp_clk_id = desc->clks[i].q6dsp_clk_id;
++		clk->rate = desc->clks[i].rate;
++		clk->vote = !clk->rate;
+ 		clk->hw.init = &init;
++		init.ops = clk->vote ? &clk_vote_q6dsp_ops : &clk_q6dsp_ops;
++
++		ret = of_clk_hw_register(cc->np, &clk->hw);
++		if (ret) {
++			kfree(clk);
++			goto err_free;
++		}
++
++		cc->clks[desc->clks[i].clk_id] = clk;
++	}
++
++	ret = of_clk_add_hw_provider(cc->np, q6dsp_of_clk_hw_get, cc);
++	if (ret)
++		goto err_free;
++
++	/* The clocks stay, so their code has to. */
++	__module_get(THIS_MODULE);
++	list_add(&cc->node, &q6dsp_ccs);
++
++	return cc;
++
++err_free:
++	q6dsp_cc_free(cc);
++	return ERR_PTR(ret);
++}
++
++static void q6dsp_cc_detach(void *data)
++{
++	struct q6dsp_cc *cc = data;
++
++	guard(mutex)(&cc->lock);
++	cc->dev = NULL;
++}
++
++int q6dsp_clock_dev_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	const struct q6dsp_clk_desc *desc;
++	struct q6dsp_cc *cc;
++	int i;
++
++	desc = of_device_get_match_data(dev);
++	if (!desc)
++		return -EINVAL;
++
++	cc = q6dsp_cc_get(dev, desc);
++	if (IS_ERR(cc))
++		return PTR_ERR(cc);
+ 
+-		if (clk->rate)
+-			init.ops = &clk_q6dsp_ops;
+-		else
+-			init.ops = &clk_vote_q6dsp_ops;
++	scoped_guard(mutex, &cc->lock) {
++		cc->desc = desc;
++		cc->dev = dev;
+ 
+-		cc->clks[id] = clk;
++		/* A restarted DSP knows nothing of the requests still held. */
++		for (i = 0; i < Q6DSP_MAX_CLK_ID; i++) {
++			struct q6dsp_clk *clk = cc->clks[i];
+ 
+-		ret = devm_clk_hw_register(dev, &clk->hw);
+-		if (ret)
+-			return ret;
++			if (clk && clk->prepared && q6dsp_clk_request(clk, true))
++				dev_err(dev, "%s: not requested again\n",
++					clk_hw_get_name(&clk->hw));
++		}
+ 	}
+ 
+-	return devm_of_clk_add_hw_provider(dev, q6dsp_of_clk_hw_get, cc);
++	return devm_add_action_or_reset(dev, q6dsp_cc_detach, cc);
+ }
+ EXPORT_SYMBOL_GPL(q6dsp_clock_dev_probe);

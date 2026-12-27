@@ -3,7 +3,7 @@
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=gts9p-device
 pkgver=1.0.982
-pkgrel=15
+pkgrel=16
 pkgdesc="Services, audio, power, GPS and firmware provisioning for the Galaxy Tab S9+ Wi-Fi on Arch"
 arch=('aarch64')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
@@ -228,6 +228,26 @@ UNIT
   install -Dm755 "$srcdir/gts9p-auto-brightness" usr/bin/gts9p-auto-brightness
   install -Dm644 "$srcdir/gts9p-auto-brightness.service" usr/lib/systemd/user/gts9p-auto-brightness.service
   echo 'enable gts9p-auto-brightness.service' >> usr/lib/systemd/user-preset/80-gts9p.preset
+  # The audio DSP restarts after a crash and takes the sensors with it: the
+  # recovery that runs at boot and after a sleep runs then too.  Its FastRPC
+  # device appearing is the sign; at boot the same recovery is on its way.
+  install -Dm644 /dev/stdin usr/lib/udev/rules.d/81-gts9p-sensors-dsp-restart.rules <<'RULE'
+ACTION=="add", SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gts9p-sensors-dsp-restart.service"
+RULE
+  install -Dm644 /dev/stdin usr/lib/systemd/system/gts9p-sensors-dsp-restart.service <<'UNIT'
+[Unit]
+Description=Bring the sensors back after a restart of the audio DSP
+ConditionPathExists=/usr/lib/systemd/system/ubuntu-gts9u-sensors-resume.service
+# A sensor domain that takes the DSP down with it must not do so for ever.
+StartLimitIntervalSec=900
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/sh -c 'case "$(systemctl is-system-running)" in initializing|starting) exit 1;; esac'
+ExecStart=/usr/bin/systemctl restart --no-block ubuntu-gts9u-sensors-resume.service
+UNIT
+  [ -f usr/lib/systemd/system/ubuntu-gts9u-sensors-resume.service ]
   sed -i 's|filter-path = "/usr/share/gts9p-audio/speakers.conf"|filter-path = "/etc/gts9p-audio/speakers.conf"|' \
     usr/share/wireplumber/wireplumber.conf.d/53-gts9p-speakers.conf
   grep -q 'filter-path = "/etc/gts9p-audio/speakers.conf"' usr/share/wireplumber/wireplumber.conf.d/53-gts9p-speakers.conf

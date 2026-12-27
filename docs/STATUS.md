@@ -2100,8 +2100,8 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   - cnss2 also forbids the ADSP to power collapse while Wi-Fi runs (command
     0xc0000007). Tried in r36/r37, no effect seen, not in the series. Sent a
     second time it stops the ADSP's firmware (`pciedrv_core.c:1656: DRVSS PC
-    Already disabled`); the ADSP restarts and the sound card does not come
-    back until a restart.
+    Already disabled`); the ADSP restarts and the sound card did not come
+    back until a restart (it does from r46 on, see below).
   - NOT measured: what a connected sleep draws (the laptop was charging the
     tablet). The SoC leaves AOSD about 6 times a second in it. NOT tested:
     a whole night, roaming, a lost access point.
@@ -2175,30 +2175,53 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   - NOT seen: the switch in the Companion's window (its tests pass on the
     laptop), the dark, daylight outdoors (the curve away from 200 lux is
     an estimate), and all of it by eye.
-- Sound after an ADSP restart: two causes found, NOT fixed (r40-r42,
-  2026-12-27; the restart by `stop`/`start` of the remoteproc):
+- Sound after an ADSP restart: works (r46, 2026-12-27; the restart by
+  `stop`/`start` of the remoteproc, the path a crash of the DSP takes too).
+  Before, the sound card was gone until a reboot. Patches 0151-0157, found
+  one after the other:
   - r40: `CMD timeout for [100100c]`, `Audio Start: Buffer Allocation
-    failed rc = -110`, no sound card until a restart. Before that, at the
-    stop: `__pm_clk_enable ... error -6` from the LPASS VA macro and the LPI
-    pinctrl.
-  - Cause 1 (`drivers/soc/qcom/apr.c`): a GPR service gets its callback
-    after its driver's probe, and q6apm's probe is where the card is bound
-    again, so the DSP's answer to the first command is dropped. With the
-    callback set first (r41) the DSP answers, with an error: `Error (1)
-    Processing 0x0100100c cmd`, `rc = -22`. Still no card. The 5 s timeout
-    at every boot that patch 0096 removed was this dropped answer, not a
-    DSP that does not answer.
-  - Then (r42) the probe waited for the DSP's framework to report ready
-    before registering: the tablet RESET right after the ADSP start (once;
-    nothing in pstore, the journal ends at the stop). A manual re-bind of
-    the sound card on r40 had reset it the same way.
-  - What is left: the LPASS macros and the LPI pinctrl hold clocks of the
-    DSP's clock service (q6prm), and those handles are dead after the
-    restart; a card that binds again touches their registers unclocked.
-    The clocks have to outlive the restart. A draft exists, not built.
-  - Neither patch is in the series (kernel tree tag `wip-adsp-ssr`): alone
-    they turn "no sound until a restart" into a reset. iio-sensor-proxy
-    also fails after an ADSP restart.
+    failed rc = -110`, no card. A GPR service got its callback after its
+    driver's probe, and q6apm's probe is where the card is bound again: the
+    DSP's answer was dropped (0151). The 5 s at every boot that patch 0096
+    removed the state query for were the same dropped answer.
+  - r41: the DSP answers, with an error (`Error (1) Processing 0x0100100c`,
+    `rc = -22`): its framework takes no commands for about 230 ms after the
+    service appears. The probe now asks until it says ready (0152; at boot
+    the first query is answered).
+  - r42: the card came back and the tablet RESET, twice. A live trace
+    showed why: the LPASS VA macro and the LPI pinctrl held clocks of the
+    DSP's clock service whose registration went with the restart, every
+    enable failed with -6, `pm_clk_resume` only logs that, and the macro
+    wrote its registers without a clock. The clocks now outlive the restart
+    and are requested again (0153).
+  - r44: card back, playback runs, no reset; the microphones recorded
+    silence: the restart resets the LPI pins to inputs and nothing wrote
+    them again (0154).
+  - r45: the microphones record, each recording starting with half a second
+    of DC at full scale: the high-pass filter of the decimators was at its
+    reset value, the driver asks for its cut-off only once (0155). Also gone
+    after the card was bound again: the 378 firmware controls of the four
+    amplifiers (0156) and the two jack controls (0157).
+  - r46, 3 restarts in a row: one card each time, 543 controls as at boot,
+    a playback stream RUNNING, a recording with no step (first half second:
+    peak 629 to 2315 of 32767, mean 0 to 2; at boot 1413), the LPI pins read as
+    before, the Companion's reading of the speaker protection says applied
+    on all four amplifiers, `DSP ready after 228 ms`. After them 2 sleeps
+    with 29.9 of 32 s and 28.7 of 31 s in CXSD, sound and microphones as
+    before after the wake.
+  - Sensors: the sensor domain's daemon ends with the DSP and
+    iio-sensor-proxy dumps core; nothing started them again. gts9p-device
+    1.0.982-16 runs upstream's recovery when the DSP's FastRPC device
+    appears again (a udev rule and `gts9p-sensors-dsp-restart.service`; at
+    most 3 times in 15 minutes, skipped at boot): the light level was back
+    20 s after the restart (timed once) and there 35 s after it in 4 of 4;
+    at a boot the unit was skipped (looked at once).
+  - NOT seen: the sound by a person (the tablet's output is muted at 4 %,
+    left as it was, so a tone test recorded nothing), a real crash of the
+    DSP, a restart while something plays or records, Bluetooth and
+    DisplayPort sound after a restart. Left in the log at every restart:
+    the `control ... is already present` lines of a boot, the core dump of
+    iio-sensor-proxy.
 - Failed suspend `dwc3_qcom_pm_suspend returns -11` (once, boot of
   2026-12-27 02:51): the only failing return on that path is the time-out
   of the controller's halt in `dwc3_gadget_run_stop`, the PM core then
@@ -2207,14 +2230,38 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   that. NOT reproduced: 0 of 16 on r40 with the laptop attached (6 sleeps
   0.3 to 2 s after the contract, 10 sleeps 0.3 to 2.5 s after a wake). No
   change made.
-- linux-gts9p 7.4.0-13 is built from r43 (r40 and 0150), gts9p-device is
-  1.0.982-15, galaxy-companion-kde 0.3.1; the image is rebuilt with them and
-  with Haruna, 2026-12-27, and `rootfs/check-rootfs.sh` passes. On the
-  tablet: r43's partitions, the two packages installed with pacman. Writes
-  on 2026-12-27: `boot` and `vendor_boot` for r41 (the device tree with the
+- Sleeps with no CX power-down at all, cause found, NOT fixed (r46,
+  2026-12-27, laptop attached, 30 s sleeps by RTC alarm):
+  - 5 of 14 sleeps that began 80 s or more after the previous wake entered
+    neither CXSD nor AOSD nor the DDR's low power state (0.0 s), while the
+    application processor (29.2 s) and the ADSP (30.7 s) slept as in the
+    good ones. 9 of 9 sleeps that began within 45 s of a wake or of the
+    boot were good (28.7 to 29.9 s in CXSD, 119.4 of 120 s).
+  - On the lock screen the display goes off 67 s after a wake. From then on
+    the fingerprint service fails every 3 s (`cannot write
+    .../fod_mode: Broken pipe`), is asked again, power-cycles the reader's
+    rail (`vreg_l2b_3p3`) and arms the reader again. A request that arrives
+    between logind's sleep signal and the freeze arms the reader while the
+    kernel suspends: in the traced bad sleep fprintd cycled the rail 240 ms
+    before the suspend began and logged `EL721 verify armed` 20 ms after
+    `PM: suspend entry`; the 4 traced good sleeps have nothing from fprintd.
+  - The RPMh sleep set of the application processor is the same in good
+    and bad sleeps (trace of `rpmh_send_msg`), as are clocks, regulators,
+    power domains and interconnects 10 s before. So the vote that holds CX
+    is not Linux's; the trusted side waiting for the reader is the guess,
+    not shown.
+  - Not known: since when. Every earlier series slept within seconds of a
+    wake. The counter also shows 2 CXSD entries instead of 1 for sleeps
+    that begin 8 to 12 s after a wake (the sensor recovery is still
+    running then); the time in CXSD is the same.
+- linux-gts9p 7.4.0-14 is built from r46 (r43 and 0151-0157), gts9p-device is
+  1.0.982-16, galaxy-companion-kde 0.3.1; the image is rebuilt with them,
+  2026-12-27, and `rootfs/check-rootfs.sh` passes. On the tablet: r46's
+  `boot`, gts9p-device 1.0.982-16 installed with pacman. Writes on
+  2026-12-27: `boot` and `vendor_boot` for r41 (the device tree with the
   decoder; `vendor_boot` was written without asking the owner first, the
   install script writes every boot partition that differs), `boot` alone
-  for r42, r43 and r42 again.
+  for r42, r43, r42 again, r44, r45 and r46.
 - Laptop right after a USB stick (no connection until the cable is turned
   or the data switch is used), analysis only, cause NOT proven: patch 0143
   cannot act in that order (no change of the UTMI/PIPE mux); after a host

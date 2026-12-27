@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ASoC: qcom: q6apm: wait for the DSP's framework at probe
+
+The audio service of the DSP appears before its framework takes
+commands. Right after a restart of the ADSP the sound card is bound
+within milliseconds of that, and the DSP refuses the first command:
+
+  qcom-apm gprsvc:service:2:1: Error (1) Processing 0x0100100c cmd
+  q6apm-dai ...: Audio Start: Buffer Allocation failed rc = -22
+  snd-sc8280xp sound: ASoC: can't create pcm MultiMedia1 Playback :-22
+
+The probe asked for the framework's state once and did not look at the
+answer. A state query sent that early is not answered at all, so ask
+every 200 ms until the DSP says ready, for up to 10 s.
+
+This also brings back the query that an earlier patch of this series
+removed from the probe because it timed out at every boot: that was the
+answer dropped in apr.c.
+---
+ sound/soc/qcom/qdsp6/q6apm.c | 69 ++++++++++++++++++++++++++++++++----
+ 1 file changed, 63 insertions(+), 6 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+index 5c285fc1d9948511bf7c445b8ac1c853c60392ae..1a94ad987e84839faa9754866f769dbc0768cf04 100644
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -26,6 +26,8 @@ struct apm_graph_mgmt_cmd {
+ } __packed;
+ 
+ #define APM_GRAPH_MGMT_PSIZE(p, n) ALIGN(struct_size(p, sub_graph_id_list, n), 8)
++#define APM_READY_TIMEOUT_MS	10000
++#define APM_READY_POLL_MS	200
+ 
+ static struct q6apm *g_apm;
+ 
+@@ -154,6 +156,66 @@ static int q6apm_get_apm_state(struct q6apm *apm)
+ 	return apm->state;
+ }
+ 
++/*
++ * One state query with a short wait.  A DSP whose framework is not up yet
++ * does not answer at all, and the usual 5 s would be spent on one try.
++ */
++static int q6apm_query_state(struct q6apm *apm)
++{
++	gpr_device_t *gdev = apm->gdev;
++	int ret;
++
++	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_apm_cmd_pkt(0,
++								APM_CMD_GET_SPF_STATE, 0);
++	if (IS_ERR(pkt))
++		return PTR_ERR(pkt);
++
++	pkt->hdr.dest_domain = audioreach_gpr_dest_domain(gdev);
++
++	guard(mutex)(&apm->lock);
++
++	apm->result.opcode = 0;
++	apm->result.status = 0;
++
++	ret = gpr_send_pkt(gdev, pkt);
++	if (ret < 0)
++		return ret;
++
++	if (!wait_event_timeout(apm->wait,
++				apm->result.opcode == APM_CMD_RSP_GET_SPF_STATE,
++				msecs_to_jiffies(APM_READY_POLL_MS)))
++		return -ETIMEDOUT;
++
++	return apm->state;
++}
++
++/*
++ * The audio service shows up before the DSP's framework takes commands:
++ * right after a restart of the DSP it refuses the memory map of the first
++ * PCM.  Ask until it says ready; a DSP that never does is left to fail the
++ * commands that follow, as before.
++ */
++static void q6apm_wait_ready(struct q6apm *apm)
++{
++	unsigned long start = jiffies;
++	unsigned long end = start + msecs_to_jiffies(APM_READY_TIMEOUT_MS);
++	unsigned int tries = 0;
++
++	while (q6apm_query_state(apm) <= 0) {
++		if (time_after(jiffies, end)) {
++			dev_warn(apm->dev, "DSP not ready after %u ms\n",
++				 jiffies_to_msecs(jiffies - start));
++			return;
++		}
++		tries++;
++		msleep(20);
++	}
++
++	if (tries)
++		dev_info(apm->dev, "DSP ready after %u ms\n",
++			 jiffies_to_msecs(jiffies - start));
++}
++
+ bool q6apm_is_adsp_ready(void)
+ {
+ 	if (g_apm)
+@@ -906,12 +968,7 @@ static int apm_probe(gpr_device_t *gdev)
+ 	dev_set_drvdata(dev, apm);
+ 	g_apm = apm;
+ 
+-	/*
+-	 * No state query here: the SM-X810's ADSP never answers
+-	 * APM_CMD_GET_SPF_STATE, so it cost 5 s ("CMD timeout for [1001021]")
+-	 * in every boot's sound card probe, and the result was only kept for
+-	 * q6apm_is_adsp_ready(), which queries again itself.
+-	 */
++	q6apm_wait_ready(apm);
+ 
+ 	ret = snd_soc_register_component(dev, &q6apm_audio_component, NULL, 0);
+ 	if (ret < 0) {

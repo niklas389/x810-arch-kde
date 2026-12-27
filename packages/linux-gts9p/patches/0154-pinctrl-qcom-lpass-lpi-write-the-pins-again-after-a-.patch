@@ -1,0 +1,236 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] pinctrl: qcom: lpass-lpi: write the pins again after a
+ restart of the DSP
+
+A restart of the ADSP resets the LPI pin registers: every pin is a GPIO
+input with a pull-down again. The pin control core and the consumers of
+the pins know nothing of it, their state is still selected, so nothing
+is written again. On the Galaxy Tab S9+ the eight pins of the digital
+microphones were the ones in use, and capture was silent after a
+restart until the next boot.
+
+Keep what is written to the pin and slew registers, and write it again
+when the remoteproc reports the DSP up. The registers need the clocks,
+which the DSP's clock service gives and which is back a little later
+than the DSP: try until they can be enabled.
+---
+ drivers/pinctrl/qcom/Kconfig             |   1 +
+ drivers/pinctrl/qcom/pinctrl-lpass-lpi.c | 149 +++++++++++++++++++++++
+ 2 files changed, 150 insertions(+)
+
+diff --git a/drivers/pinctrl/qcom/Kconfig b/drivers/pinctrl/qcom/Kconfig
+index 707067b9251f042024cb147d04dbcee7f2a5ff0a..c2661b7f0514787c91d448b8faff1b786a48eb90 100644
+--- a/drivers/pinctrl/qcom/Kconfig
++++ b/drivers/pinctrl/qcom/Kconfig
+@@ -57,6 +57,7 @@ config PINCTRL_LPASS_LPI
+ 	select GENERIC_PINCTRL_GROUPS
+ 	depends on PM_CLK
+ 	depends on GPIOLIB
++	depends on QCOM_RPROC_COMMON || !QCOM_RPROC_COMMON
+ 	help
+ 	  This is the pinctrl, pinmux, pinconf and gpiolib driver for the
+ 	  Qualcomm Technologies Inc LPASS (Low Power Audio SubSystem) LPI
+diff --git a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c b/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
+index 042b31b997b7c4b952fd7c8975cd70d4e8174190..dba38e4b8b4d280f39aa49cf753241edc3f4139e 100644
+--- a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
++++ b/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
+@@ -19,6 +19,8 @@
+ #include <linux/pinctrl/pinmux.h>
+ #include <linux/pm_clock.h>
+ #include <linux/pm_runtime.h>
++#include <linux/remoteproc/qcom_rproc.h>
++#include <linux/workqueue.h>
+ 
+ #include "../pinctrl-utils.h"
+ 
+@@ -27,6 +29,16 @@
+ #define MAX_NR_GPIO		32
+ #define GPIO_FUNC		0
+ 
++/* The DSP's clock service is back within a second of the DSP */
++#define LPI_RESTORE_RETRY_MS	100
++#define LPI_RESTORE_TRIES	100
++
++enum {
++	LPI_SLEW_CTL,
++	LPI_SLEW_SPARE_1,
++	LPI_NR_SLEW_REGS,
++};
++
+ struct lpi_pinctrl {
+ 	struct device *dev;
+ 	struct pinctrl_dev *ctrl;
+@@ -40,6 +52,22 @@ struct lpi_pinctrl {
+ 	/* Pins in gpio-reserved-ranges, possibly protected by the firmware */
+ 	DECLARE_BITMAP(reserved, MAX_NR_GPIO);
+ 	const struct lpi_pinctrl_variant_data *data;
++	/*
++	 * What was written: a restart of the DSP resets the registers, and
++	 * nothing tells the consumers of the pins.
++	 */
++	u32 cfg[MAX_NR_GPIO];
++	u32 value[MAX_NR_GPIO];
++	u32 slew[LPI_NR_SLEW_REGS];
++	DECLARE_BITMAP(cfg_written, MAX_NR_GPIO);
++	DECLARE_BITMAP(value_written, MAX_NR_GPIO);
++	DECLARE_BITMAP(slew_written, LPI_NR_SLEW_REGS);
++	struct clk_bulk_data *clks;
++	int num_clks;
++	struct notifier_block ssr_nb;
++	void *ssr;
++	struct delayed_work restore_work;
++	unsigned int restore_tries;
+ };
+ 
+ static void __iomem *lpi_gpio_reg(struct lpi_pinctrl *state,
+@@ -66,6 +94,14 @@ static void lpi_gpio_write_reg(struct lpi_pinctrl *state,
+ 			       unsigned int val)
+ {
+ 	iowrite32(val, lpi_gpio_reg(state, pin, addr));
++
++	if (addr == LPI_GPIO_CFG_REG) {
++		state->cfg[pin] = val;
++		__set_bit(pin, state->cfg_written);
++	} else if (addr == LPI_GPIO_VALUE_REG) {
++		state->value[pin] = val;
++		__set_bit(pin, state->value_written);
++	}
+ }
+ 
+ static int lpi_gpio_read(struct lpi_pinctrl *state, unsigned int pin,
+@@ -274,6 +310,16 @@ static int lpi_config_set_slew_rate(struct lpi_pinctrl *pctrl,
+ 	sval |= slew << slew_offset;
+ 	iowrite32(sval, reg);
+ 
++	if (pctrl->data->flags & LPI_FLAG_SLEW_RATE_SAME_REG) {
++		pctrl->cfg[group] = sval;
++		__set_bit(group, pctrl->cfg_written);
++	} else {
++		unsigned int i = g->slew_base_spare_1 ? LPI_SLEW_SPARE_1 : LPI_SLEW_CTL;
++
++		pctrl->slew[i] = sval;
++		__set_bit(i, pctrl->slew_written);
++	}
++
+ 	mutex_unlock(&pctrl->lock);
+ 
+ 	return pm_runtime_put_autosuspend(pctrl->dev);
+@@ -554,6 +600,95 @@ static int lpi_build_pin_desc_groups(struct lpi_pinctrl *pctrl)
+ 	return ret;
+ }
+ 
++/* Not clk_bulk_prepare_enable(): that logs every try that fails */
++static int lpi_pinctrl_clks_on(struct lpi_pinctrl *pctrl)
++{
++	int i, ret;
++
++	for (i = 0; i < pctrl->num_clks; i++) {
++		ret = clk_prepare_enable(pctrl->clks[i].clk);
++		if (ret)
++			break;
++	}
++
++	if (i == pctrl->num_clks)
++		return 0;
++
++	while (i--)
++		clk_disable_unprepare(pctrl->clks[i].clk);
++
++	return ret;
++}
++
++/*
++ * After a restart of the DSP: write the pins again as they were.  The
++ * registers need the clocks, and those are the DSP's to give: until its
++ * clock service has come back too, enabling them fails.
++ */
++static void lpi_pinctrl_restore(struct work_struct *work)
++{
++	struct lpi_pinctrl *pctrl = container_of(to_delayed_work(work),
++						 struct lpi_pinctrl, restore_work);
++	unsigned int i;
++	int ret;
++
++	ret = lpi_pinctrl_clks_on(pctrl);
++	if (ret) {
++		if (++pctrl->restore_tries < LPI_RESTORE_TRIES)
++			schedule_delayed_work(&pctrl->restore_work,
++					      msecs_to_jiffies(LPI_RESTORE_RETRY_MS));
++		else
++			dev_err(pctrl->dev, "pins not written again after the DSP's restart: %d\n",
++				ret);
++		return;
++	}
++
++	scoped_guard(mutex, &pctrl->lock) {
++		/* The value before the output enable, as lpi_config_set() does */
++		for_each_set_bit(i, pctrl->value_written, MAX_NR_GPIO)
++			iowrite32(pctrl->value[i],
++				  lpi_gpio_reg(pctrl, i, LPI_GPIO_VALUE_REG));
++		if (test_bit(LPI_SLEW_CTL, pctrl->slew_written))
++			iowrite32(pctrl->slew[LPI_SLEW_CTL],
++				  pctrl->slew_base + LPI_SLEW_RATE_CTL_REG);
++		if (test_bit(LPI_SLEW_SPARE_1, pctrl->slew_written))
++			iowrite32(pctrl->slew[LPI_SLEW_SPARE_1],
++				  pctrl->slew_base + LPI_SPARE_1_REG);
++		for_each_set_bit(i, pctrl->cfg_written, MAX_NR_GPIO)
++			iowrite32(pctrl->cfg[i],
++				  lpi_gpio_reg(pctrl, i, LPI_GPIO_CFG_REG));
++	}
++
++	clk_bulk_disable_unprepare(pctrl->num_clks, pctrl->clks);
++}
++
++static int lpi_pinctrl_ssr_event(struct notifier_block *nb, unsigned long event,
++				 void *data)
++{
++	struct lpi_pinctrl *pctrl = container_of(nb, struct lpi_pinctrl, ssr_nb);
++
++	switch (event) {
++	case QCOM_SSR_AFTER_POWERUP:
++		pctrl->restore_tries = 0;
++		schedule_delayed_work(&pctrl->restore_work,
++				      msecs_to_jiffies(LPI_RESTORE_RETRY_MS));
++		break;
++	case QCOM_SSR_BEFORE_SHUTDOWN:
++		cancel_delayed_work_sync(&pctrl->restore_work);
++		break;
++	}
++
++	return NOTIFY_OK;
++}
++
++static void lpi_pinctrl_ssr_unregister(void *data)
++{
++	struct lpi_pinctrl *pctrl = data;
++
++	qcom_unregister_ssr_notifier(pctrl->ssr, &pctrl->ssr_nb);
++	cancel_delayed_work_sync(&pctrl->restore_work);
++}
++
+ int lpi_pinctrl_probe(struct platform_device *pdev)
+ {
+ 	const struct lpi_pinctrl_variant_data *data;
+@@ -640,6 +775,20 @@ int lpi_pinctrl_probe(struct platform_device *pdev)
+ 		goto err_pinctrl;
+ 	}
+ 
++	/* Without clocks of the DSP's the registers are not the DSP's to reset */
++	pctrl->num_clks = devm_clk_bulk_get_all(dev, &pctrl->clks);
++	if (pctrl->num_clks > 0) {
++		INIT_DELAYED_WORK(&pctrl->restore_work, lpi_pinctrl_restore);
++		pctrl->ssr_nb.notifier_call = lpi_pinctrl_ssr_event;
++		pctrl->ssr = qcom_register_ssr_notifier("lpass", &pctrl->ssr_nb);
++		if (!IS_ERR_OR_NULL(pctrl->ssr)) {
++			ret = devm_add_action_or_reset(dev, lpi_pinctrl_ssr_unregister,
++						       pctrl);
++			if (ret)
++				goto err_pinctrl;
++		}
++	}
++
+ 	return 0;
+ 
+ err_pinctrl:

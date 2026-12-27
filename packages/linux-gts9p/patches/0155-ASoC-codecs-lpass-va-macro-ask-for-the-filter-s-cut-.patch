@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ASoC: codecs: lpass-va-macro: ask for the filter's cut-off at
+ every start
+
+The high-pass filter of a decimator takes its cut-off frequency from the
+register only on a change request, and the driver sends one only when
+the register does not say 150 Hz yet: once, at the first capture after
+boot. A restart of the DSP resets the filter. The register is written
+again from the cache at the next runtime resume, but with no request the
+filter stays at its reset value of 4 Hz: every capture then starts with
+the microphones' DC step, half a second at full scale on the Galaxy Tab
+S9+, and carries more low-frequency noise after it.
+
+Send the request at every start of a decimator.
+---
+ sound/soc/codecs/lpass-va-macro.c | 45 +++++++++++++++----------------
+ 1 file changed, 22 insertions(+), 23 deletions(-)
+
+diff --git a/sound/soc/codecs/lpass-va-macro.c b/sound/soc/codecs/lpass-va-macro.c
+index 0e7f8e54ba089b0c0eb1fd51c9d05fb50c5ee10e..0df49d14d7d4ccffa432404e312156c5a40202d4 100644
+--- a/sound/soc/codecs/lpass-va-macro.c
++++ b/sound/soc/codecs/lpass-va-macro.c
+@@ -750,7 +750,6 @@ static int va_macro_enable_dec(struct snd_soc_dapm_widget *w,
+ 	unsigned int decimator;
+ 	u16 tx_vol_ctl_reg, dec_cfg_reg, hpf_gate_reg;
+ 	u16 tx_gain_ctl_reg;
+-	u8 hpf_cut_off_freq;
+ 
+ 	struct va_macro *va = snd_soc_component_get_drvdata(comp);
+ 
+@@ -782,28 +781,28 @@ static int va_macro_enable_dec(struct snd_soc_dapm_widget *w,
+ 					      CDC_VA_TX_HPF_ZERO_GATE);
+ 
+ 		usleep_range(1000, 1010);
+-		hpf_cut_off_freq = (snd_soc_component_read(comp, dec_cfg_reg) &
+-				    TX_HPF_CUT_OFF_FREQ_MASK) >> 5;
+-
+-		if (hpf_cut_off_freq != CF_MIN_3DB_150HZ) {
+-			snd_soc_component_update_bits(comp, dec_cfg_reg,
+-						      TX_HPF_CUT_OFF_FREQ_MASK,
+-						      CF_MIN_3DB_150HZ << 5);
+-
+-			snd_soc_component_update_bits(comp, hpf_gate_reg,
+-				      CDC_VA_TX_HPF_CUTOFF_FREQ_CHANGE_MASK,
+-				      CDC_VA_TX_HPF_CUTOFF_FREQ_CHANGE_REQ);
+-
+-			/*
+-			 * Minimum 1 clk cycle delay is required as per HW spec
+-			 */
+-			usleep_range(1000, 1010);
+-
+-			snd_soc_component_update_bits(comp,
+-				hpf_gate_reg,
+-				CDC_VA_TX_HPF_CUTOFF_FREQ_CHANGE_MASK,
+-				0x0);
+-		}
++		/*
++		 * The filter takes its cut-off from the register only on a
++		 * change request.  Ask every time, also when the register says
++		 * 150 Hz already: a restart of the DSP resets the filter, and
++		 * the register is written again from the cache without one.
++		 */
++		snd_soc_component_update_bits(comp, dec_cfg_reg,
++					      TX_HPF_CUT_OFF_FREQ_MASK,
++					      CF_MIN_3DB_150HZ << 5);
++
++		snd_soc_component_update_bits(comp, hpf_gate_reg,
++					      CDC_VA_TX_HPF_CUTOFF_FREQ_CHANGE_MASK,
++					      CDC_VA_TX_HPF_CUTOFF_FREQ_CHANGE_REQ);
++
++		/*
++		 * Minimum 1 clk cycle delay is required as per HW spec
++		 */
++		usleep_range(1000, 1010);
++
++		snd_soc_component_update_bits(comp, hpf_gate_reg,
++					      CDC_VA_TX_HPF_CUTOFF_FREQ_CHANGE_MASK,
++					      0x0);
+ 
+ 
+ 		usleep_range(1000, 1010);

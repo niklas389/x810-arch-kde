@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ASoC: qcom: sc8280xp: set the headset jack up again for a new
+ card
+
+The headset jack is created once, at the first link that wants it, and a
+flag in the driver's data says so. The data outlives the card: when the
+card is bound again, as after a restart of the DSP, the flag is still
+set unless a link of the codec kind cleared it, and the jack of a board
+with a WCD codec is not created for the new card. Its controls are
+missing, and the codecs are handed a jack whose sound device went with
+the old card.
+
+Clear the flag whenever a link goes.
+---
+ sound/soc/qcom/sc8280xp.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/sound/soc/qcom/sc8280xp.c b/sound/soc/qcom/sc8280xp.c
+index 039e65be1e79e7f217cdcac6b2221ebb361e5af7..dbd89b7b642ba59a2b98054a04febdd758807dd7 100644
+--- a/sound/soc/qcom/sc8280xp.c
++++ b/sound/soc/qcom/sc8280xp.c
+@@ -497,10 +497,11 @@ static void sc8280xp_snd_exit(struct snd_soc_pcm_runtime *rtd)
+ 	const struct sc8280xp_dai_data *dai_data;
+ 
+ 	dai_data = sc8280xp_get_dai_data(data->priv, cpu_dai->id);
+-	if (dai_data && dai_data->jack_setup == SC8280XP_JACK_SETUP_CODEC) {
++	if (dai_data && dai_data->jack_setup == SC8280XP_JACK_SETUP_CODEC)
+ 		qcom_snd_headset_jack_cleanup(rtd);
+-		data->jack_setup = false;
+-	}
++
++	/* The jack went with the card, whoever set it up: the next needs its own */
++	data->jack_setup = false;
+ }
+ 
+ static bool sc8280xp_is_mi2s(int dai_id)
