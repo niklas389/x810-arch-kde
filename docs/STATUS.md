@@ -2860,6 +2860,27 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
     the SoC about 19 times a second; whether KWin's does is NOT measured.
     The two must not run together (ours takes a brightness change that
     is not its own for the user's).
+  - Plasma's automatic brightness tried (owner: yes to a test; 2026-12-28, on
+    the tablet over SSH, the screen not watched; ours was
+    already switched off by the owner). Switched on with
+    `kscreen-doctor output.DSI-1.autoBrightness.enable`.
+    - It has no curve of its own: the stored curve was one point, 100 %
+      at 0 lux, and the backlight went from 124 to 2047 (the maximum) at
+      141 lux within 8 s. A brightness set as the user (6 %, where it
+      was) replaced the curve by the point 141 lux, 6 %: it learns from
+      what the user sets, and until it has points for other light it has
+      nothing to go by. Ours starts with a curve.
+    - Sleep: 31 s by RTC alarm, kernel r52. Both off: AOSD left 50
+      times, CXSD twice, 31.2 s in CXSD. Plasma's on: 50 times, twice,
+      31.1 s. No difference: KWin lets the sensor go for the sleep. (One
+      run in between ended after 11 s: the pen digitizer's interrupt,
+      the pen was moved.) The brightness after the wake was the one
+      before.
+    - Left: Plasma's on, ours off, for the owner to judge by eye. NOT
+      seen: how it follows changing light, the dark, daylight, and what
+      PowerDevil's dimming does with it. The Companion's switch still
+      means ours; `gts9p-auto-brightness`'s own text still says Plasma
+      has none.
   - Companion 0.4.1: the "Display & touch" page had the only coloured icon
     of the sidebar (owner). Breeze has no `video-display-symbolic` and
     answered with the coloured `video-display`; now `monitor-symbolic`.
