@@ -2,27 +2,39 @@
 # SPDX-License-Identifier: MIT
 """Fetch Valve's ARM64 Steam client (the Steam Frame's) into a Steam folder.
 
-  steam-arm64-fetch STEAM_DIR        e.g. ~/.local/share/Steam
+  steam-arm64-fetch STEAM_DIR            e.g. ~/.local/share/Steam
+  steam-arm64-fetch --codecs STEAM_DIR
 
 Reads Valve's client manifest for linuxarm64, downloads the package
 bins_linuxarm64_linuxarm64 from Valve's update server, checks it against the
 SHA-256 in the manifest and unpacks its steamrtarm64/ folder.  The client
 fetches everything else itself at its first start and keeps itself up to date.
+
+--codecs fetches the x86 client's video libraries the same way (package
+bins_codecs_ubuntu12 of the manifest for ubuntu12: the folders ubuntu12_32 and
+ubuntu12_64).  Proton looks for its FFmpeg in ubuntu12_32/video and
+ubuntu12_64/video of the Steam folder; the ARM64 client only has them for
+ARM64, so a Windows game run by the x86 Proton cannot play its videos without
+them.  They are fetched again when Valve's manifest names another archive.
+
 Nothing of Valve's is part of this package.
 """
 import hashlib
 import os
 import re
 import shutil
-import stat
 import sys
 import tempfile
 import urllib.request
 import zipfile
 
-MANIFEST = 'https://client-update.steamstatic.com/steam_client_linuxarm64'
 CDN = 'https://client-update.steamstatic.com/'
-PACKAGE = 'bins_linuxarm64_linuxarm64'
+# what to fetch: manifest, package, its top folders, a file that must be there
+CLIENT = ('steam_client_linuxarm64', 'bins_linuxarm64_linuxarm64',
+          ('steamrtarm64',), 'steamrtarm64/steam')
+CODECS = ('steam_client_ubuntu12', 'bins_codecs_ubuntu12',
+          ('ubuntu12_32', 'ubuntu12_64'), 'ubuntu12_32/video/libavcodec.so.58')
+STAMP = '.fetched-by-steam-arm64'
 
 
 def fetch(url, out=None, progress=None):
@@ -43,32 +55,79 @@ def fetch(url, out=None, progress=None):
     return None
 
 
-def package_entry(manifest):
-    """(file name on the server, sha256) of PACKAGE in Valve's manifest (VDF text)."""
-    block = re.search(r'"%s"\s*\{(.*?)\}' % re.escape(PACKAGE), manifest, re.S)
+def package_entry(manifest, package):
+    """(file name on the server, sha256) of package in Valve's manifest (VDF text)."""
+    block = re.search(r'"%s"\s*\{(.*?)\}' % re.escape(package), manifest, re.S)
     if not block:
-        raise SystemExit("Valve's manifest has no %s entry" % PACKAGE)
+        raise SystemExit("Valve's manifest has no %s entry" % package)
     name = re.search(r'"file"\s+"([A-Za-z0-9._-]+)"', block.group(1))
     sha2 = re.search(r'"sha2"\s+"([0-9a-f]{64})"', block.group(1))
     if not name or not sha2:
-        raise SystemExit("Valve's manifest entry for %s has no file or sha2" % PACKAGE)
+        raise SystemExit("Valve's manifest entry for %s has no file or sha2" % package)
     return name.group(1), sha2.group(1)
 
 
+def unpack(archive, work, folders):
+    """Unpack the members under the given top folders; the number of files."""
+    count = 0
+    links = []
+    with zipfile.ZipFile(archive) as z:
+        for item in z.infolist():
+            # The archive names its members with backslashes.
+            parts = item.filename.replace('\\', '/').split('/')
+            if not parts[-1] or parts[0] not in folders or '..' in parts or '' in parts[:-1]:
+                continue
+            path = os.path.join(work, *parts)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if (item.external_attr >> 16) & 0o170000 == 0o120000:
+                links.append((path, parts, z.read(item).decode('utf-8', 'replace')))
+                continue
+            with z.open(item) as source, open(path, 'wb') as out:
+                shutil.copyfileobj(source, out)
+            with open(path, 'rb') as probe:
+                head = probe.read(4)
+            executable = head == b'\x7fELF' or head[:2] == b'#!'
+            os.chmod(path, 0o755 if executable else 0o644)
+            count += 1
+    for path, parts, aim in links:
+        # A link may only name a file of its own top folder that was unpacked.
+        there = os.path.normpath(os.path.join(os.path.dirname(path), aim))
+        inside = os.path.join(work, parts[0]) + os.sep
+        if os.path.isabs(aim) or not there.startswith(inside) or not os.path.isfile(there):
+            raise SystemExit('the package has a link that leaves its folder: %s' % '/'.join(parts))
+        os.symlink(aim, path)
+        count += 1
+    return count
+
+
 def main(argv):
-    if len(argv) != 2:
+    what = CLIENT
+    if len(argv) == 3 and argv[1] == '--codecs':
+        what = CODECS
+        del argv[1]
+    if len(argv) != 2 or argv[1].startswith('-'):
         raise SystemExit(__doc__)
+    manifest_name, package, folders, proof = what
     steam = os.path.abspath(argv[1])
-    target = os.path.join(steam, 'steamrtarm64')
-    if os.path.exists(os.path.join(target, 'steam')):
-        print('client already present in', target)
+    stamp = os.path.join(steam, folders[0], STAMP)
+    if what is CLIENT and os.path.exists(os.path.join(steam, proof)):
+        print('client already present in', os.path.join(steam, folders[0]))
         return 0
     os.makedirs(steam, exist_ok=True)
-    manifest = fetch(MANIFEST).decode('utf-8', 'replace')
-    name, sha2 = package_entry(manifest)
-    work = tempfile.mkdtemp(prefix='.steamrtarm64-new.', dir=steam)
+    manifest = fetch(CDN + manifest_name).decode('utf-8', 'replace')
+    name, sha2 = package_entry(manifest, package)
+    if what is CODECS and os.path.exists(os.path.join(steam, proof)):
+        try:
+            with open(stamp) as kept:
+                if kept.read().strip() == sha2:
+                    os.utime(stamp)
+                    print('video libraries are up to date')
+                    return 0
+        except OSError:
+            pass
+    work = tempfile.mkdtemp(prefix='.steam-arm64-new.', dir=steam)
     try:
-        archive = os.path.join(work, 'client.zip')
+        archive = os.path.join(work, 'package.zip')
         last = [-1]
 
         def progress(percent):
@@ -83,26 +142,18 @@ def main(argv):
                 digest.update(block)
         if digest.hexdigest() != sha2:
             raise SystemExit('the download does not match the SHA-256 in Valve\'s manifest')
-        count = 0
-        with zipfile.ZipFile(archive) as z:
-            for item in z.infolist():
-                # The archive names its members with backslashes.
-                parts = item.filename.replace('\\', '/').split('/')
-                if not parts[-1] or parts[0] != 'steamrtarm64' or '..' in parts or '' in parts[:-1]:
-                    continue
-                path = os.path.join(work, *parts)
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with z.open(item) as source, open(path, 'wb') as out:
-                    shutil.copyfileobj(source, out)
-                with open(path, 'rb') as probe:
-                    head = probe.read(4)
-                executable = head == b'\x7fELF' or head[:2] == b'#!'
-                os.chmod(path, 0o755 if executable else 0o644)
-                count += 1
-        if not os.path.exists(os.path.join(work, 'steamrtarm64', 'steam')):
-            raise SystemExit('the package has no steamrtarm64/steam: Valve changed its layout')
-        os.rename(os.path.join(work, 'steamrtarm64'), target)
-        print('unpacked %d files into %s' % (count, target))
+        count = unpack(archive, work, folders)
+        if not os.path.exists(os.path.join(work, proof)):
+            raise SystemExit('the package has no %s: Valve changed its layout' % proof)
+        with open(os.path.join(work, folders[0], STAMP), 'w') as out:
+            out.write(sha2 + '\n')
+        for folder in folders:
+            target = os.path.join(steam, folder)
+            old = os.path.join(work, 'old-' + folder)
+            if os.path.lexists(target):
+                os.rename(target, old)
+            os.rename(os.path.join(work, folder), target)
+        print('unpacked %d files into %s' % (count, steam))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return 0

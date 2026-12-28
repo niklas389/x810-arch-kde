@@ -57,6 +57,15 @@ if [ ! -x "$client/steam" ]; then
 	fi
 fi
 
+# Proton plays a game's videos with the FFmpeg of the x86 Steam client, which
+# the ARM64 client does not bring.  Fetched in the background (12 MB), at the
+# first start and again when a week has passed, in case Valve replaced them;
+# a failure only leaves videos unplayed, so it is not reported.
+codecs=$data/ubuntu12_32/.fetched-by-steam-arm64
+if [ ! -e "$codecs" ] || [ -n "$(find "$codecs" -mtime +7 2>/dev/null)" ]; then
+	/usr/lib/steam/steam-arm64-fetch --codecs "$data" >"$data/logs/steam-arm64-codecs.log" 2>&1 &
+fi
+
 flags=()
 conf=${XDG_CONFIG_HOME:-$HOME/.config}/steam-arm64/flags.conf
 if [ -r "$conf" ]; then
@@ -65,6 +74,13 @@ if [ -r "$conf" ]; then
 		for word in $line; do flags+=("$word"); done
 	done <"$conf"
 fi
+
+# A game's video (through Proton, which converts the picture with OpenGL: zink
+# on Turnip, all of it under FEX) stops after a few seconds here, and the game
+# with it.  Without an OpenGL context for GStreamer the video is not played
+# and the game goes on.  What the client is started with reaches its games.
+# To try the videos again: GST_GL_PLATFORM=egl steam
+export GST_GL_PLATFORM="${GST_GL_PLATFORM-none}"
 
 # The client is an X11 program: in a Wayland session it runs through Xwayland.
 # Status 42 is its request to be started again, after it has updated itself.

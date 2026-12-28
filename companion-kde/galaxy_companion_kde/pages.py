@@ -67,7 +67,7 @@ def available(device):
          Page("sound", _("Sound & vibration"), "audio-speakers-symbolic", "SoundPage.qml")),
         # Ours: upstream has touch sensitivity on System and nothing for the screen.
         (display_bridge.available(),
-         Page("display", "Display & touch", "video-display-symbolic", "DisplayPage.qml")),
+         Page("display", "Display & touch", "monitor-symbolic", "DisplayPage.qml")),
         (True, Page("system", _("System"), "preferences-system-symbolic", "SystemPage.qml")),
         (has("notification-led"), Page("led", "LED", "galaxy-companion-led-symbolic")),
         (boot_sets.available() and _android_saved(),

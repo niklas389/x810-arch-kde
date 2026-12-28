@@ -121,7 +121,7 @@ def view(status):
     if status.get("error"):
         return {"face": "content", "storage": None, "rows": [{
             "title": _("Could not read the system"), "subtitle": status["error"],
-            "icon": "dialog-error-symbolic", "running": False, "actions": []}]}
+            "icon": "dialog-error", "running": False, "actions": []}]}
     if len(status.get("sets", [])) < 2:
         return {"face": "empty", "storage": None, "rows": []}
     return {"face": "content", "rows": system_rows(status),

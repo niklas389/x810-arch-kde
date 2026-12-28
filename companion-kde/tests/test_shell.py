@@ -90,11 +90,17 @@ class Pages(unittest.TestCase):
         for path in sorted(QML.glob("*.qml")):
             names.update(literal.findall(path.read_text()))
         for source in sorted((QML.parent / "galaxy_companion_kde").glob("*_bridge.py")):
-            names.update(re.findall(r'"([a-z-]+-symbolic|dialog-warning)"', source.read_text()))
+            names.update(re.findall(r'"([a-z-]+-symbolic|dialog-warning|dialog-error)"', source.read_text()))
         names -= set(BREEZE_ICONS)  # upstream's names for them
         self.assertGreater(len(names), 50)
         missing = sorted(name for name in names if QIcon.fromTheme(name).isNull())
         self.assertEqual(missing, [])
+        # A name the theme lacks is answered with a shorter one: for
+        # "video-display-symbolic" Breeze gave the coloured "video-display",
+        # the only coloured icon in the sidebar.  So the files themselves.
+        files = {path.stem for theme in ("breeze", "hicolor")
+                 for path in Path("/usr/share/icons", theme).rglob("*.svg")}
+        self.assertEqual(sorted(names - files), [])
 
 
 class EventLoop(unittest.TestCase):

@@ -2784,6 +2784,48 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
     start-up lines; owner: the game came up after a while. NOT judged:
     speed, sound, touch in the game; Proton for ARM64 and an x86 Linux
     title are not tried.
+  - Steam, the game's intro video (same day, on the tablet; owner: the game
+    stopped at its intro video, black screen). Two causes.
+    (1) Proton takes its FFmpeg from the x86 Steam client's folders
+    `ubuntu12_32/video` and `ubuntu12_64/video`; the ARM64 client only
+    brings them for ARM64, so the 32-bit game's GStreamer could not load
+    its libav plugin. `steam-arm64` -4 fetches Valve's package
+    `bins_codecs_ubuntu12` (12 MB, checked against the manifest's SHA-256)
+    into the Steam folder; with it the plugin loads.
+    (2) The video then plays for 5 to 7 seconds (a different place each of
+    four runs) and stops for good: sound threads run on, the game's main
+    thread and GStreamer's wait. Proton's winegstreamer converts the
+    picture with OpenGL (glupload, glcolorconvert, gldownload), here zink
+    on Turnip in a 32-bit process under FEX; the GL thread waits on a
+    condition that never comes. `mesa_glthread=false` and an EGL context
+    in place of GLX changed nothing. Cause NOT found (zink, Turnip on the
+    msm kernel driver, or FEX). Way round: `GST_GL_PLATFORM=none`, which
+    the launcher now sets for the client and so for its games: the video
+    fails at once, the game skips it. Owner, with that setting: the game
+    reaches its home screen. So videos in Proton games are NOT played.
+    Still on the tablet from the diagnosis: `user_settings.py` in the
+    Proton Experimental folder with the same one setting (the Steam that
+    is running was started before the new launcher); it can go once Steam
+    has been started again.
+  - Companion 0.4.1: the "Display & touch" page had the only coloured icon
+    of the sidebar (owner). Breeze has no `video-display-symbolic` and
+    answered with the coloured `video-display`; now `monitor-symbolic`.
+    The icon test compares with the theme's files now, which also showed
+    `dialog-error-symbolic` (Dualboot's error row) to be such a stand-in.
+  - Samsung's dynamics, worked out from the library by reading its code
+    (laptop only, nothing of it run; notes and a model in the private
+    `device/audio-research/`). The order is: a boost for quiet signals
+    (up to +7 dB below -15 dBFS, about +2 dB at full level), the ten EQ
+    bands, a bass part of its own below 375 Hz (two compressors), the
+    70 Hz high-pass, ten bands above 375 Hz measured with an FFT and
+    applied as one linear-phase filter, a level control that does not
+    engage, a limiter at 0 dBFS. Left and right separately. Our chain
+    has no quiet-signal boost, places the band thresholds 2 to 5 dB off,
+    uses the mean of left and right and limits at -2 dBFS: for pink noise
+    the model gives Samsung 4 to 7 dB more level than ours at ordinary
+    volume, which fits the owner's impression that One UI has more punch. NOT
+    checked
+    against the real library's output; NOT yet in the speaker chain.
   - Companion 0.4.0: a page of its own, "Display & touch", takes
     automatic brightness, the screen colours and increased touch
     sensitivity from System and double tap to wake from Battery, and has
