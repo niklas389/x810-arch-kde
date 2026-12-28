@@ -2927,7 +2927,8 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       circle in the KWin of its own, is installed, and was put into the
       running KWin (a copy under another file name, loaded and then
       deleted; after the next login the package's own file is the one).
-      NOT yet seen by the owner.
+      NOT yet seen by the owner. The image is rebuilt with -3 and
+      passes `rootfs/check-rootfs.sh`.
     - The image was rebuilt with -2, the S Pen button setting and
       Companion 0.4.2, 2026-12-28, and `rootfs/check-rootfs.sh` passes
       (it now also checks the button setting and that the circle's
