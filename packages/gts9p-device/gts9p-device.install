@@ -41,4 +41,12 @@ post_upgrade() {
     [ -e /usr/lib/firmware/qcom/vpu/vpu30_4v.mbn ] ||
       echo "The video decoder needs its firmware from the tablet: gts9p-arch-firstboot --retry"
   fi
+  # -20 has the speaker processing in a plugin of its own
+  # (gts9p-speaker-dsp): build the graph again where there is one.  What
+  # plays goes on with the graph that is loaded; the new one is read when
+  # the session's sound service starts again.
+  if [ "$(vercmp "$2" 1.0.982-20)" -lt 0 ] && [ -e /var/lib/gts9p-arch/speakers.conf ]; then
+    /usr/libexec/gts9p-speaker-tuning --vendor /var/lib/gts9p-arch/speakers.conf ||
+      echo "The speaker tuning was not built again; the old one stays. To retry: /usr/libexec/gts9p-speaker-tuning --vendor /var/lib/gts9p-arch/speakers.conf"
+  fi
 }

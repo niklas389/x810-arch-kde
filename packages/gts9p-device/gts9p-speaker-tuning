@@ -6,39 +6,38 @@ Reads SoundBoosterParam.txt, the tuning table of Samsung's SoundBooster effect
 the shape WirePlumber expects (53-gts9p-speakers.conf). The table is Samsung's:
 it stays on the device and is never part of this repository or its packages.
 
-What is taken from the table (rows xLH, xLA, xL: the effect's default mode;
-set A is the left channel, set B the right one):
+The processing itself is the plugin of the package gts9p-speaker-dsp, which
+does what Samsung's effect does in its default mode: a boost for quiet
+signals, ten EQ bands, two compressed bass bands, a high-pass, ten compressed
+bands above the bass, a limiter. This tool hands it the table's values (rows
+S, xL, xLA, xLH; set A is the left channel, set B the right one) and refuses a
+table that asks for something the plugin does not do.
 
-  high-pass  the 4th-order Butterworth high-pass                    exact
-  EQ         the ten parametric bands per channel                   exact
-  dynamics   per-band make-up gain and full-scale ceiling           approximated
-  limiter    the output ceiling                                     approximated
-
-Samsung compresses in twelve bands with its own curve, in the frequency
-domain. Here LSP's eight-band compressor stands in: every band gets Samsung's
-make-up gain below -35 dBFS and reaches Samsung's ceiling at full scale. The
-two channels share one set of dynamics (the mean of both sets). Samsung's
-broadband boost for quiet signals ("PreDRC") is left out.
+One value is not Samsung's: the limiter's ceiling is at most OUR_CEILING.
+Samsung's is 0 dBFS, in front of an amplifier whose own protection is not
+known to be at work here.
 
 usage: gts9p-speaker-tuning [--vendor | TABLE] OUTPUT
-  --vendor  read the table from Android's vendor partition (read-only mount)
+  --vendor  the tablet's own table: the copy kept beside OUTPUT if there is
+            one, else from Android's vendor partition (read-only mount), of
+            which a copy is then kept (for root only), so that the graph can
+            be built again when Android is gone
 """
 
-import math
+import ctypes
 import os
 import sys
 import tempfile
 
-RATE = 48000.0          # the rate Samsung's filters are designed for
 EQ_BANDS = 10
+DYNAMICS_BANDS = 12
 USER_BANDS = (125, 250, 500, 1000, 2000, 4000, 8000, 16000)
-# Upper edges of Samsung's twelve compressor bands, Hz (fixed in its code).
-EDGES = (150, 375, 656, 938, 1219, 1781, 3000, 4969, 7031, 9000, 10969)
-# Its bands grouped into LSP's eight.
-GROUPS = ((0,), (1,), (2,), (3, 4), (5, 6), (7,), (8, 9), (10, 11))
-KNEE_DB = -35.0         # below this level Samsung's curve is plain make-up gain
+OUR_CEILING = -2.0      # dBFS
+PLUGIN = '/usr/lib/ladspa/gts9p_speaker.so'
+LABEL = 'gts9p_speaker'
 PROVISION = '/usr/libexec/gts9p-firmware-provision'
 VENDOR_TABLE = 'etc/SoundBoosterParam.txt'
+KEPT_TABLE = 'SoundBoosterParam.txt'
 
 
 class TuningError(Exception):
@@ -65,113 +64,126 @@ def row(rows, tag, length):
     return values
 
 
-def peaking_q(freq, width):
-    """Q of an RBJ peaking filter whose bandwidth Samsung gives in Hz."""
-    low, high = freq - width / 2, freq + width / 2
-    if low <= 0 or high >= RATE / 2:
-        raise TuningError(f'EQ band {freq:g} Hz: width {width:g} Hz out of range')
-    octaves = math.log2(high / low)
-    w0 = 2 * math.pi * freq / RATE
-    return 1 / (2 * math.sinh(math.log(2) / 2 * octaves * w0 / math.sin(w0)))
+def within(tag, what, value, low, high):
+    if not low <= value <= high:
+        raise TuningError(f'row {tag}: {what} {value:g} out of range')
+    return float(value)
 
 
-def channel(rows, letter):
-    """High-pass frequency, EQ bands and compressor bands of one set."""
+def common(rows):
+    """What the S row says for both channels: the boost's upper knee."""
+    s = row(rows, 'S', 14)
+    if s[0] != 1 or s[7] != 1:
+        raise TuningError('row S: the effect or its default mode is switched off')
+    if s[1] == 1:
+        raise TuningError('row S: one channel for both speakers is not handled')
+    if s[3] in (0, -1) or s[4] in (0, -1):
+        raise TuningError('row S: a channel is switched off')
+    if s[9] != 1:
+        raise TuningError(f'row S: boost placement {s[9]:g} is not handled')
+    # As Samsung's library reads the row. The file may be laid out for
+    # another revision, in which case this would be 10: a difference of
+    # 0.6 dB at full scale and none below -15 dBFS.
+    return {'pre_knee': s[10] + 6 if 1 <= s[10] <= 6 else 6.0}
+
+
+def channel(rows, letter, shared):
+    """The plugin's controls for one set, in the plugin's order."""
     hp = row(rows, letter + 'LH', 2)
     eq = row(rows, letter + 'LA', 1 + 4 * EQ_BANDS)
-    main = row(rows, letter + 'L', 56)
-    bands = []
-    if eq[0]:
-        for i in range(EQ_BANDS):
-            kind, freq, width, gain = eq[1 + 4 * i:5 + 4 * i]
-            if kind != 1:
-                raise TuningError(f'row {letter}LA: filter type {kind:g} is not handled')
-            if not -20 <= gain <= 20:
-                raise TuningError(f'row {letter}LA: gain {gain:g} dB out of range')
-            if gain:
-                bands.append((freq, peaking_q(freq, width), gain))
-    if not 20 <= hp[1] <= 500:
-        raise TuningError(f'row {letter}LH: high-pass {hp[1]:g} Hz out of range')
-    if not main[0]:
-        raise TuningError(f'row {letter}L: dynamics are switched off')
-    dynamics = {'gain': main[1:13], 'ceiling': main[13:25],
-                'attack': main[25:37], 'release': main[37:49],
-                'out_ceiling': main[53]}
-    return {'highpass': hp[1] if hp[0] else None, 'eq': bands, 'dynamics': dynamics}
+    main = row(rows, letter + 'L', 76)
+    tag = letter + 'L'
+    controls = [('pre_gain', within(tag, 'boost', main[49], 0, 15)),
+                ('pre_knee', shared['pre_knee'])]
+    freqs, widths, gains = [], [], []
+    for i in range(EQ_BANDS):
+        kind, freq, width, gain = eq[1 + 4 * i:5 + 4 * i]
+        if not eq[0]:
+            gain = 0.0
+        elif kind != 1:
+            raise TuningError(f'row {letter}LA: filter type {kind:g} is not handled')
+        if gain and not (width > 0 and freq - width / 2 > 0 and freq + width / 2 < 24000):
+            raise TuningError(f'row {letter}LA: band {freq:g} Hz, width {width:g} Hz out of range')
+        freqs.append(float(freq))
+        widths.append(float(width))
+        gains.append(within(letter + 'LA', 'gain', gain, -20, 20))
+    controls += [(f'eq_freq{i}', v) for i, v in enumerate(freqs, 1)]
+    controls += [(f'eq_width{i}', v) for i, v in enumerate(widths, 1)]
+    controls += [(f'eq_gain{i}', v) for i, v in enumerate(gains, 1)]
+    controls.append(('highpass', within(letter + 'LH', 'high-pass', hp[1], 20, 500) if hp[0] else 0.0))
+    controls.append(('multiband', 1.0 if main[0] == 1 else 0.0))
+    for name, start, low, high in (('gain', 1, -30, 30), ('target', 13, -30, 0),
+                                   ('attack', 25, 0, 2000), ('release', 37, 0, 2000)):
+        controls += [(f'{name}{i + 1}', within(tag, name, main[start + i], low, high))
+                     for i in range(DYNAMICS_BANDS)]
+    controls.append(('ceiling', min(within(tag, 'ceiling', main[50], -20, 0), OUR_CEILING)))
+    if main[51] not in (0, 1):
+        raise TuningError(f'row {tag}: level control mode {main[51]:g} is not handled')
+    controls += [('level', float(main[51])),
+                 ('level_gain', within(tag, 'level gain', main[52], 0, 20)),
+                 ('level_target', within(tag, 'level target', main[53], -20, 0)),
+                 ('level_attack', within(tag, 'level attack', main[54], 0, 2000)),
+                 ('level_release', within(tag, 'level release', main[55], 0, 2000))]
+    # Parts of Samsung's effect the plugin leaves out because this tablet's
+    # table has them switched off.
+    if main[56] != 0:
+        raise TuningError(f'row {tag}: output volume {main[56]:g} dB is not handled')
+    if any(main[i] != 0 for i in (63, 65, 67, 69)):
+        raise TuningError(f'row {tag}: the bass transient boost is not handled')
+    if main[74] != -1:
+        raise TuningError(f'row {tag}: the harmonics generator is not handled')
+    return controls
 
 
-def shared_dynamics(left, right):
-    """Eight compressor bands from the mean of both channels' twelve."""
-    def mean(key, members):
-        values = [side['dynamics'][key][m] for side in (left, right) for m in members]
-        return sum(values) / len(values)
-
-    bands = []
-    for members in GROUPS:
-        gain, ceiling = mean('gain', members), mean('ceiling', members)
-        if not (0 <= gain <= 12 and -40 <= ceiling <= 0):
-            raise TuningError('compressor gain or ceiling out of range')
-        # Make-up gain up to the knee, then a straight line to the ceiling.
-        rise = ceiling - (KNEE_DB + gain)
-        if rise <= 0:
-            raise TuningError('compressor ceiling below its knee')
-        bands.append({'ratio': max(1.0, -KNEE_DB / rise), 'makeup': gain,
-                      'attack': mean('attack', members),
-                      'release': mean('release', members)})
-    out = min(left['dynamics']['out_ceiling'], right['dynamics']['out_ceiling'])
-    return bands, min(out, -1.0)
-
-
-def linear(db):
-    return 10 ** (db / 20)
+def plugin_controls(path=PLUGIN):
+    """Names of the plugin's control inputs, asked of the plugin itself."""
+    class Descriptor(ctypes.Structure):
+        _fields_ = [('id', ctypes.c_ulong), ('label', ctypes.c_char_p),
+                    ('properties', ctypes.c_int), ('name', ctypes.c_char_p),
+                    ('maker', ctypes.c_char_p), ('copyright', ctypes.c_char_p),
+                    ('count', ctypes.c_ulong),
+                    ('kinds', ctypes.POINTER(ctypes.c_int)),
+                    ('names', ctypes.POINTER(ctypes.c_char_p))]
+    control_input = 0x1 | 0x4
+    try:
+        library = ctypes.CDLL(path)
+    except OSError as e:
+        raise TuningError(f'{path}: {e}')
+    library.ladspa_descriptor.restype = ctypes.POINTER(Descriptor)
+    library.ladspa_descriptor.argtypes = [ctypes.c_ulong]
+    found = library.ladspa_descriptor(0)
+    if not found or found.contents.label != LABEL.encode():
+        raise TuningError(f'{path}: not the {LABEL} plugin')
+    d = found.contents
+    return [d.names[i].decode() for i in range(d.count) if d.kinds[i] == control_input]
 
 
-def graph(left, right):
+def graph(left, right, names=None):
+    for side in (left, right):
+        if names is not None and [name for name, _ in side] != names:
+            raise TuningError('the plugin and this tool do not name the same controls')
     nodes, chain = [], {'L': [], 'R': []}
-
-    def biquad(label, name, side, **control):
-        text = ' '.join(f'{key} = {value:.4f}' for key, value in control.items())
-        nodes.append(f'{{ type = builtin label = {label} name = {name}{side} '
-                     f'control = {{ {text} }} }}')
-        chain[side].append(f'{name}{side}')
 
     # The user's equalizer (gts9p-speaker-eq.lua sets u1..u8), flat by default.
     for i, freq in enumerate(USER_BANDS, 1):
         for side in 'LR':
-            biquad('bq_peaking', f'u{i}', side, Freq=freq, Q=1.41, Gain=0.0)
-    for side, tuning in (('L', left), ('R', right)):
-        for i, (freq, q, gain) in enumerate(tuning['eq'], 1):
-            biquad('bq_peaking', f's{i}', side, Freq=freq, Q=q, Gain=gain)
-        if tuning['highpass']:
-            # Two sections make the 4th-order Butterworth.
-            biquad('bq_highpass', 'hpa', side, Freq=tuning['highpass'], Q=0.5412)
-            biquad('bq_highpass', 'hpb', side, Freq=tuning['highpass'], Q=1.3066)
-
-    bands, out_ceiling = shared_dynamics(left, right)
-    control = ['mode = 1']
-    edges = [EDGES[members[-1]] for members in GROUPS[:-1]]
-    for i, band in enumerate(bands):
-        if i:
-            control.append(f'cbe_{i} = 1 sf_{i} = {edges[i - 1]:.1f}')
-        control.append(f'ce_{i} = 1 al_{i} = {linear(KNEE_DB):.5f} cr_{i} = {band["ratio"]:.3f} '
-                       f'at_{i} = {band["attack"]:.1f} rt_{i} = {band["release"]:.1f} '
-                       f'kn_{i} = 0.5 mk_{i} = {linear(band["makeup"]):.4f}')
-    nodes.append('{ type = lv2 plugin = "http://lsp-plug.in/plugins/lv2/mb_compressor_stereo" '
-                 'name = mbc\n              control = { ' + '\n                          '.join(control)
-                 + ' } }')
-    nodes.append('{ type = lv2 plugin = "http://lsp-plug.in/plugins/lv2/limiter_stereo" name = lim\n'
-                 f'              control = {{ enabled = 1 g_in = 1.0 g_out = 1.0 th = {linear(out_ceiling):.4f} '
-                 'lk = 5.0 at = 2.0 rt = 50.0 alr = 0 } }')
+            nodes.append(f'{{ type = builtin label = bq_peaking name = u{i}{side} '
+                         f'control = {{ Freq = {freq:.4f} Q = 1.4100 Gain = 0.0000 }} }}')
+            chain[side].append(f'u{i}{side}')
+    pad = '\n            '
+    for side, controls in (('L', left), ('R', right)):
+        lines = [' '.join(f'{name} = {value:.4f}' for name, value in controls[i:i + 6])
+                 for i in range(0, len(controls), 6)]
+        nodes.append(f'{{ type = ladspa plugin = "{PLUGIN}" label = {LABEL} name = dyn{side}'
+                     + pad + '  control = { ' + (pad + '              ').join(lines) + ' } }')
+        chain[side].append(f'dyn{side}')
 
     links = []
-    for side, port in (('L', 'l'), ('R', 'r')):
-        names = chain[side]
-        for a, b in zip(names, names[1:]):
+    for side in 'LR':
+        names_ = chain[side]
+        for a, b in zip(names_, names_[1:]):
             links.append(f'{{ output = "{a}:Out" input = "{b}:In" }}')
-        links.append(f'{{ output = "{names[-1]}:Out" input = "mbc:in_{port}" }}')
-        links.append(f'{{ output = "mbc:out_{port}" input = "lim:in_{port}" }}')
 
-    pad = '\n            '
     return f'''{{
     # Generated by /usr/libexec/gts9p-speaker-tuning from Samsung's speaker tuning
     # table on this tablet. Do not edit or share: run the tool again instead.
@@ -185,11 +197,12 @@ def graph(left, right):
             {pad.join(links)}
         ]
         inputs  = [ "{chain['L'][0]}:In" "{chain['R'][0]}:In" ]
-        outputs = [ "lim:out_l" "lim:out_r" ]
+        outputs = [ "dynL:Out" "dynR:Out" ]
     }}
     capture.props = {{
         node.name        = "gts9p-speakers"
         media.class      = Audio/Sink
+        audio.rate       = 48000
         audio.channels   = 2
         audio.position   = [ FL FR ]
         priority.session = 2000
@@ -201,6 +214,7 @@ def graph(left, right):
         target.object      = "alsa_output.platform-sound.HiFi__Speaker__sink"
         node.dont-fallback = true
         node.passive       = true
+        audio.rate         = 48000
         audio.channels     = 2
         audio.position     = [ FL FR ]
     }}
@@ -222,18 +236,34 @@ def vendor_table():
             return f.read()
 
 
+def kept_table(path):
+    try:
+        with open(path, encoding='ascii') as f:
+            return f.read()
+    except FileNotFoundError:
+        pass
+    text = vendor_table()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with tempfile.NamedTemporaryFile('w', dir=os.path.dirname(path), delete=False,
+                                     encoding='ascii') as tmp:
+        tmp.write(text)             # mode 0600, as the temporary file is made
+    os.replace(tmp.name, path)
+    return text
+
+
 def main(argv):
     if len(argv) != 3 or argv[1] in ('-h', '--help'):
         print(__doc__, file=sys.stderr)
         return 2
     try:
         if argv[1] == '--vendor':
-            text = vendor_table()
+            text = kept_table(os.path.join(os.path.dirname(os.path.abspath(argv[2])), KEPT_TABLE))
         else:
             with open(argv[1], encoding='ascii') as f:
                 text = f.read()
         rows = read_rows(text)
-        conf = graph(channel(rows, 'A'), channel(rows, 'B'))
+        shared = common(rows)
+        conf = graph(channel(rows, 'A', shared), channel(rows, 'B', shared), plugin_controls())
     except (OSError, UnicodeError, TuningError) as e:
         print(f'gts9p-speaker-tuning: {e}', file=sys.stderr)
         return 1

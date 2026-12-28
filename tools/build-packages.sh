@@ -7,7 +7,7 @@ set -euo pipefail
 out=$(mkdir -p "${1:?OUT_DIR}" && cd "$1" && pwd); shift
 root=$(cd "$(dirname "$0")/.." && pwd)
 order=(qrtr rmtfs tqftpserv lv2-bankstown gts9p-wifi-firmware gts9p-sensors
-  gts9p-fingerprint gts9p-camera linux-gts9p gts9p-device galaxy-companion-gts9p
+  gts9p-fingerprint gts9p-camera linux-gts9p gts9p-speaker-dsp gts9p-device galaxy-companion-gts9p
   galaxy-companion-kde gts9p-screen-corners gts9p-display-calibration gts9p-battery-health networkmanager
   ffmpeg)
 [ $# = 0 ] || order=("$@")

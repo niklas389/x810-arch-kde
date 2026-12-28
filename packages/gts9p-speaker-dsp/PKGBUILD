@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: MIT
+# The speaker processing of the Galaxy Tab S9+ as a LADSPA plugin for
+# PipeWire's filter-chain: what Samsung's SoundBooster effect does in its
+# default mode, written anew from a description of it.  The tuning is not in
+# here: gts9p-speaker-tuning (gts9p-device) reads it from the tablet.
+pkgname=gts9p-speaker-dsp
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Speaker processing for the Galaxy Tab S9+ (LADSPA plugin)"
+arch=('aarch64')
+url='https://github.com/niklas389/x810-arch-kde'
+license=('MIT')
+depends=('glibc')
+makedepends=('ladspa')
+source=('speaker-dsp.c' 'speaker-dsp.h' 'speaker-ladspa.c' 'speaker-dsp-test.c')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+build() {
+  cd "$srcdir"
+  gcc $CFLAGS -O2 -std=gnu11 -Wall -Wextra -fPIC -fvisibility=hidden -shared \
+    -Wl,--no-undefined $LDFLAGS -o gts9p_speaker.so speaker-dsp.c speaker-ladspa.c -lm
+  gcc $CFLAGS -O2 -std=gnu11 -Wall -Wextra -o speaker-dsp-test speaker-dsp.c speaker-dsp-test.c -lm
+  # Here and not in check(): this repository's builder runs makepkg --nocheck.
+  ./speaker-dsp-test
+  # The plugin names its 88 controls and nothing else is exported.
+  [ "$(nm -D --defined-only gts9p_speaker.so | awk '$2 == "T" { print $3 }')" = ladspa_descriptor ]
+}
+
+package() {
+  install -Dm755 "$srcdir/gts9p_speaker.so" "$pkgdir/usr/lib/ladspa/gts9p_speaker.so"
+}

@@ -2172,7 +2172,8 @@ first-boot firmware provisioning, which upstream itself calls a draft.
     whether anything looks wrong on the screen.
 - Automatic brightness (gts9p-device 1.0.982-15, Companion 0.3.1;
   2026-12-27, on the tablet, values read over SSH, the screen not watched):
-  - Plasma 6.8 has none. `gts9p-auto-brightness` is a service of the
+  - (Wrong, see the correction of 2026-12-28: KWin 6.8 has automatic
+    brightness.) `gts9p-auto-brightness` is a service of the
     session: light level from iio-sensor-proxy, brightness through
     PowerDevil's `org.kde.ScreenBrightness`, without the on-screen display.
     A fixed curve (18 % at 200 lux, where the owner had it); a brightness
@@ -2807,6 +2808,58 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
     Proton Experimental folder with the same one setting (the Steam that
     is running was started before the new launcher); it can go once Steam
     has been started again.
+  - Speakers: Samsung's processing as a plugin of our own (owner: an exact port
+    is wanted; `packages/gts9p-speaker-dsp` 0.1.0, `gts9p-device`
+    -20). `gts9p_speaker.so` (LADSPA, one channel per instance, 48 kHz)
+    does the steps of the entry below in Samsung's order, written anew
+    from the notes. No code of Samsung's and nothing of the tuning table
+    is in it; the numbers that are the method itself are (where the
+    bands lie, the crossover at 150 and 375 Hz, the fixed times). The
+    generator hands it the table's values, 88 per channel, and refuses a
+    table that asks for something the plugin leaves out (output volume,
+    bass transient boost, harmonics, the other placements of the boost:
+    all switched off in this tablet's table). The graph is now the user's
+    eight EQ bands and the plugin, left and right; the LSP compressor and
+    limiter are out of it. The upgrade builds the graph again and keeps a
+    copy of the table for root beside it
+    (`/var/lib/gts9p-arch/SoundBoosterParam.txt`), so that it can be
+    built once Android's partitions are gone.
+    - Laptop: the plugin's own tests (made-up tunings: curves, delay,
+      make-up gain and target per band, limiter, nonsense input) run in
+      the package build and pass. Against the private model with the
+      tablet's table, sets A and B, ten signals each: the largest
+      difference is 3e-5 of full scale, 73 dB or more below the signal;
+      the size of the pieces it is called with changes nothing.
+    - Tablet (no sound made): one channel costs 1.0 % of one core; the
+      plugin delays by 769 samples (16 ms) and says so on its `latency`
+      port. A copy of the graph loaded in a PipeWire of its own, connected
+      to nothing; then both packages installed, the graph built from the
+      vendor table, WirePlumber restarted: "Speakers" is there and is the
+      default, still muted, no failed unit of ours. The graph before is
+      kept as `/var/lib/gts9p-arch/speakers.conf.old`.
+    - One value is ours: the limiter's ceiling stays at -2 dBFS where
+      Samsung's is 0, until it is known that the amplifiers' own
+      protection works here.
+    - NOT done: heard (the owner's ears decide; nothing was played); a
+      comparison with the output of Samsung's real library; whether
+      PipeWire passes the delay on (it read 0 on the idle node). Not
+      known: whether One UI turns the volume before or after the effect
+      (here: before, so quiet settings are raised by the boost), and
+      which of its modes One UI uses.
+    - The image is rebuilt with both packages, 2026-12-28, and
+      `rootfs/check-rootfs.sh` passes (it now sends a made-up table
+      through the generator in the image, which fails if generator and
+      plugin name different controls).
+  - Automatic brightness, a correction: "Plasma 6.8 has none" (entry of
+    2026-12-27) was wrong. KWin 6.8.4 on the tablet reports "Automatic
+    brightness: supported, disabled" for the built-in screen
+    (`kscreen-doctor -o`); it is the setting "Automatically adapt to
+    environment". It was never tried here. Before it replaces
+    `gts9p-auto-brightness`: ours gives the light sensor back before
+    sleep, because a claimed sensor kept the sensor DSP sampling and woke
+    the SoC about 19 times a second; whether KWin's does is NOT measured.
+    The two must not run together (ours takes a brightness change that
+    is not its own for the user's).
   - Companion 0.4.1: the "Display & touch" page had the only coloured icon
     of the sidebar (owner). Breeze has no `video-display-symbolic` and
     answered with the coloured `video-display`; now `monitor-symbolic`.
@@ -2825,7 +2878,8 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
     the model gives Samsung 4 to 7 dB more level than ours at ordinary
     volume, which fits the owner's impression that One UI has more punch. NOT
     checked
-    against the real library's output; NOT yet in the speaker chain.
+    against the real library's output. In the speaker chain since the
+    entry above.
   - Companion 0.4.0: a page of its own, "Display & touch", takes
     automatic brightness, the screen colours and increased touch
     sensitivity from System and double tap to wake from Battery, and has

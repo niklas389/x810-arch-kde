@@ -23,8 +23,19 @@ while IFS= read -r f; do
   case $f in *.ko|/usr/lib/ubuntu-gts9u/fingerprint/*|/usr/lib/firmware/*) continue;; esac # kernel / Android ABI
   r=$(inroot ldd -r "$f" 2>&1); n=$((n+1))
   echo "$r" | grep -qE 'not found|undefined symbol|version .* not' && { err "$f"; echo "$r" | grep -E 'not found|undefined|version' | head -5; }
-done < <(inroot pacman -Qlq gts9p-sensors gts9p-fingerprint gts9p-camera gts9p-device qrtr rmtfs tqftpserv lv2-bankstown | sort -u)
+done < <(inroot pacman -Qlq gts9p-sensors gts9p-fingerprint gts9p-camera gts9p-device gts9p-speaker-dsp qrtr rmtfs tqftpserv lv2-bankstown | sort -u)
 echo "linked: $n ELF files checked"
+# The speaker graph: its generator and its plugin (gts9p-speaker-dsp) name the
+# same controls.  A made-up table that asks for nothing goes through the
+# generator in the image; the tablet's own table is not in here.
+flat=$new/tmp/x810-flat-table.txt
+{ echo "S,1,2,0,1,1,1,1,1,0,1,1,0,0,0"
+  for l in A B; do
+    echo "${l}L,0,$(printf '0,%.0s' {1..73})-1,300"; echo "${l}LA,0,$(printf '0,%.0s' {1..39})0"; echo "${l}LH,0,0"
+  done; } > "$flat"
+inroot /usr/libexec/gts9p-speaker-tuning /tmp/x810-flat-table.txt /tmp/x810-flat.conf || err "speaker graph generator"
+[ "$(grep -c 'type = ladspa plugin = "/usr/lib/ladspa/gts9p_speaker.so"' "$new/tmp/x810-flat.conf" 2>/dev/null)" = 2 ] || err "speaker graph without the plugin"
+rm "$flat"; [ ! -e "$new/tmp/x810-flat.conf" ] || rm "$new/tmp/x810-flat.conf"
 while IFS= read -r f; do
   i=$(head -1 "$new$f" | sed -n 's/^#! *\([^ ]*\).*/\1/p'); [ -z "$i" ] || [ -e "$new$i" ] || err "$f needs $i"
 done < <(inroot pacman -Qlq gts9p-device galaxy-companion-gts9p linux-gts9p | grep -E '^/usr/(libexec|bin)/.+[^/]$')
