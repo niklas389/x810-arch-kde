@@ -89,10 +89,23 @@ unshare --user --map-root-user --map-auto bash -euc '
   new=$1/work/new; img=$1/work/out/rootfs.img
   used=$(du -sxm "$new" | cut -f1); size=$((used * 115 / 100 + 1536))
   rm -f "$img"
-  mke2fs -q -t ext4 -L UBTS9U_UFS -O ^orphan_file,^metadata_csum_seed -m 1 -d "$new" "$img" "${size}M"
+  mke2fs -q -t ext4 -L ARCH_X810 -O ^orphan_file,^metadata_csum_seed -m 1 -d "$new" "$img" "${size}M"
   e2fsck -fn "$img" >/dev/null
   chmod 644 "$img"
-  echo "rootfs.img: $size MiB ($used MiB used)"' _ "$repo"
+  echo "rootfs.img: $size MiB ($used MiB used)"
+  # TWRP unpacks the image with Android'"'"'s ziptool, which holds all of it in
+  # memory; the recovery has about 9400 MiB free (seen 2026-12-28).
+  [ "$size" -le 8800 ] || { echo "the image is too large for TWRP to unpack" >&2; exit 1; }' _ "$repo"
+
+# Upstream's installer, saying "Linux" where it says "Ubuntu" on the screen,
+# and with this image's label for the root file system.
+installer=$repo/work/out/x810-update-binary
+sed -E -e '/(ui_print|abort) "/{s/an Ubuntu/a Linux/g;s/Ubuntu/Linux/g}' \
+  -e 's/^ROOTFS_LABEL=UBTS9U_UFS$/ROOTFS_LABEL=ARCH_X810/' \
+  "$up/configs/twrp/gts9p/ubuntu-update-binary" > "$installer"
+grep -qx 'ROOTFS_LABEL=ARCH_X810' "$installer" || { echo "the installer has no ROOTFS_LABEL line" >&2; exit 1; }
+! grep -v '^[[:space:]]*#' "$installer" | grep -q Ubuntu || { echo "the installer still prints Ubuntu" >&2; exit 1; }
+sh -n "$installer"
 
 # Upstream's packer, with deflate level 1 instead of 6: the image is 8 GB.
 python3 -c '
@@ -104,12 +117,13 @@ zipfile.ZipInfo.__init__ = fast
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 ' "$up/scripts/make-twrp-zip.py" "$repo/work/out/bundle" "$out/arch-kde-sm-x810.zip" \
-  --project "$up" --update-binary "$up/configs/twrp/gts9p/ubuntu-update-binary" \
+  --project "$up" --update-binary "$installer" \
   --rootfs "$repo/work/out/rootfs.img" --label "Arch Linux ARM + KDE Plasma for SM-X810"
 
 if [ "$release" = 1 ]; then
   python3 "$repo/tools/make-merge-zip.py" "$out/all-storage-for-linux-sm-x810.zip"
   (cd "$out" && sha256sum arch-kde-sm-x810.zip all-storage-for-linux-sm-x810.zip | tee SHA256SUMS)
+  echo "Install with: adb shell twrp sideload; adb sideload arch-kde-sm-x810.zip (not from /tmp: docs/REMOVE-ANDROID.md)"
   exit 0
 fi
 

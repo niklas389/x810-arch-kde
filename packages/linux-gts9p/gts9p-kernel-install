@@ -17,6 +17,11 @@
 #  - the image is written synchronously and the partition read back from
 #    storage; if it differs, the saved content is put back.
 #
+# The command line in vendor_boot names the root file system by its label
+# (root=LABEL=...).  If the package's command line asks for another label
+# than the root file system has, the file system and /etc/fstab get the new
+# one before vendor_boot is written, and the old one back if that write fails.
+#
 # Then Linux's saved boot set (what Galaxy Companion's dual-boot switch
 # restores when coming back from Android) gets the same images.  vbmeta and
 # Android's saved set are never touched.
@@ -80,6 +85,26 @@ for part in boot init_boot vendor_boot dtbo; do
 	[ "$(sum_of "$dev")" = "$want" ] || changed="$changed $part"
 done
 
+# vendor_boot header v4: the command line is 2048 bytes at offset 28.
+want_label=$(dd if="$src/vendor_boot.img" bs=1 skip=28 count=2048 2>/dev/null |
+	tr '\0 ' '\n\n' | sed -n 's/^root=LABEL=//p' | head -n 1)
+root_dev=$(findmnt -no SOURCE /)
+have_label=$(blkid -c /dev/null -o value -s LABEL "$root_dev" 2>/dev/null || true)
+set_label() {
+	e2label "$root_dev" "$1" || return 1
+	[ "$(blkid -c /dev/null -o value -s LABEL "$root_dev")" = "$1" ] || return 1
+	sed -i "s|^LABEL=[^[:space:]]*\([[:space:]]\+/[[:space:]]\)|LABEL=$1\1|" /etc/fstab
+	grep -q "^LABEL=$1[[:space:]]\+/[[:space:]]" /etc/fstab
+}
+relabelled=
+if [ -n "$want_label" ] && [ "$have_label" != "$want_label" ]; then
+	[ -n "$have_label" ] && [ -b "$root_dev" ] || fail "cannot read the root file system's label"
+	grep -q "^LABEL=$have_label[[:space:]]\+/[[:space:]]" /etc/fstab || fail "/etc/fstab does not mount / by LABEL=$have_label"
+	set_label "$want_label" || { set_label "$have_label" || true; fail "could not relabel $root_dev"; }
+	relabelled=1
+	log "root file system relabelled $have_label -> $want_label, as the new command line asks"
+fi
+
 if [ -z "$changed" ]; then
 	log "boot partitions already hold $kver"
 else
@@ -97,6 +122,7 @@ else
 	mv "$state/previous.new" "$state/previous"
 	log "previous images of$changed saved in $state/previous"
 
+	written=
 	for part in $changed; do
 		dev=/dev/disk/by-partlabel/$part
 		dd if="$src/$part.img" of="$dev" bs=4M conv=fsync status=none
@@ -104,8 +130,14 @@ else
 		echo 3 > /proc/sys/vm/drop_caches
 		if [ "$(sum_of "$dev")" != "$(expected "$part")" ]; then
 			dd if="$state/previous/$part.img" of="$dev" bs=4M conv=fsync status=none
+			# Partitions written before this one hold the new images; the
+			# label goes back only if vendor_boot still has the old command line.
+			case " $written " in *" vendor_boot "*) ;; *)
+				[ -z "$relabelled" ] || { set_label "$have_label" && log "label $have_label put back"; } ;;
+			esac
 			fail "$part read back wrong after writing; the saved image was put back"
 		fi
+		written="$written $part"
 		log "wrote $part"
 	done
 fi

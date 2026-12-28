@@ -1,7 +1,8 @@
 # Giving the whole storage to Linux
 
-A plan for the final clean install, not done yet. Every write named here still
-needs the owner's yes, partition by partition (docs/SAFETY.md).
+Done on 2026-12-28 (docs/STATUS.md, "Release installation"); what differed from
+this plan is under "As it went". Every write named here needs the owner's yes,
+partition by partition (docs/SAFETY.md).
 
 ## What Linux needs from the Android side
 
@@ -38,11 +39,27 @@ Steps, in TWRP:
     # if it says so: Reboot -> Recovery
     adb push arch-kde-sm-x810.zip /tmp/                # flash, then start the system
 
+## As it went (2026-12-28)
+
+- Give TWRP the install ZIP with `adb shell twrp sideload` and
+  `adb sideload arch-kde-sm-x810.zip`, not from `/tmp`: TWRP's `unzip` holds
+  the whole image in memory, and with the ZIP in `/tmp` as well the recovery's
+  kernel ran out of memory and restarted. The image must stay below what the
+  recovery has free (9.4 GiB); `tools/make-install-zip.sh` refuses a larger one.
+- The storage ZIP wrote the table and the tablet restarted before the ZIP
+  formatted `userdata` (cause not known). Run again it says "Already done";
+  `make_f2fs -g android /dev/block/by-name/userdata` is the step it left out.
+  Until the install ZIP has run, the tablet restarts in a loop when left to
+  start by itself: hold Volume Up + Power for recovery.
+- The display calibration needs Android's `vendor_boot`, which an installation
+  over Linux does not save:
+  `/usr/libexec/gts9p-display-calibration-build --image vendor_boot.img build /var/lib/gts9p-display/panel-natural.icc`
+  as root, with the image from the backup on the laptop.
+
 `tools/twrp/merge-update-binary` checks tablet, disk and table first, writes
 both entries in one go and compares the 33 others. `tools/twrp/test-merge.sh`
 runs it in a virtual machine with the tablet's own table (36 checks passed,
-2026-12-26). NOT run on the tablet, and TWRP's own shell and `sgdisk` are not
-part of the test.
+2026-12-26). On the tablet it ran as far as the table (see above).
 
 There is no way back to One UI without `userdata` and `metadata` being made
 again (Android does that from its recovery) and Android's own boot images.

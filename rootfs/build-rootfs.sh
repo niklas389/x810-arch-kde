@@ -71,7 +71,7 @@ grep -q '^NoExtract = .*usr/bin/tuned-gui ' "$new/etc/pacman.conf"
 # download sandbox is whole: unprivileged user, file system and syscall filter.
 sed -i '/^DisableSandbox\(Filesystem\)\?$/d' "$new/etc/pacman.conf"
 rm -rf "$new/etc/pacman.d/gnupg" # per-machine secret: x810-pacman-init makes it
-echo 'LABEL=UBTS9U_UFS / ext4 defaults 0 1' > "$new/etc/fstab"
+echo 'LABEL=ARCH_X810 / ext4 defaults 0 1' > "$new/etc/fstab"
 echo x810 > "$new/etc/hostname"; ln -sf /usr/share/zoneinfo/Europe/Berlin "$new/etc/localtime"
 sed -i 's/^#\(en_US.UTF-8 UTF-8\|de_DE.UTF-8 UTF-8\)/\1/' "$new/etc/locale.gen"; inroot locale-gen >/dev/null
 echo LANG=en_US.UTF-8 > "$new/etc/locale.conf"; echo KEYMAP=de > "$new/etc/vconsole.conf"

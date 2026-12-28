@@ -8,7 +8,11 @@ inroot() { chroot "$new" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 "$@"; }
 [ -x "$new/usr/lib/systemd/systemd" ] || err "no systemd where the initramfs expects it"
 k=("$new"/usr/lib/modules/*/); [ ${#k[@]} = 1 ] || err "expected one kernel, got ${k[*]}"
 (cd "${k[0]}/android" && sha256sum --quiet -c SHA256SUMS) || err "boot set hashes"
-grep -q '^LABEL=UBTS9U_UFS / ext4' "$new/etc/fstab" || err fstab
+grep -q '^LABEL=ARCH_X810 / ext4' "$new/etc/fstab" || err fstab
+# The kernel's command line, the image (tools/make-install-zip.sh) and the
+# first boot's grow of the file system name the same label.
+grep -q '^ufs_label=ARCH_X810$' "$new/usr/libexec/ubuntu-gts9u-grow-rootfs" || err "grow-rootfs label"
+[ "$(dd if="${k[0]}/android/vendor_boot.img" bs=1 skip=28 count=2048 2>/dev/null | tr '\0 ' '\n\n' | sed -n 's/^root=LABEL=//p')" = ARCH_X810 ] || err "root label on the kernel command line"
 while read -r u; do [ -e "$new/usr/lib/systemd/system/$u" ] || err "preset unit missing: $u"
 done < <(sed -n 's/^enable //p' "$new"/usr/lib/systemd/system-preset/80-gts9p*.preset)
 # Every binary of the repackaged Fedora builds must link against Arch.

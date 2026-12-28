@@ -3,7 +3,7 @@
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=gts9p-device
 pkgver=1.0.982
-pkgrel=17
+pkgrel=18
 pkgdesc="Services, audio, power, GPS and firmware provisioning for the Galaxy Tab S9+ Wi-Fi on Arch"
 arch=('aarch64')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
@@ -86,6 +86,10 @@ package() {
     usr/lib/systemd/system/ubuntu-gts9u-chromium-desktops.{service,path} \
     usr/libexec/ubuntu-gts9u-root-{accept,maintenance} \
     usr/libexec/ubuntu-gts9u-{enable-extension,extension-failure,chromium-launchers,chromium-desktops}
+  # The first boot grows the root file system if it has the label of the
+  # image (tools/make-install-zip.sh, linux-gts9p's cmdline.txt).
+  sed -i 's/^ufs_label=UBTS9U_UFS$/ufs_label=ARCH_X810/' usr/libexec/ubuntu-gts9u-grow-rootfs
+  grep -qx 'ufs_label=ARCH_X810' usr/libexec/ubuntu-gts9u-grow-rootfs
   # The power key daemon only talks to Mutter/gnome-session: leave the key to
   # PowerDevil and logind.
   rm -f usr/lib/systemd/logind.conf.d/10-gts9u-powerkey.conf \

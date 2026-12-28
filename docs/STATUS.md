@@ -2721,8 +2721,33 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
 - NOT checked yet on this installation: fingerprint enrolment and unlock
   (the owner enrols again), sound, cameras, sleep and its drain, USB,
   the monitor, the colour profile on the screen.
-- The installer's messages still say "Ubuntu" (upstream's script; what it
-  writes is this image).
+- The installer's messages said "Ubuntu" (upstream's script; what it wrote
+  is this image). `tools/make-install-zip.sh` now makes them say "Linux",
+  refuses an image over 8800 MiB and prints the sideload commands; the
+  packing of a ZIP with these changes has NOT been run yet.
+- After the install, the same day:
+  - Removed with pacman on the owner's word, and from `rootfs/packages.txt`:
+    Kate (with KWrite), Marble Maps, Haruna; mpv, Phonon and the VLC
+    libraries went with them as their dependencies. No player in the image
+    decodes video files with the hardware now (Firefox for H.264 and Qt
+    programs still do); `/etc/mpv/mpv.conf` and Haruna's settings stay for
+    whoever installs them again.
+  - The root file system's label is `ARCH_X810` instead of upstream's
+    `UBTS9U_UFS` (linux-gts9p 7.4.0-18, gts9p-device 1.0.982-18): the
+    kernel's command line, `/etc/fstab`, the image, the installer and the
+    first boot's grow name it. `gts9p-kernel-install` now reads the label
+    the package's command line asks for and gives it to the root file
+    system and `/etc/fstab` before it writes `vendor_boot`, and puts the old
+    one back if that write fails. On the tablet (owner's yes for the write
+    of `vendor_boot` and the restart): relabelled, the label read back from
+    storage, `vendor_boot` equal to the new image, `boot`, `init_boot` and
+    `dtbo` unchanged; after the restart the system runs from
+    `LABEL=ARCH_X810` with no failed unit. The way back after a failed
+    write was NOT exercised.
+  - The image is rebuilt with both packages and the shorter list and
+    `rootfs/check-rootfs.sh` passes (it now also compares the label in
+    `/etc/fstab`, in the grow script and on the command line inside
+    `vendor_boot.img`).
 - From here on every partition write and every start of recovery or
   Download Mode is asked for again: the permission for the test system
   ended with this install.

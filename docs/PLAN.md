@@ -10,7 +10,8 @@
 3. **Installer**: reuse upstream's TWRP ZIP scripts (`configs/twrp/`). They save
    Android's boot images, check sizes and read every write back. Put our root
    filesystem in the ZIP and add user creation (SDDM autologin, no keyboard).
-   Requires ext4 label `UBTS9U_UFS` on partition `linuxroot`.
+   Requires the ext4 label of the kernel's command line on partition `linuxroot`
+   (`ARCH_X810`; upstream's `UBTS9U_UFS` until linux-gts9p 7.4.0-17).
 4. **First boot**: SSH in over USB/Wi-Fi, collect logs, go through the hardware list.
 5. **KDE gaps**: fingerprint on the lock screen, auto-brightness, flashlight, S Pen dock.
 6. **Own kernel build**: hardware video decode (from x810-fedroid), then charging.
