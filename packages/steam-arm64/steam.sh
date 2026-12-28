@@ -23,11 +23,23 @@ note() {	# the message on the terminal and, in a desktop session, in a window
 	[ -z "${DISPLAY-}${WAYLAND_DISPLAY-}" ] || zenity --error --title=Steam --text="$*" 2>/dev/null || true
 }
 
-# The client and its scripts reach the Steam folder through these links.
+# The client and what it starts reach the Steam folder through these links,
+# which Valve's steam.sh makes on x86: a game is started with
+# ~/.steam/sdkarm64/steam-launch-wrapper.  The x86 folders of bin32 and bin64
+# need not exist.
 mkdir -p "$HOME/.steam" "$data/logs" || { note "cannot create $data"; exit 1; }
-for link in steam root; do
-	[ -e "$HOME/.steam/$link" ] || ln -sfn "$data" "$HOME/.steam/$link"
-done
+while read -r link folder; do
+	ln -sfn "$data${folder:+/$folder}" "$HOME/.steam/$link"
+done <<'LINKS'
+steam
+root
+sdk32 linux32
+sdk64 linux64
+sdkarm64 linuxarm64
+bin32 ubuntu12_32
+bin64 ubuntu12_64
+binarm64 steamrtarm64
+LINKS
 
 if [ ! -x "$client/steam" ]; then
 	if [ -n "${DISPLAY-}${WAYLAND_DISPLAY-}" ] && command -v zenity >/dev/null; then

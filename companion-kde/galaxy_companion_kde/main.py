@@ -16,6 +16,7 @@ from .actions_bridge import ActionsBridge
 from .app_bridge import AppBridge
 from .battery_bridge import BatteryBridge
 from .developer_bridge import DeveloperBridge
+from .display_bridge import DisplayBridge
 from .dualboot_bridge import DualbootBridge
 from .fingerprint_bridge import FingerprintBridge
 from .hardware_service import HardwareService
@@ -85,6 +86,7 @@ def main(argv):
         "CoverKeyboard": KeyboardBridge(hardware, settings, application),
         "Sound": SoundBridge(application),
         "SpeakerProtection": SpeakerProtectionBridge(application),
+        "Display": DisplayBridge(application),
         "System": SystemBridge(application),
         "Dualboot": DualbootBridge(application),
         "Fingerprint": FingerprintBridge(application),

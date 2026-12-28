@@ -21,7 +21,9 @@ from tests.fake_tablet import (FakeBoot, FakeFingerprintManager, FakeHardwareCli
                                FakeTablet, application, pause, sensor_stream, settle, wait_for,
                                wait_until)
 from tests import upstream_source
+from tests.test_display import FakeBrightness, FakeColour
 from tests.test_hardware import DOCKED
+from tests.test_system import FakeTorchService
 
 from galaxy_companion import boot_core
 from galaxy_companion import device
@@ -33,6 +35,7 @@ from galaxy_companion_kde.actions_bridge import BREEZE_ICONS, ActionsBridge
 from galaxy_companion_kde.app_bridge import AppBridge
 from galaxy_companion_kde.battery_bridge import BatteryBridge
 from galaxy_companion_kde.developer_bridge import DeveloperBridge
+from galaxy_companion_kde.display_bridge import DisplayBridge
 from galaxy_companion_kde.dualboot_bridge import DualbootBridge
 from galaxy_companion_kde.fingerprint_bridge import FingerprintBridge
 from galaxy_companion_kde.hardware_service import HardwareService
@@ -62,7 +65,7 @@ class Pages(unittest.TestCase):
     def test_tab_s9_plus_pages_in_upstream_order(self):
         with FakeTablet():
             names = [page.name for page in pages.available(device.current())]
-        self.assertEqual(names, ["home", "pen", "keyboard", "sound", "system", "dualboot",
+        self.assertEqual(names, ["home", "pen", "keyboard", "sound", "display", "system", "dualboot",
                                  "fingerprint", "battery", "sensors", "developer"])
 
     def test_no_dual_boot_page_without_a_saved_android(self):
@@ -209,6 +212,9 @@ class Window(unittest.TestCase):
         cls.fingerprint = FingerprintBridge(app, manager=FakeFingerprintManager)
         cls.sensors = SensorsBridge(app, stream=sensor_stream, light=FakeLight)
         cls.pen = PenBridge(hardware, settings, app)
+        cls.brightness = FakeBrightness()
+        cls.display = DisplayBridge(app, privileged=cls.tablet.privileged, colour=FakeColour(),
+                                    brightness=cls.brightness)
         main.register({
             "App": cls.app_bridge,
             "Preferences": SettingsBridge(settings, app),
@@ -223,7 +229,11 @@ class Window(unittest.TestCase):
             "CoverKeyboard": KeyboardBridge(hardware, settings, app),
             "Sound": SoundBridge(app, applier=lambda gains: True),
             "SpeakerProtection": cls.speakers,
-            "System": SystemBridge(app, privileged=cls.tablet.privileged),
+            "Display": cls.display,
+            # Without this the bridge would talk to a session service that is
+            # really running, and light the torch of the tablet the tests run on.
+            "System": SystemBridge(app, privileged=cls.tablet.privileged,
+                                   api=FakeTorchService(False)),
             "Dualboot": cls.dualboot,
             "Fingerprint": cls.fingerprint,
             "Battery": cls.battery,
@@ -437,6 +447,29 @@ class Window(unittest.TestCase):
         self.assertEqual(self.settings.get_string("key-fn-f1"), "app")
         self.settings.reset("key-fn-f1")
         self.settings.reset("action-targets")
+        self.assert_no_messages()
+
+    def test_forgetting_the_learned_brightness(self):
+        self.brightness.factor = 1.5
+        self.show("display")
+        self.assertTrue(self.shown("Learned from your changes: 50 % brighter than the built-in levels."))
+        self.tap(self.control("Forget the learned brightness"))
+        self.assertEqual(self.brightness.factor, 1.0)
+        self.assertTrue(self.shown("Nothing learned: the built-in levels are in use."))
+        self.assertFalse(self.control("Forget the learned brightness").property("enabled"))
+        self.assert_no_messages()
+
+    def test_double_tap_to_wake_is_with_the_touchscreen(self):
+        self.show("display")
+        self.assertTrue(self.shown("Increased touch sensitivity"))
+        self.tap(self.control("Double tap to wake"))
+        self.assertEqual(self.tablet.helper_runs[-1], ["charge-limit", "double-tap", "on"])
+        self.assertTrue(wait_until(lambda: self.battery.settings["doubleTap"]))
+        self.show("battery")
+        self.assertFalse(self.shown("Double tap to wake"))
+        self.show("display")
+        self.tap(self.control("Double tap to wake"))
+        self.assertTrue(wait_until(lambda: not self.battery.settings["doubleTap"]))
         self.assert_no_messages()
 
     def test_the_torch_switch_lights_the_led(self):

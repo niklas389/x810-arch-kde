@@ -5,11 +5,15 @@
     gts9p-auto-brightness run       the session service
     gts9p-auto-brightness status    prints on or off
     gts9p-auto-brightness on|off    the user's choice, kept in ~/.config
+    gts9p-auto-brightness gain      prints the factor learned from the user (1.00: none)
+    gts9p-auto-brightness reset     forgets it: the curve as it is built in
 
 Plasma has no automatic brightness.  The light level comes from
 iio-sensor-proxy, the brightness is set through PowerDevil's
 org.kde.ScreenBrightness, which names the client behind every change: a
-change that is not ours is the user's and moves the whole curve to it.
+change that is not ours is the user's and moves the whole curve to it (one
+factor, kept in ~/.local/state; `reset` removes it, and the running service
+follows the file).
 PowerDevil dims an idle screen by a factor on top of this brightness and
 without a change signal, so the two do not meet.
 
@@ -138,6 +142,13 @@ def save_gain(gain, path=STATE):
     os.replace(path + ".new", path)
 
 
+def reset_gain(path=STATE):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
 # --- the service ----------------------------------------------------------------
 
 DEBUG = bool(os.environ.get("GTS9P_AUTO_BRIGHTNESS_DEBUG"))
@@ -194,6 +205,10 @@ class Service:
         self.config = Gio.File.new_for_path(CONFIG)
         self.monitor = self.config.monitor_file(Gio.FileMonitorFlags.NONE, None)
         self.monitor.connect("changed", lambda *_a: self._apply_choice())
+        os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        self.state = Gio.File.new_for_path(STATE)
+        self.state_monitor = self.state.monitor_file(Gio.FileMonitorFlags.NONE, None)
+        self.state_monitor.connect("changed", lambda *_a: self._apply_gain())
         self._apply_choice()
         GLib.timeout_add(TICK_MS, self._tick)
 
@@ -208,6 +223,18 @@ class Service:
         else:
             self.target = None
             self._release()
+
+    def _apply_gain(self):
+        """The kept factor changed under us: `reset` removed it.  What we save
+        ourselves reads back as the factor we have."""
+        gain = load_gain()
+        if abs(gain - self.gain) < 0.001:
+            return
+        log(f"factor {self.gain:.2f} -> {gain:.2f}")
+        self.gain, self.target = gain, None
+        self.wish.reset()
+        # as after a wake: the level for this light at once
+        self.quiet_until, self.fresh = 0.0, True
 
     def _sensor_owner(self):
         self.claimed = False
@@ -418,6 +445,10 @@ def main(argv):
         print("on" if enabled() else "off")
     elif command in ("on", "off"):
         set_enabled(command == "on")
+    elif command == "gain":
+        print(f"{load_gain():.2f}")
+    elif command == "reset":
+        reset_gain()
     else:
         print(__doc__.strip(), file=sys.stderr)
         return 2

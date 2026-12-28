@@ -2772,6 +2772,44 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
     the library and store, touch and the on-screen keyboard in the client,
     any game, Valve's Proton for ARM64, Valve's FEX tool, and whether the
     FEX tool picks up `/usr/share/guestos/fex-mesa` on this system.
+  - Steam, first game (same day, on the tablet). The owner signed in and
+    installed Age of Empires II (2013), a Windows title; Steam chose Proton
+    Experimental (x86) on Valve's FEX tool in Steam Linux Runtime 4.0. The
+    first two starts ended at once with status 127: Steam starts a game
+    with `~/.steam/sdkarm64/steam-launch-wrapper`, a link that Valve's
+    `steam.sh` makes on x86 and the launcher did not. `steam-arm64` -3
+    makes the links (`sdkarm64`, `binarm64`, `sdk32`, `sdk64`, `bin32`,
+    `bin64`). With them the game's processes run (wineserver, FEX), the
+    runtime container reports a graphics provider and Turnip prints its
+    start-up lines; owner: the game came up after a while. NOT judged:
+    speed, sound, touch in the game; Proton for ARM64 and an x86 Linux
+    title are not tried.
+  - Companion 0.4.0: a page of its own, "Display & touch", takes
+    automatic brightness, the screen colours and increased touch
+    sensitivity from System and double tap to wake from Battery, and has
+    a new button that forgets the brightness the service learned
+    (`gts9p-device` -19: `gts9p-auto-brightness gain` and `reset`; the
+    running service follows the kept file). The 169 tests pass (run on the
+    tablet, no screen). On the tablet the service logged the reset and the
+    restore of the kept factor, which stood at its upper limit, 5.00, and
+    was left as the owner had it. The page itself is NOT yet seen by the
+    owner. One test had reached the session service that really runs on
+    the tablet and switched the torch on (found by the failing test,
+    switched off again): the window test now gets a stand-in.
+  - Rounded corners at Plasma's default scale of 2.15 (owner: they look wrong):
+    the masks were about 13 panel pixels instead of 20 and
+    the right and bottom ones ended 2 to 3 pixels before the edge. Qt
+    gives the next whole number (3) as the screen's scale, a surface
+    anchored to the right or bottom is placed on whole logical pixels, and
+    Qt Quick's software renderer puts items on whole logical pixels too.
+    `gts9p-screen-corners` -7 works the scale out from the panel's pixels,
+    anchors every mask at the top left with margins that are whole panel
+    pixels, and paints the corner. On a screenshot of the tablet all four
+    masks are the 20 pixel rounding, at the edges; compared pixel by pixel
+    with the ideal mask where the wallpaper allows it (top left, top
+    right, bottom right). NOT yet judged by the owner on the panel. Seen
+    on the way and not ours: at this scale the rightmost pixel column of a
+    screenshot is black, with and without the masks.
 - From here on every partition write and every start of recovery or
   Download Mode is asked for again: the permission for the test system
   ended with this install.

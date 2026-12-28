@@ -33,3 +33,15 @@ class AutoBrightness:
     def set_enabled(self, wanted):
         """None, or why the choice was not kept."""
         return self._call("on" if wanted else "off")[1]
+
+    def gain(self):
+        """The factor the service learned from brightness set by hand: 1.0
+        while it has learned none, and for a command that does not say."""
+        try:
+            return float(self._call("gain")[0])
+        except ValueError:
+            return 1.0
+
+    def reset(self):
+        """Forgets that factor.  None, or why not."""
+        return self._call("reset")[1]

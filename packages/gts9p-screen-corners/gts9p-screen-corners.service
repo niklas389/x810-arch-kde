@@ -5,15 +5,16 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-# Radius in panel pixels and the output to round.  To change them:
+# Radius in panel pixels, the output to round and the pixels of its mode
+# (from which the program works out Plasma's scale).  To change them:
 #   systemctl --user edit gts9p-screen-corners.service
 # To switch the corners off:
 #   systemctl --user mask --now gts9p-screen-corners.service
-Environment=RADIUS=20 OUTPUT=DSI-1
+Environment=RADIUS=20 OUTPUT=DSI-1 PANEL=2800x1752
 Environment=QT_QPA_PLATFORM=wayland
 # The masks never change: draw them without the GPU.
 Environment=QT_QUICK_BACKEND=software
-ExecStart=/usr/bin/qml6 /usr/share/gts9p-screen-corners/screen-corners.qml -- ${RADIUS} ${OUTPUT}
+ExecStart=/usr/bin/qml6 /usr/share/gts9p-screen-corners/screen-corners.qml -- ${RADIUS} ${OUTPUT} ${PANEL}
 # always: when the built-in screen goes away (a monitor as the only display)
 # the masks close and Qt ends the program normally; started again it waits
 # without windows and draws the masks when the screen is back.

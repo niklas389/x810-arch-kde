@@ -182,6 +182,14 @@ Kirigami.ApplicationWindow {
     }
 
     Connections {
+        target: Display
+
+        function onChangeFailed(message) {
+            root.showPassiveNotification(message, "long");
+        }
+    }
+
+    Connections {
         target: Dualboot
 
         function onFailed(message) {

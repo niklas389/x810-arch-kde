@@ -121,22 +121,13 @@ FormCard.FormCardPage {
         title: App.tr("Sleep")
     }
 
+    // Double tap to wake is on Display & touch.
     FormCard.FormCard {
         id: sleepCard
 
-        visible: Battery.features.doubleTap || Battery.features.wifiSleep
+        visible: Battery.features.wifiSleep
 
         FormCard.FormSwitchDelegate {
-            visible: Battery.features.doubleTap
-            icon.name: "input-touchscreen-symbolic"
-            text: App.tr("Double tap to wake")
-            description: App.tr("Wake the tablet with a double tap on the screen. The touchscreen stays on in a low-power mode while asleep, which uses some battery.")
-            checked: Battery.settings.doubleTap
-            onToggled: Battery.setDoubleTap(checked)
-        }
-
-        FormCard.FormSwitchDelegate {
-            visible: Battery.features.wifiSleep
             icon.name: "network-wireless-symbolic"
             text: App.tr("Stay connected to Wi-Fi while asleep")
             // Our own text: upstream has no translation for it.

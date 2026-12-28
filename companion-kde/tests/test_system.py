@@ -31,42 +31,6 @@ class FakeTorchService:
         done(self.error)
 
 
-class FakeColour:
-    """display_colour.DisplayColour without KWin."""
-
-    def __init__(self, present=True):
-        self.present, self.on, self.error = present, False, None
-
-    def available(self):
-        return self.present
-
-    def natural(self):
-        return self.on
-
-    def set_natural(self, wanted):
-        if self.error is None:
-            self.on = wanted
-        return self.error
-
-
-class FakeBrightness:
-    """auto_brightness.AutoBrightness without the command."""
-
-    def __init__(self, present=True):
-        self.present, self.on, self.error = present, True, None
-
-    def available(self):
-        return self.present
-
-    def enabled(self):
-        return self.on
-
-    def set_enabled(self, wanted):
-        if self.error is None:
-            self.on = wanted
-        return self.error
-
-
 class System(unittest.TestCase):
     def setUp(self):
         application()
@@ -77,59 +41,15 @@ class System(unittest.TestCase):
 
     def bridge(self, service_running=False):
         self.service = FakeTorchService(service_running)
-        self.colour = getattr(self, "colour", None) or FakeColour()
-        self.brightness = getattr(self, "brightness", None) or FakeBrightness()
-        bridge = SystemBridge(privileged=self.tablet.privileged, api=self.service,
-                              colour=self.colour, brightness=self.brightness)
+        bridge = SystemBridge(privileged=self.tablet.privileged, api=self.service)
         bridge.changeFailed.connect(self.failures.append)
         bridge.sync()
         return bridge
 
-    def test_screen_colours_follow_kwin(self):
-        bridge = self.bridge()
-        self.assertTrue(bridge.features["displayColour"])
-        self.assertFalse(bridge.naturalColours)
-        bridge.setNaturalColours(True)
-        self.assertTrue(self.colour.on and bridge.naturalColours)
-        self.colour.on = False              # changed in System Settings
-        bridge.sync()
-        self.assertFalse(bridge.naturalColours)
-        self.colour.error = "no such output"
-        bridge.setNaturalColours(True)
-        self.assertFalse(bridge.naturalColours)
-        self.assertEqual(self.failures, ["no such output"])
-
-    def test_automatic_brightness_follows_the_service_choice(self):
-        bridge = self.bridge()
-        self.assertTrue(bridge.features["autoBrightness"] and bridge.autoBrightness)
-        bridge.setAutoBrightness(False)
-        self.assertFalse(self.brightness.on or bridge.autoBrightness)
-        self.brightness.on = True           # gts9p-auto-brightness on, in a terminal
-        bridge.sync()
-        self.assertTrue(bridge.autoBrightness)
-        self.brightness.error = "read-only file system"
-        bridge.setAutoBrightness(False)
-        self.assertTrue(bridge.autoBrightness)
-        self.assertEqual(self.failures, ["read-only file system"])
-
-    def test_no_automatic_brightness_without_the_service(self):
-        self.brightness = FakeBrightness(present=False)
-        bridge = self.bridge()
-        self.assertFalse(bridge.features["autoBrightness"])
-        bridge.setAutoBrightness(False)
-        self.assertTrue(self.brightness.on)
-
-    def test_no_screen_colours_without_the_profile(self):
-        self.colour = FakeColour(present=False)
-        bridge = self.bridge()
-        self.assertFalse(bridge.features["displayColour"])
-        bridge.setNaturalColours(True)
-        self.assertFalse(self.colour.on)
-
     def test_features(self):
         features = self.bridge().features
         self.assertTrue(features["flashlight"] and features["usbData"])
-        self.assertTrue(features["touchSensitivity"])
+        self.assertNotIn("touchSensitivity", features)   # on Display & touch
         self.assertEqual(len(features["buttons"]), 6)
 
     def test_torch_without_the_service_writes_the_led(self):
@@ -184,25 +104,6 @@ class System(unittest.TestCase):
         self.assertEqual(bridge.usbData, {"enabled": False, "busy": False})
         bridge.setUsbData(False)  # already so
         self.assertEqual(len(self.tablet.helper_runs), 1)
-
-    def test_touch_sensitivity_runs_the_battery_helper(self):
-        bridge = self.bridge()
-        self.assertEqual(bridge.touchSensitivity, {"enabled": False, "busy": False})
-        bridge.setTouchSensitivity(True)
-        self.assertEqual(bridge.touchSensitivity, {"enabled": True, "busy": True})
-        self.assertEqual(self.tablet.helper_runs, [["charge-limit", "touch-sensitivity", "on"]])
-        settle()
-        self.assertEqual(bridge.touchSensitivity, {"enabled": True, "busy": False})
-        bridge.setTouchSensitivity(True)  # already so
-        self.assertEqual(len(self.tablet.helper_runs), 1)
-
-    def test_a_refused_touch_sensitivity_change_goes_back(self):
-        bridge = self.bridge()
-        self.tablet.helper_failure = Refused("not authorized")
-        bridge.setTouchSensitivity(True)
-        settle()
-        self.assertEqual(bridge.touchSensitivity, {"enabled": False, "busy": False})
-        self.assertEqual(self.failures, [])
 
     def test_a_dismissed_prompt_puts_the_switch_back_silently(self):
         bridge = self.bridge()

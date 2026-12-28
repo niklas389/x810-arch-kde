@@ -1,25 +1,21 @@
 # SPDX-License-Identifier: MIT
-"""System: the torch, what the hardware buttons do, touch sensitivity and USB
-data (upstream's flashlight_page.py and the System page of its window.py),
-and the screen's colours, which upstream does not have."""
+"""System: the torch, what the hardware buttons do and USB data (upstream's
+flashlight_page.py and the System page of its window.py).  That page's touch
+sensitivity is on Display & touch (display_bridge.py)."""
 import time
 
 from gi.repository import GLib
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
-from galaxy_companion import device, flashlight, touch_sensitivity, usb_data
+from galaxy_companion import device, flashlight, usb_data
 from galaxy_companion.hardware import ApiInterface
 
-from .auto_brightness import AutoBrightness
-from .display_colour import DisplayColour
 from .helper import Refused, run_privileged
 from .i18n import _
 
 # While the slider is dragged it stays where the finger is and does not
 # follow the replies to its own earlier positions.
 SLIDER_HOLD_SECONDS = 0.5
-# Upstream's battery helper keeps this choice too and applies it at boot.
-TOUCH_HELPER = "/usr/libexec/galaxy-companion-charge-limit"
 
 
 def buttons():
@@ -42,26 +38,14 @@ def buttons():
 class SystemBridge(QObject):
     flashlightChanged = Signal()
     usbDataChanged = Signal()
-    touchSensitivityChanged = Signal()
-    displayColourChanged = Signal()
-    autoBrightnessChanged = Signal()
     changeFailed = Signal(str)
 
-    def __init__(self, parent=None, privileged=run_privileged, api=None, colour=None,
-                 brightness=None):
+    def __init__(self, parent=None, privileged=run_privileged, api=None):
         super().__init__(parent)
         self._privileged = privileged
-        self._colour = colour if colour is not None else DisplayColour()
-        self._natural = False
-        self._brightness = brightness if brightness is not None else AutoBrightness()
-        self._auto_brightness = False
         has_flashlight = device.current().has("flashlight") and flashlight.available()
         self._features = {"flashlight": has_flashlight, "usbData": usb_data.available(),
-                          "touchSensitivity": touch_sensitivity.available(), "buttons": buttons(),
-                          "displayColour": self._colour.available(),
-                          "autoBrightness": self._brightness.available()}
-        self._touch = {"enabled": touch_sensitivity.available() and touch_sensitivity.enabled(),
-                       "busy": False}
+                          "buttons": buttons()}
         self._flashlight = {"on": False, "level": flashlight.DEFAULT_LEVEL}
         self._moved_at = 0.0
         self._usb_data = {"enabled": usb_data.enabled(), "busy": False}
@@ -84,55 +68,12 @@ class SystemBridge(QObject):
     def usbData(self):
         return self._usb_data
 
-    @Property("QVariantMap", notify=touchSensitivityChanged)
-    def touchSensitivity(self):
-        return self._touch
-
     @Slot()
     def sync(self):
         """The page is shown: nothing announces a change made elsewhere."""
         self.syncFlashlight()
-        if touch_sensitivity.available() and not self._touch["busy"]:
-            self._touch = {"enabled": touch_sensitivity.enabled(), "busy": False}
-            self.touchSensitivityChanged.emit()
         self._usb_data = {**self._usb_data, "enabled": usb_data.enabled()}
         self.usbDataChanged.emit()
-        if self._features["displayColour"]:
-            self._natural = self._colour.natural()
-            self.displayColourChanged.emit()
-        if self._features["autoBrightness"]:
-            self._auto_brightness = self._brightness.enabled()
-            self.autoBrightnessChanged.emit()
-
-    @Property(bool, notify=autoBrightnessChanged)
-    def autoBrightness(self):
-        return self._auto_brightness
-
-    @Slot(bool)
-    def setAutoBrightness(self, wanted):
-        if not self._features["autoBrightness"] or wanted == self._auto_brightness:
-            return
-        reason = self._brightness.set_enabled(wanted)
-        # Whatever happened: show what the service will read.
-        self._auto_brightness = self._brightness.enabled()
-        self.autoBrightnessChanged.emit()
-        if reason is not None:
-            self.changeFailed.emit(reason)
-
-    @Property(bool, notify=displayColourChanged)
-    def naturalColours(self):
-        return self._natural
-
-    @Slot(bool)
-    def setNaturalColours(self, wanted):
-        if not self._features["displayColour"] or wanted == self._natural:
-            return
-        reason = self._colour.set_natural(wanted)
-        # Whatever happened: show what KWin has now.
-        self._natural = self._colour.natural()
-        self.displayColourChanged.emit()
-        if reason is not None:
-            self.changeFailed.emit(reason)
 
     @Slot()
     def syncFlashlight(self):
@@ -189,20 +130,3 @@ class SystemBridge(QObject):
                 self.changeFailed.emit(reason)
 
         self._privileged(self, [usb_data.HELPER, "on" if wanted else "off"], done)
-
-    @Slot(bool)
-    def setTouchSensitivity(self, wanted):
-        if not touch_sensitivity.available() or self._touch["busy"] or wanted == touch_sensitivity.enabled():
-            return
-        self._touch = {"enabled": wanted, "busy": True}
-        self.touchSensitivityChanged.emit()
-
-        def done(reason):
-            # Whatever happened, a dismissed prompt included: show the truth.
-            self._touch = {"enabled": touch_sensitivity.enabled(), "busy": False}
-            self.touchSensitivityChanged.emit()
-            if reason is not None and not isinstance(reason, Refused):
-                self.changeFailed.emit(reason)
-
-        self._privileged(self, [TOUCH_HELPER, "touch-sensitivity", "on" if wanted else "off"],
-                         done)

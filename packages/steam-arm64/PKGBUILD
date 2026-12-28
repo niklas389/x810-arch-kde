@@ -18,7 +18,7 @@
 pkgname=steam-arm64
 _launcher=1.0.0.85
 pkgver=$_launcher
-pkgrel=2
+pkgrel=3
 pkgdesc="Valve's Steam client for ARM64 (launcher; the client is downloaded at first start)"
 arch=('aarch64')
 url='https://store.steampowered.com/'

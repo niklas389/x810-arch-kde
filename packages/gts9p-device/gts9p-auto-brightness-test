@@ -6,7 +6,9 @@
 """
 import importlib.machinery
 import importlib.util
+import os
 import sys
+import tempfile
 import unittest
 
 loader = importlib.machinery.SourceFileLoader("auto_brightness", sys.argv.pop(1))
@@ -80,6 +82,30 @@ class Changes(unittest.TestCase):
         self.assertEqual(ab.smooth(100.0, 200.0, 0.0), 100.0)
         self.assertAlmostEqual(ab.smooth(100.0, 200.0, ab.SMOOTH_SECONDS), 163.2, places=1)
         self.assertAlmostEqual(ab.smooth(100.0, 200.0, 3600.0), 200.0)
+
+
+class Kept(unittest.TestCase):
+    def test_the_factor_is_kept_and_reset_forgets_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "state", "gain.json")
+            self.assertEqual(ab.load_gain(path), 1.0)
+            ab.save_gain(1.2345678, path)
+            self.assertAlmostEqual(ab.load_gain(path), 1.2346)
+            self.assertEqual(os.listdir(os.path.dirname(path)), ["gain.json"])
+            ab.reset_gain(path)
+            self.assertEqual(ab.load_gain(path), 1.0)
+            ab.reset_gain(path)     # nothing to forget is not an error
+
+    def test_a_kept_factor_outside_the_range_is_brought_into_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "gain.json")
+            for written, read in ((99, ab.GAIN_RANGE[1]), (0, ab.GAIN_RANGE[0])):
+                with open(path, "w", encoding="utf-8") as state:
+                    state.write('{"gain": %s}' % written)
+                self.assertEqual(ab.load_gain(path), read)
+            with open(path, "w", encoding="utf-8") as state:
+                state.write("not json")
+            self.assertEqual(ab.load_gain(path), 1.0)
 
 
 if __name__ == "__main__":

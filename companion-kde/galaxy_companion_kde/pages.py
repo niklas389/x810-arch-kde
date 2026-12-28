@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The pages of the window: upstream's, in upstream's order, each under the
-condition upstream's window (galaxy_companion/window.py, _build) gives it.
+condition upstream's window (galaxy_companion/window.py, _build) gives it,
+and one of our own, Display & touch.
 
 Not here: upstream's GNOME page, which lists GNOME Shell extensions.  The
 pages without a QML file belong to hardware or systems the Arch image for the
@@ -19,6 +20,7 @@ from galaxy_companion import sleep_mode
 from galaxy_companion import subsystems
 from galaxy_companion import update_bundle
 
+from . import display_bridge
 from .i18n import _
 
 
@@ -63,6 +65,9 @@ def available(device):
          Page("keyboard", _("Cover keyboard"), "input-keyboard-symbolic", "KeyboardPage.qml")),
         (equalizer.available() or has("haptics"),
          Page("sound", _("Sound & vibration"), "audio-speakers-symbolic", "SoundPage.qml")),
+        # Ours: upstream has touch sensitivity on System and nothing for the screen.
+        (display_bridge.available(),
+         Page("display", "Display & touch", "video-display-symbolic", "DisplayPage.qml")),
         (True, Page("system", _("System"), "preferences-system-symbolic", "SystemPage.qml")),
         (has("notification-led"), Page("led", "LED", "galaxy-companion-led-symbolic")),
         (boot_sets.available() and _android_saved(),

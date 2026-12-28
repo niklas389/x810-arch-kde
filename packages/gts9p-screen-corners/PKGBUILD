@@ -3,7 +3,7 @@
 # masks on the compositor's overlay layer, drawn by a small QML program.
 pkgname=gts9p-screen-corners
 pkgver=0.1.0
-pkgrel=6
+pkgrel=7
 pkgdesc="Rounded corners for the Galaxy Tab S9+ screen under Plasma"
 arch=('any')
 url='https://github.com/niklas389/x810-arch-kde'
