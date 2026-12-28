@@ -7,6 +7,17 @@
     keeps its cursor: the circle follows tablet tools only, and the cursor is
     hidden only from the pen's coming near until it has left.
 
+    Size and colour can be set in kwinrc, in logical pixels:
+
+        [Effect-gts9p_pen_circle]
+        Radius=3.5
+        LineWidth=0.8
+        Color=#8c8c8c
+        Opacity=0.9
+
+    and are read again on
+        qdbus6 org.kde.KWin /Effects reconfigureEffect gts9p_pen_circle
+
     The drawing follows KWin's own mouseclick effect.
 */
 
@@ -20,19 +31,20 @@
 #include "opengl/glshadermanager.h"
 #include "opengl/glvertexbuffer.h"
 
+#include <KConfigGroup>
+#include <KSharedConfig>
+
+#include <QColor>
 #include <QList>
 #include <QVector2D>
 #include <QVector4D>
 
+#include <algorithm>
 #include <cmath>
 
 namespace KWin
 {
 
-// In logical pixels.
-static const qreal RADIUS = 6.0;
-static const qreal LINE = 1.3;
-static const qreal SHADE = 0.9; // a darker rim on both sides, for light backgrounds
 static const int SEGMENTS = 48;
 
 class PenCursorEffect : public Effect
@@ -43,6 +55,7 @@ public:
     PenCursorEffect();
     ~PenCursorEffect() override;
 
+    void reconfigure(ReconfigureFlags flags) override;
     bool paintScreen(const RenderTarget &renderTarget, const RenderViewport &viewport, int mask, const Region &deviceRegion, LogicalOutput *screen) override;
     bool isActive() const override;
 
@@ -62,10 +75,14 @@ private:
     bool m_down = false; // its tip is on the screen
     bool m_test = false; // say once that the circle was drawn
     QPointF m_position;
+    qreal m_radius = 3.5; // logical pixels, to the middle of the line
+    qreal m_line = 0.8;
+    QVector4D m_color; // with the alpha multiplied in
 };
 
 PenCursorEffect::PenCursorEffect()
 {
+    reconfigure(ReconfigureAll);
     // For trying the drawing without a pen: GTS9P_PEN_CURSOR_TEST=x,y, which
     // also has the first circle reported in KWin's log.
     const QList<QByteArray> test = qgetenv("GTS9P_PEN_CURSOR_TEST").split(',');
@@ -79,6 +96,22 @@ PenCursorEffect::PenCursorEffect()
 PenCursorEffect::~PenCursorEffect()
 {
     setNear(false);
+}
+
+void PenCursorEffect::reconfigure(ReconfigureFlags)
+{
+    repaint();
+    effects->config()->reparseConfiguration();
+    const KConfigGroup group = effects->config()->group(QStringLiteral("Effect-gts9p_pen_circle"));
+    m_radius = std::clamp(group.readEntry("Radius", 3.5), 1.0, 40.0);
+    m_line = std::clamp(group.readEntry("LineWidth", 0.8), 0.3, 10.0);
+    QColor color(group.readEntry("Color", QStringLiteral("#8c8c8c")));
+    if (!color.isValid()) {
+        color = QColor(0x8c, 0x8c, 0x8c);
+    }
+    const float alpha = std::clamp(group.readEntry("Opacity", 0.9), 0.05, 1.0);
+    m_color = QVector4D(color.redF() * alpha, color.greenF() * alpha, color.blueF() * alpha, alpha);
+    repaint();
 }
 
 bool PenCursorEffect::supported()
@@ -109,7 +142,7 @@ void PenCursorEffect::setNear(bool near)
 
 void PenCursorEffect::repaint() const
 {
-    const qreal reach = RADIUS + LINE + SHADE + 2;
+    const qreal reach = m_radius + m_line + 2;
     effects->addRepaint(RectF(m_position.x() - reach, m_position.y() - reach, 2 * reach, 2 * reach));
 }
 
@@ -183,22 +216,19 @@ bool PenCursorEffect::paintScreen(const RenderTarget &renderTarget, const Render
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
-    // Colours with the alpha multiplied in.  One device pixel at half
-    // strength on either side of the line stands in for anti-aliasing.
+    // One device pixel at half strength on either side of the line stands
+    // in for anti-aliasing.
     const qreal pixel = 1.0 / viewport.scale();
-    const qreal inner = RADIUS - LINE / 2, outer = RADIUS + LINE / 2;
-    const QVector4D shade(0.0, 0.0, 0.0, 0.28), soft(0.47, 0.47, 0.47, 0.47), line(0.94, 0.94, 0.94, 0.94);
-    ring(viewport, inner - SHADE, inner - pixel, shade);
-    ring(viewport, outer + pixel, outer + SHADE, shade);
-    ring(viewport, inner - pixel, inner, soft);
-    ring(viewport, outer, outer + pixel, soft);
-    ring(viewport, inner, outer, line);
+    const qreal inner = m_radius - m_line / 2, outer = m_radius + m_line / 2;
+    ring(viewport, inner - pixel, inner, m_color / 2);
+    ring(viewport, outer, outer + pixel, m_color / 2);
+    ring(viewport, inner, outer, m_color);
 
     glDisable(GL_BLEND);
     ShaderManager::instance()->popShader();
     if (m_test) {
         m_test = false;
-        qInfo("gts9p_pen_cursor: circle drawn at %g,%g, scale %g, GL error 0x%x",
+        qInfo("gts9p_pen_circle: circle drawn at %g,%g, scale %g, GL error 0x%x",
               m_position.x(), m_position.y(), viewport.scale(), unsigned(glGetError()));
     }
     return true;
@@ -210,4 +240,4 @@ KWIN_EFFECT_FACTORY_SUPPORTED(PenCursorEffect,
 
 } // namespace KWin
 
-#include "pencursor.moc"
+#include "pencircle.moc"

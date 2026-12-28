@@ -2898,8 +2898,29 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       plugin from /tmp) the effect loaded and drew ("circle drawn at
       200,150, scale 1.5, GL error 0x0", Adreno, OpenGL ES); a
       screenshot taken there does not show it. Then installed and loaded
-      into the running KWin over D-Bus, which went on running. NOT yet
-      seen by the owner; size and look are a first guess.
+      into the running KWin over D-Bus, which went on running.
+    - Owner on the first one (white, 6 px, dark rim): Samsung's is smaller,
+      thinner and grey. -2: 3.5 px radius, 0.8 px line,
+      grey `#8c8c8c` at 90 %, no rim; and read from `kwinrc`
+      (`[Effect-gts9p_pen_circle]`: `Radius`, `LineWidth`, `Color`,
+      `Opacity`), applied with `qdbus6 org.kde.KWin /Effects
+      reconfigureEffect gts9p_pen_circle`, so that the look can be
+      changed without building. The plugin's file is now
+      `gts9p_pen_circle.so`: KWin keeps a loaded plugin's code, and a
+      new file name was the way to get new code without restarting the
+      desktop. Tried in the KWin of its own again, then swapped in the
+      running one. The second look is NOT yet seen by the owner.
+  - Steam, Cult of the Lamb (owner: only a black screen, the intro video could
+    be heard, then nothing; 2026-12-28). Seen over SSH in the
+    owner's running game: Unity 2022.3, Direct3D 11 through DXVK on
+    Turnip; the window black over the whole screen; the game's log ends
+    with its menu's UI created; later its main and render threads used
+    no CPU at all. The game has intro videos (mp4), and ran with our
+    `GST_GL_PLATFORM=none`, which makes a video show nothing. Not
+    known: whether the black is only the videos' and what stops the
+    game after them. For the next start, `user_settings.py` in Proton
+    Experimental leaves that variable out for this game and switches
+    Proton's log on. NOT yet run again.
   - Automatic brightness, a correction: "Plasma 6.8 has none" (entry of
     2026-12-27) was wrong. KWin 6.8.4 on the tablet reports "Automatic
     brightness: supported, disabled" for the built-in screen

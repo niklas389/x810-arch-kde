@@ -20,5 +20,5 @@ find_package(KWin REQUIRED)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 # The file's name is the effect's id.
-kcoreaddons_add_plugin(gts9p_pen_cursor SOURCES pencursor.cpp INSTALL_NAMESPACE "kwin/effects/plugins")
-target_link_libraries(gts9p_pen_cursor PRIVATE KWin::kwin Qt6::Gui)
+kcoreaddons_add_plugin(gts9p_pen_circle SOURCES pencircle.cpp INSTALL_NAMESPACE "kwin/effects/plugins")
+target_link_libraries(gts9p_pen_circle PRIVATE KWin::kwin KF6::ConfigCore Qt6::Gui)
