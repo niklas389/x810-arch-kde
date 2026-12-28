@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Mon, 28 Dec 2026 02:23:56 +0100
+Subject: [PATCH] avcodec/v4l2_m2m_dec: a frame takes its timestamps from its
+ packet
+
+The pts of a packet went through the driver as a time in microseconds,
+converted with the time base of the stream. A user who sets no time
+base, which the API does not ask for, got frames without a pts, and no
+frame had a dts or a duration.
+
+The buffer of a packet now carries a number, and the frame that comes
+of it finds the pts, the dts and the duration of the packet by it.
+---
+ libavcodec/v4l2_buffers.c | 46 ++++++++++++++++++++++++++++++++++++---
+ libavcodec/v4l2_m2m.h     | 16 ++++++++++++++
+ 2 files changed, 59 insertions(+), 3 deletions(-)
+
+diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
+index eede3bb..585c2bd 100644
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -91,6 +91,47 @@ static inline int64_t v4l2_get_pts(V4L2Buffer *avbuf)
+     return av_rescale_q(v4l2_pts, v4l2_timebase, v4l2_get_timebase(avbuf));
+ }
+ 
++/*
++ * The timestamp of a buffer has room for a time in microseconds, which is
++ * less than a packet can say in the time base of its stream, and a user
++ * need not have set a time base at all. So a packet's buffer carries a
++ * number instead, and the frame that comes of it finds the pts, the dts
++ * and the duration of the packet by that number.
++ */
++static void v4l2_set_pkt_props(V4L2Buffer *out, const AVPacket *pkt)
++{
++    V4L2m2mContext *s = buf_to_m2mctx(out);
++    V4L2PktProps *props;
++
++    s->pkt_id++;
++    props = &s->pkt_props[s->pkt_id % V4L2_M2M_PKT_PROPS];
++    props->id       = s->pkt_id;
++    props->pts      = pkt->pts;
++    props->dts      = pkt->dts;
++    props->duration = pkt->duration;
++
++    out->buf.timestamp.tv_usec = s->pkt_id % USEC_PER_SEC;
++    out->buf.timestamp.tv_sec  = s->pkt_id / USEC_PER_SEC;
++}
++
++static void v4l2_get_pkt_props(AVFrame *frame, V4L2Buffer *avbuf)
++{
++    V4L2m2mContext *s = buf_to_m2mctx(avbuf);
++    const uint64_t id = (uint64_t)avbuf->buf.timestamp.tv_sec * USEC_PER_SEC +
++                                  avbuf->buf.timestamp.tv_usec;
++    const V4L2PktProps *props = &s->pkt_props[id % V4L2_M2M_PKT_PROPS];
++
++    if (id && props->id == id) {
++        frame->pts      = props->pts;
++        frame->pkt_dts  = props->dts;
++        frame->duration = props->duration;
++    } else {
++        frame->pts      = AV_NOPTS_VALUE;
++        frame->pkt_dts  = AV_NOPTS_VALUE;
++        frame->duration = 0;
++    }
++}
++
+ static enum AVColorPrimaries v4l2_get_color_primaries(V4L2Buffer *buf)
+ {
+     enum v4l2_ycbcr_encoding ycbcr;
+@@ -578,8 +619,7 @@ int ff_v4l2_buffer_buf_to_avframe(AVFrame *frame, V4L2Buffer *avbuf)
+     frame->colorspace = v4l2_get_color_space(avbuf);
+     frame->color_range = v4l2_get_color_range(avbuf);
+     frame->color_trc = v4l2_get_color_trc(avbuf);
+-    frame->pts = v4l2_get_pts(avbuf);
+-    frame->pkt_dts = AV_NOPTS_VALUE;
++    v4l2_get_pkt_props(frame, avbuf);
+     v4l2_get_interlacing(frame, avbuf);
+ 
+     /* these values are updated also during re-init in v4l2_process_driver_event */
+@@ -629,7 +669,7 @@ int ff_v4l2_buffer_avpkt_to_buf(const AVPacket *pkt, V4L2Buffer *out)
+     if (ret)
+         return ret;
+ 
+-    v4l2_set_pts(out, pkt->pts);
++    v4l2_set_pkt_props(out, pkt);
+ 
+     if (pkt->flags & AV_PKT_FLAG_KEY)
+         out->flags = V4L2_BUF_FLAG_KEYFRAME;
+diff --git a/libavcodec/v4l2_m2m.h b/libavcodec/v4l2_m2m.h
+index 149863d..b43c09a 100644
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -40,6 +40,16 @@
+     { "num_output_buffers", "Number of buffers in the output context",\
+         OFFSET(num_output_buffers), AV_OPT_TYPE_INT, { .i64 = 16 }, 2, INT_MAX, FLAGS }
+ 
++/* The decoder remembers the timestamps of this many packets. */
++#define V4L2_M2M_PKT_PROPS 256
++
++typedef struct V4L2PktProps {
++    uint64_t id;
++    int64_t pts;
++    int64_t dts;
++    int64_t duration;
++} V4L2PktProps;
++
+ typedef struct V4L2m2mContext {
+     char devname[PATH_MAX];
+     int fd;
+@@ -69,6 +79,12 @@ typedef struct V4L2m2mContext {
+ 
+     /* the decoder gives out its capture buffers as AV_PIX_FMT_DRM_PRIME */
+     int output_drm;
++
++    /* decoder: what a frame takes over from its packet.  The buffer of a
++     * packet carries pkt_id as its timestamp, and the driver copies that
++     * to the buffer of the frame. */
++    V4L2PktProps pkt_props[V4L2_M2M_PKT_PROPS];
++    uint64_t pkt_id;
+     AVBufferRef *device_ref;
+ } V4L2m2mContext;
+ 

@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Mon, 28 Dec 2026 03:35:18 +0100
+Subject: [PATCH] avcodec/v4l2_m2m_dec: name the pixel formats of the decoders
+
+A user that looks for a decoder by what it gives out, as Qt Multimedia
+does for each kind of hardware device, finds the wrappers by
+AV_PIX_FMT_DRM_PRIME.
+---
+ libavcodec/v4l2_m2m_dec.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
+index 21c258e..200fbb9 100644
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -364,7 +364,9 @@ static const AVCodecHWConfigInternal *const v4l2_m2m_hw_configs[] = {
+     HW_CONFIG_INTERNAL(DRM_PRIME),
+     NULL
+ };
+-#define V4L2_M2M_HW_CONFIGS .hw_configs = v4l2_m2m_hw_configs,
++/* the formats are named: a user may look for a decoder by them */
++#define V4L2_M2M_HW_CONFIGS .hw_configs = v4l2_m2m_hw_configs, \
++                            CODEC_PIXFMTS_ARRAY(v4l2_dec_pix_fmts),
+ #else
+ #define V4L2_M2M_HW_CONFIGS
+ #endif

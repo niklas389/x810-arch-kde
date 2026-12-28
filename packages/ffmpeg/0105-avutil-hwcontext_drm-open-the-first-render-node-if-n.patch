@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Mon, 28 Dec 2026 03:35:18 +0100
+Subject: [PATCH] avutil/hwcontext_drm: open the first render node if no device
+ is named
+
+av_hwdevice_ctx_create() failed for AV_HWDEVICE_TYPE_DRM without a device
+name: open(NULL). VAAPI looks for a render node in that case, and a user
+that probes the device types without a name (Qt Multimedia) took DRM for
+absent.
+---
+ libavutil/hwcontext_drm.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/libavutil/hwcontext_drm.c b/libavutil/hwcontext_drm.c
+index 565c02d..5ed686b 100644
+--- a/libavutil/hwcontext_drm.c
++++ b/libavutil/hwcontext_drm.c
+@@ -54,6 +54,10 @@ static int drm_device_create(AVHWDeviceContext *hwdev, const char *device,
+     AVDRMDeviceContext *hwctx = hwdev->hwctx;
+     drmVersionPtr version;
+ 
++    /* as VAAPI does it: without a name it is the first render node */
++    if (!device)
++        device = "/dev/dri/renderD128";
++
+     hwctx->fd = open(device, O_RDWR);
+     if (hwctx->fd < 0)
+         return AVERROR(errno);

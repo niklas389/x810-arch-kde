@@ -28,6 +28,17 @@ does not do:
   build takes long under qemu, and its LTO links need memory: on the laptop
   (16 threads, 30 GB) the unrestricted build ran out. Limit it, for example
   `taskset -c 0-5 tools/rootless-builder.sh bash -c '/x810/tools/build-packages.sh /out networkmanager'`.
+- `ffmpeg` (Arch Linux ARM's package with patches for the tablet's video
+  decoder, see its PKGBUILD) is built against everything it depends on, so
+  the script installs those packages in the builder too. Its source comes
+  from FFmpeg's mirror on GitHub (the same signed tag; `git.ffmpeg.org` did
+  not answer from the laptop), and the release key is in
+  `packages/ffmpeg/keys/pgp`, which the script imports for makepkg's check.
+  If the builder's package database is older than its mirror, a package may
+  be gone from the mirror (`frei0r-plugins`, 2026-12-28): `pacman -Sy` and
+  install that one, or `pacman -U` its newer file; the script only installs
+  what is missing. The build takes about 45 minutes under qemu on 12 threads:
+  `taskset -c 0-11 tools/rootless-builder.sh bash -c '/x810/tools/build-packages.sh /out ffmpeg'`.
 - When upstream's RPMs change: `tools/verify-upstream.sh DIR` checks each
   one's hash and signature. It needs `rpmkeys` (Arch: `rpm-tools`), which the
   x86_64 kernel builder can have installed.

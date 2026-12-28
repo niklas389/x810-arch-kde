@@ -1,0 +1,351 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Mon, 28 Dec 2026 03:42:08 +0100
+Subject: [PATCH] avcodec/v4l2_m2m: new capture buffers without waiting for the
+ old frames
+
+Before the decoder made new capture buffers, for another resolution in the
+stream, it waited until the user had freed every frame of the old ones. A
+player keeps the frame that it shows until it gets the next one, which the
+decoder was waiting to give: both waited for good.
+
+The old buffers are put aside instead. The kernel lets go of buffers that
+are still mapped or exported without taking them away (orphaned buffers,
+Linux 4.20), so the frames stay good, and the last one of a set that is
+freed unmaps the set. A lock replaces the semaphore: a frame is freed in
+the thread of its user, while the decoder may give the buffer out again.
+---
+ libavcodec/v4l2_buffers.c | 53 ++++++++++++++++++++++--------
+ libavcodec/v4l2_buffers.h | 15 +++++++++
+ libavcodec/v4l2_context.c | 68 ++++++++++++++++++++++++++++-----------
+ libavcodec/v4l2_m2m.c     | 17 ++++------
+ libavcodec/v4l2_m2m.h     |  9 ++++--
+ 5 files changed, 117 insertions(+), 45 deletions(-)
+
+diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
+index 8e0ff15..098750c 100644
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -34,6 +34,7 @@
+ #include "libavcodec/avcodec.h"
+ #include "libavutil/attributes.h"
+ #include "libavutil/hwcontext.h"
++#include "libavutil/mem.h"
+ #include "libavutil/pixdesc.h"
+ #include "libavutil/refstruct.h"
+ #include "v4l2_context.h"
+@@ -289,30 +290,52 @@ static void v4l2_free_buffer(void *opaque, uint8_t *unused)
+ {
+     V4L2Buffer* avbuf = opaque;
+     V4L2m2mContext *s = buf_to_m2mctx(avbuf);
++    const V4L2m2mContext *context_ref;
++    V4L2Buffer *set = NULL;
++    int num = 0;
+ 
+-    if (atomic_fetch_sub(&avbuf->context_refcount, 1) == 1) {
+-        atomic_fetch_sub_explicit(&s->refcount, 1, memory_order_acq_rel);
++    if (atomic_fetch_sub(&avbuf->context_refcount, 1) != 1)
++        return;
+ 
+-        if (s->reinit) {
+-            if (!atomic_load(&s->refcount))
+-                sem_post(&s->refsync);
+-        } else {
+-            if (s->draining && V4L2_TYPE_IS_OUTPUT(avbuf->context->type)) {
+-                /* no need to queue more buffers to the driver */
+-                avbuf->status = V4L2BUF_AVAILABLE;
+-            }
+-            else if (avbuf->context->streamon)
+-                ff_v4l2_buffer_enqueue(avbuf);
+-        }
++    ff_mutex_lock(&s->buf_lock);
++
++    atomic_fetch_sub_explicit(&s->refcount, 1, memory_order_acq_rel);
+ 
+-        av_refstruct_unref(&avbuf->context_ref);
++    /* before the buffer goes to the driver: the decoder may get it back
++     * and give it out again at once */
++    context_ref        = avbuf->context_ref;
++    avbuf->context_ref = NULL;
++
++    if (avbuf->orphan_set) {
++        /* the context has other buffers by now: the last frame of this
++         * set takes the set with it */
++        if (!--avbuf->orphan_set->orphan_held) {
++            set = avbuf->orphan_set;
++            num = set->orphan_num;
++        }
++    } else if (s->draining && V4L2_TYPE_IS_OUTPUT(avbuf->context->type)) {
++        /* no need to queue more buffers to the driver */
++        avbuf->status = V4L2BUF_AVAILABLE;
++    } else if (avbuf->context->streamon)
++        ff_v4l2_buffer_enqueue(avbuf);
++
++    ff_mutex_unlock(&s->buf_lock);
++
++    /* avbuf is gone with its set, and the context may go with this buffer */
++    if (set) {
++        ff_v4l2_buffers_unmap(set, num);
++        av_free(set);
+     }
++    av_refstruct_unref(&context_ref);
+ }
+ 
+ static int v4l2_buf_increase_ref(V4L2Buffer *in)
+ {
+     V4L2m2mContext *s = buf_to_m2mctx(in);
+ 
++    /* the user may just be done with the frame that had this buffer before */
++    ff_mutex_lock(&s->buf_lock);
++
+     if (in->context_ref)
+         atomic_fetch_add(&in->context_refcount, 1);
+     else {
+@@ -324,6 +347,8 @@ static int v4l2_buf_increase_ref(V4L2Buffer *in)
+ 
+     in->status = V4L2BUF_RET_USER;
+ 
++    ff_mutex_unlock(&s->buf_lock);
++
+     return 0;
+ }
+ 
+diff --git a/libavcodec/v4l2_buffers.h b/libavcodec/v4l2_buffers.h
+index 0382309..798f4fe 100644
+--- a/libavcodec/v4l2_buffers.h
++++ b/libavcodec/v4l2_buffers.h
+@@ -71,6 +71,13 @@ typedef struct V4L2Buffer {
+      * AV_PIX_FMT_DRM_PRIME; nb_objects counts the descriptors to close. */
+     AVDRMFrameDescriptor drm_frame;
+ 
++    /* The set of this buffer, once the context has made new buffers while
++     * the user still had frames of this set. Its first buffer counts the
++     * buffers of the set and those of them that the user has. */
++    struct V4L2Buffer *orphan_set;
++    int orphan_num;
++    int orphan_held;
++
+ } V4L2Buffer;
+ 
+ /**
+@@ -135,6 +142,14 @@ int ff_v4l2_buffer_initialize(V4L2Buffer* avbuf, int index);
+  */
+ int ff_v4l2_buffer_enqueue(V4L2Buffer* avbuf);
+ 
++/**
++ * Unmaps the buffers of a set and closes their dma-bufs.
++ *
++ * @param[in] buffers The first buffer of the set.
++ * @param[in] num_buffers The number of its buffers.
++ */
++void ff_v4l2_buffers_unmap(V4L2Buffer *buffers, int num_buffers);
++
+ /**
+  * The number that the packet of a frame carried through the driver.
+  *
+diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
+index a75ef55..2306d3e 100644
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -239,8 +239,6 @@ static int v4l2_source_change(V4L2Context *ctx)
+         s->capture.width  = selection.r.width;
+     }
+ 
+-    s->reinit = 1;
+-
+     ret = 0;
+     if (s->avctx)
+         ret = ff_set_dimensions(s->avctx, s->capture.width, s->capture.height);
+@@ -568,23 +566,18 @@ static V4L2Buffer* v4l2_getfree_v4l2buf(V4L2Context *ctx)
+     return NULL;
+ }
+ 
+-static int v4l2_release_buffers(V4L2Context* ctx)
++void ff_v4l2_buffers_unmap(V4L2Buffer *buffers, int num_buffers)
+ {
+-    struct v4l2_requestbuffers req = {
+-        .memory = V4L2_MEMORY_MMAP,
+-        .type = ctx->type,
+-        .count = 0, /* 0 -> unmaps buffers from the driver */
+-    };
+     int i, j;
+ 
+-    for (i = 0; i < ctx->num_buffers; i++) {
+-        V4L2Buffer *buffer = &ctx->buffers[i];
++    for (i = 0; i < num_buffers; i++) {
++        V4L2Buffer *buffer = &buffers[i];
+ 
+         for (j = 0; j < buffer->num_planes; j++) {
+             struct V4L2Plane_info *p = &buffer->plane_info[j];
+             if (p->mm_addr && p->length)
+                 if (munmap(p->mm_addr, p->length) < 0)
+-                    av_log(logger(ctx), AV_LOG_ERROR, "%s unmap plane (%s))\n", ctx->name, av_err2str(AVERROR(errno)));
++                    av_log(NULL, AV_LOG_ERROR, "V4L2 unmap plane (%s))\n", av_err2str(AVERROR(errno)));
+         }
+ 
+         /* whoever still shows a frame holds its own descriptors */
+@@ -592,8 +585,46 @@ static int v4l2_release_buffers(V4L2Context* ctx)
+             close(buffer->drm_frame.objects[j].fd);
+         buffer->drm_frame.nb_objects = 0;
+     }
++}
+ 
+-    return ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_REQBUFS, &req);
++/**
++ * Gives the buffers back to the driver. Those of a set of which the user
++ * still has frames stay mapped, and the set stays: the driver lets go of
++ * buffers that are in use without taking them away, and the last frame
++ * that is freed takes the set with it, see v4l2_free_buffer().
++ * returns 1 if the set was put aside
++ */
++static int v4l2_release_buffers(V4L2Context* ctx)
++{
++    V4L2m2mContext *s = ctx_to_m2mctx(ctx);
++    struct v4l2_requestbuffers req = {
++        .memory = V4L2_MEMORY_MMAP,
++        .type = ctx->type,
++        .count = 0, /* 0 -> unmaps buffers from the driver */
++    };
++    int i, held = 0;
++
++    ff_mutex_lock(&s->buf_lock);
++    for (i = 0; i < ctx->num_buffers; i++)
++        held += !!ctx->buffers[i].context_ref;
++    if (held) {
++        for (i = 0; i < ctx->num_buffers; i++)
++            ctx->buffers[i].orphan_set = ctx->buffers;
++        ctx->buffers[0].orphan_num  = ctx->num_buffers;
++        ctx->buffers[0].orphan_held = held;
++    }
++    ff_mutex_unlock(&s->buf_lock);
++
++    if (held)
++        av_log(logger(ctx), AV_LOG_DEBUG, "%s: %d buffers are still with the user\n", ctx->name, held);
++    else
++        ff_v4l2_buffers_unmap(ctx->buffers, ctx->num_buffers);
++
++    if (ioctl(s->fd, VIDIOC_REQBUFS, &req) < 0)
++        av_log(logger(ctx), AV_LOG_WARNING, "V4L2 failed to unmap the %s buffers: %s\n",
++               ctx->name, av_err2str(AVERROR(errno)));
++
++    return !!held;
+ }
+ 
+ static inline int v4l2_try_raw_format(V4L2Context* ctx, enum AVPixelFormat pixfmt)
+@@ -862,9 +893,9 @@ void ff_v4l2_context_release(V4L2Context* ctx)
+ 
+     ret = v4l2_release_buffers(ctx);
+     if (ret)
+-        av_log(logger(ctx), AV_LOG_WARNING, "V4L2 failed to unmap the %s buffers\n", ctx->name);
+-
+-    av_freep(&ctx->buffers);
++        ctx->buffers = NULL;
++    else
++        av_freep(&ctx->buffers);
+     av_buffer_unref(&ctx->frames_ref);
+ }
+ 
+@@ -940,9 +971,10 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+     return 0;
+ 
+ error:
+-    v4l2_release_buffers(ctx);
+-
+-    av_freep(&ctx->buffers);
++    if (v4l2_release_buffers(ctx))
++        ctx->buffers = NULL;
++    else
++        av_freep(&ctx->buffers);
+     av_buffer_unref(&ctx->frames_ref);
+ 
+     return ret;
+diff --git a/libavcodec/v4l2_m2m.c b/libavcodec/v4l2_m2m.c
+index 82d2fea..76cbb38 100644
+--- a/libavcodec/v4l2_m2m.c
++++ b/libavcodec/v4l2_m2m.c
+@@ -71,7 +71,6 @@ static int v4l2_prepare_contexts(V4L2m2mContext *s, int probe)
+     s->capture.name = "capture";
+     s->output.name = "output";
+     atomic_init(&s->refcount, 0);
+-    sem_init(&s->refsync, 0, 0);
+ 
+     memset(&cap, 0, sizeof(cap));
+     ret = ioctl(s->fd, VIDIOC_QUERYCAP, &cap);
+@@ -217,14 +216,11 @@ int ff_v4l2_m2m_codec_reinit(V4L2m2mContext *s)
+     if (ret)
+         av_log(log_ctx, AV_LOG_ERROR, "capture VIDIOC_STREAMOFF\n");
+ 
+-    /* 2. unmap the capture buffers (v4l2 and ffmpeg):
+-     *    we must wait for all references to be released before being allowed
+-     *    to queue new buffers.
++    /* 2. unmap the capture buffers (v4l2 and ffmpeg): those of the frames
++     *    that the user still has are put aside and live on until the last
++     *    of these frames is freed. There is no waiting for that: a player
++     *    keeps the frame that it shows until it gets the next one.
+      */
+-    av_log(log_ctx, AV_LOG_DEBUG, "waiting for user to release AVBufferRefs\n");
+-    if (atomic_load(&s->refcount))
+-        while(sem_wait(&s->refsync) == -1 && errno == EINTR);
+-
+     ff_v4l2_context_release(&s->capture);
+ 
+     /* 3. get the new capture format */
+@@ -243,7 +239,6 @@ int ff_v4l2_m2m_codec_reinit(V4L2m2mContext *s)
+ 
+     /* 5. complete reinit */
+     s->draining = 0;
+-    s->reinit = 0;
+     s->source_change = 0;
+     s->frames_taken = 0;
+ 
+@@ -255,7 +250,7 @@ static void v4l2_m2m_destroy_context(AVRefStructOpaque unused, void *context)
+     V4L2m2mContext *s = context;
+ 
+     ff_v4l2_context_release(&s->capture);
+-    sem_destroy(&s->refsync);
++    ff_mutex_destroy(&s->buf_lock);
+ 
+     if (s->fd >= 0)
+         close(s->fd);
+@@ -335,6 +330,8 @@ int ff_v4l2_m2m_create_context(V4L2m2mPriv *priv, V4L2m2mContext **s)
+     if (!*s)
+         return AVERROR(ENOMEM);
+ 
++    ff_mutex_init(&(*s)->buf_lock, NULL);
++
+     /* assign the context */
+     priv->context = *s;
+     (*s)->priv = priv;
+diff --git a/libavcodec/v4l2_m2m.h b/libavcodec/v4l2_m2m.h
+index 04242e6..7bcef97 100644
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -24,12 +24,12 @@
+ #ifndef AVCODEC_V4L2_M2M_H
+ #define AVCODEC_V4L2_M2M_H
+ 
+-#include <semaphore.h>
+ #include <unistd.h>
+ #include <dirent.h>
+ #include <linux/videodev2.h>
+ 
+ #include "libavcodec/avcodec.h"
++#include "libavutil/thread.h"
+ #include "v4l2_context.h"
+ 
+ #define container_of(ptr, type, member) ({ \
+@@ -60,9 +60,12 @@ typedef struct V4L2m2mContext {
+ 
+     /* dynamic stream reconfig */
+     AVCodecContext *avctx;
+-    sem_t refsync;
+     atomic_uint refcount;
+-    int reinit;
++
++    /* A frame is freed in the thread of its user. This is held while a
++     * buffer goes back to the driver or to its set, and while the decoder
++     * puts a set of buffers aside, see ff_v4l2_context_release(). */
++    AVMutex buf_lock;
+ 
+     /* null frame/packet received */
+     int draining;

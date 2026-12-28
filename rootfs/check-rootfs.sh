@@ -47,6 +47,10 @@ done
 # NetworkManager is this repository's build (the connection stays up at wake).
 grep -q 'kscreen-doctor --dpms off' "$new/usr/libexec/gts9p-wifi-wake" && [ -x "$new/usr/bin/kscreen-doctor" ] || err "gts9p-wifi-wake cannot turn the display off on Plasma"
 grep -q 'kept its connection through sleep' "$new/usr/bin/NetworkManager" || err "NetworkManager is not the patched build (packages/networkmanager)"
+# ffmpeg is this repository's build: Firefox, Qt Multimedia and mpv reach the
+# tablet's video decoder through it (the text is of its last patch).
+grep -q 'buffers are still with the user' "$new"/usr/lib/libavcodec.so.[0-9]* || err "ffmpeg is not the patched build (packages/ffmpeg)"
+grep -q 'av1_v4l2m2m' "$new"/usr/lib/libavcodec.so.[0-9]* || err "ffmpeg has no V4L2 decoder for AV1"
 [ ! -e "$new/usr/lib/systemd/user/galaxy-companion-idle-refresh.service" ] || err "the Mutter-only idle refresh service is in the image"
 # Kernel 7.4.0-15 on: Landlock for pacman's whole download sandbox, the
 # hypervisor's watchdog fed by systemd, the charge voltage that follows the

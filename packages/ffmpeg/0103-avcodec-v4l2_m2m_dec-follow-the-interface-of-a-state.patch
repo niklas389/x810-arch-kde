@@ -1,0 +1,632 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Mon, 28 Dec 2026 03:23:37 +0100
+Subject: [PATCH] avcodec/v4l2_m2m_dec: follow the interface of a stateful
+ decoder
+
+The decoder wrapper took a number of shortcuts that a driver need not
+put up with. Seen with the Iris driver of Qualcomm's SM8550:
+
+- The capture buffers were made before the driver had announced what
+  is in the stream. For a stream of 10 bit the driver chooses P010 a
+  moment later and refuses the buffers, which are too small then. The
+  first source change event is waited for now, once and not for long,
+  and P010 is a known format.
+
+- A source change in the middle of a stream stopped the capture queue at
+  once. The frames of the old sequence that the driver still had were
+  lost, and the driver did not take the abrupt stop well. They are taken
+  first now, up to the buffer that is marked as the last one; the end of
+  stream event that comes with that buffer is not the end. The visible
+  size is asked for before the format is set again. A new sequence of
+  the same size and format gets new buffers as well: a decoder that is
+  only told to go on marks the next frame as the last one again.
+
+- An empty capture buffer with the error flag was given out as a frame.
+  A driver returns one for each frame of the stream that is not shown,
+  as VP9 and AV1 have them. It goes back to the driver.
+
+- There was no flush: after a seek the frames of before it kept coming.
+  The queues are left running, as a driver may take a stop of them for
+  the end of the session, and the frames of the packets of before the
+  flush are dropped by the number their packets carried. A flush after
+  the end of the stream starts the decoder again when the driver has
+  given out its last frame.
+
+The DRM device of the frames has no file descriptor: -1 and not 0.
+---
+ libavcodec/v4l2_buffers.c |  10 +-
+ libavcodec/v4l2_buffers.h |   8 ++
+ libavcodec/v4l2_context.c | 212 ++++++++++++++++++++++++++++++++------
+ libavcodec/v4l2_context.h |   8 ++
+ libavcodec/v4l2_fmt.c     |   3 +
+ libavcodec/v4l2_m2m.c     |   2 +
+ libavcodec/v4l2_m2m.h     |  17 +++
+ libavcodec/v4l2_m2m_dec.c |  99 +++++++++++++++++-
+ 8 files changed, 325 insertions(+), 34 deletions(-)
+
+diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
+index 585c2bd..8e0ff15 100644
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -114,11 +114,16 @@ static void v4l2_set_pkt_props(V4L2Buffer *out, const AVPacket *pkt)
+     out->buf.timestamp.tv_sec  = s->pkt_id / USEC_PER_SEC;
+ }
+ 
++uint64_t ff_v4l2_buffer_pkt_id(const V4L2Buffer *avbuf)
++{
++    return (uint64_t)avbuf->buf.timestamp.tv_sec * USEC_PER_SEC +
++                     avbuf->buf.timestamp.tv_usec;
++}
++
+ static void v4l2_get_pkt_props(AVFrame *frame, V4L2Buffer *avbuf)
+ {
+     V4L2m2mContext *s = buf_to_m2mctx(avbuf);
+-    const uint64_t id = (uint64_t)avbuf->buf.timestamp.tv_sec * USEC_PER_SEC +
+-                                  avbuf->buf.timestamp.tv_usec;
++    const uint64_t id = ff_v4l2_buffer_pkt_id(avbuf);
+     const V4L2PktProps *props = &s->pkt_props[id % V4L2_M2M_PKT_PROPS];
+ 
+     if (id && props->id == id) {
+@@ -384,6 +389,7 @@ static int v4l2_buffer_buf_to_swframe(AVFrame *frame, V4L2Buffer *avbuf)
+     switch (avbuf->context->av_pix_fmt) {
+     case AV_PIX_FMT_NV12:
+     case AV_PIX_FMT_NV21:
++    case AV_PIX_FMT_P010:
+         if (avbuf->num_planes > 1)
+             break;
+         frame->linesize[1] = avbuf->plane_info[0].bytesperline;
+diff --git a/libavcodec/v4l2_buffers.h b/libavcodec/v4l2_buffers.h
+index 0d24653..0382309 100644
+--- a/libavcodec/v4l2_buffers.h
++++ b/libavcodec/v4l2_buffers.h
+@@ -135,5 +135,13 @@ int ff_v4l2_buffer_initialize(V4L2Buffer* avbuf, int index);
+  */
+ int ff_v4l2_buffer_enqueue(V4L2Buffer* avbuf);
+ 
++/**
++ * The number that the packet of a frame carried through the driver.
++ *
++ * @param[in] avbuf A capture buffer that the driver has given back.
++ * @return the number, 0 if the driver did not copy it
++ */
++uint64_t ff_v4l2_buffer_pkt_id(const V4L2Buffer *avbuf);
++
+ 
+ #endif // AVCODEC_V4L2_BUFFERS_H
+diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
+index 8f65d2d..a75ef55 100644
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -87,12 +87,15 @@ static AVRational v4l2_get_sar(V4L2Context *ctx)
+ static inline unsigned int v4l2_resolution_changed(V4L2Context *ctx, struct v4l2_format *fmt2)
+ {
+     struct v4l2_format *fmt1 = &ctx->format;
++    /* frames of another depth need other buffers as well */
+     int ret =  V4L2_TYPE_IS_MULTIPLANAR(ctx->type) ?
+         fmt1->fmt.pix_mp.width != fmt2->fmt.pix_mp.width ||
+-        fmt1->fmt.pix_mp.height != fmt2->fmt.pix_mp.height
++        fmt1->fmt.pix_mp.height != fmt2->fmt.pix_mp.height ||
++        fmt1->fmt.pix_mp.pixelformat != fmt2->fmt.pix_mp.pixelformat
+         :
+         fmt1->fmt.pix.width != fmt2->fmt.pix.width ||
+-        fmt1->fmt.pix.height != fmt2->fmt.pix.height;
++        fmt1->fmt.pix.height != fmt2->fmt.pix.height ||
++        fmt1->fmt.pix.pixelformat != fmt2->fmt.pix.pixelformat;
+ 
+     if (ret)
+         av_log(logger(ctx), AV_LOG_DEBUG, "%s changed (%dx%d) -> (%dx%d)\n",
+@@ -171,6 +174,89 @@ static int v4l2_start_decode(V4L2Context *ctx)
+     return 0;
+ }
+ 
++void ff_v4l2_context_drain_done(V4L2Context *ctx)
++{
++    V4L2m2mContext *s = ctx_to_m2mctx(ctx);
++
++    if (!s->drain_restart) {
++        ctx->done = 1;
++        return;
++    }
++
++    s->drain_restart = 0;
++    s->draining      = 0;
++    v4l2_start_decode(ctx);
++}
++
++/**
++ * Makes the capture buffers anew for the size the driver has announced.
++ * returns 1 when done, a negative value if it failed
++ */
++static int v4l2_source_change(V4L2Context *ctx)
++{
++    V4L2m2mContext *s = ctx_to_m2mctx(ctx);
++    struct v4l2_format cap_fmt = s->capture.format;
++    struct v4l2_selection selection = {
++        .type   = V4L2_BUF_TYPE_VIDEO_CAPTURE,
++        .target = V4L2_SEL_TGT_COMPOSE,
++    };
++    struct v4l2_event evt;
++    enum AVPixelFormat pix_fmt;
++    int ret;
++
++    s->source_change = 0;
++
++    /* what the driver said up to here is about this change: a driver may
++     * announce the end of the stream along with the last frame */
++    do {
++        memset(&evt, 0, sizeof(evt));
++    } while (!ioctl(s->fd, VIDIOC_DQEVENT, &evt));
++
++    ret = ioctl(s->fd, VIDIOC_G_FMT, &cap_fmt);
++    if (ret) {
++        av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_G_FMT\n", s->capture.name);
++        return AVERROR(errno);
++    }
++
++    s->capture.height = v4l2_get_height(&cap_fmt);
++    s->capture.width = v4l2_get_width(&cap_fmt);
++    s->capture.sample_aspect_ratio = v4l2_get_sar(&s->capture);
++
++    /* the driver has chosen a format for the new frames: it is asked for
++     * that one again and not for the one of the old frames */
++    pix_fmt = ff_v4l2_format_v4l2_to_avfmt(V4L2_TYPE_IS_MULTIPLANAR(cap_fmt.type) ?
++                                           cap_fmt.fmt.pix_mp.pixelformat :
++                                           cap_fmt.fmt.pix.pixelformat, AV_CODEC_ID_RAWVIDEO);
++    if (pix_fmt != AV_PIX_FMT_NONE)
++        s->capture.av_pix_fmt = pix_fmt;
++
++    /* the picture can be smaller than the buffer: ask before the format is
++     * set again, a driver may forget the answer then */
++    ret = ioctl(s->fd, VIDIOC_G_SELECTION, &selection);
++    if (!ret && selection.r.width && selection.r.height &&
++        selection.r.width <= s->capture.width && selection.r.height <= s->capture.height) {
++        s->capture.height = selection.r.height;
++        s->capture.width  = selection.r.width;
++    }
++
++    s->reinit = 1;
++
++    ret = 0;
++    if (s->avctx)
++        ret = ff_set_dimensions(s->avctx, s->capture.width, s->capture.height);
++    if (ret < 0)
++        av_log(logger(ctx), AV_LOG_WARNING, "update avcodec height and width\n");
++
++    ret = ff_v4l2_m2m_codec_reinit(s);
++    if (ret) {
++        av_log(logger(ctx), AV_LOG_ERROR, "v4l2_m2m_codec_reinit\n");
++        return AVERROR(EINVAL);
++    }
++
++    /* reinit executed */
++    return 1;
++}
++
+ /**
+  * handle resolution change event and end of stream event
+  * returns 1 if reinit was successful, negative if it failed
+@@ -190,7 +276,10 @@ static int v4l2_handle_event(V4L2Context *ctx)
+     }
+ 
+     if (evt.type == V4L2_EVENT_EOS) {
+-        ctx->done = 1;
++        /* not the end if it comes with the last frame of the old size, and
++         * after a flush the last frame itself says when to go on */
++        if (!s->source_change && !s->drain_restart)
++            ctx->done = 1;
+         return 0;
+     }
+ 
+@@ -203,30 +292,25 @@ static int v4l2_handle_event(V4L2Context *ctx)
+         return 0;
+     }
+ 
+-    if (v4l2_resolution_changed(&s->capture, &cap_fmt)) {
+-        s->capture.height = v4l2_get_height(&cap_fmt);
+-        s->capture.width = v4l2_get_width(&cap_fmt);
+-        s->capture.sample_aspect_ratio = v4l2_get_sar(&s->capture);
+-    } else {
+-        v4l2_start_decode(ctx);
++    /*
++     * In the middle of a stream the driver still has frames of the old
++     * sequence. They come first, the last of them is marked, and only then
++     * are the capture buffers made anew: a decoder that is stopped before
++     * it has given them out loses these frames. The buffers are made anew
++     * also when their size is still right: a decoder that is only told to
++     * go on may mark the next frame as the last one again.
++     */
++    if (s->frames_taken) {
++        s->source_change = 1;
+         return 0;
+     }
+ 
+-    s->reinit = 1;
+-
+-    if (s->avctx)
+-        ret = ff_set_dimensions(s->avctx, s->capture.width, s->capture.height);
+-    if (ret < 0)
+-        av_log(logger(ctx), AV_LOG_WARNING, "update avcodec height and width\n");
+-
+-    ret = ff_v4l2_m2m_codec_reinit(s);
+-    if (ret) {
+-        av_log(logger(ctx), AV_LOG_ERROR, "v4l2_m2m_codec_reinit\n");
+-        return AVERROR(EINVAL);
++    if (!v4l2_resolution_changed(&s->capture, &cap_fmt)) {
++        v4l2_start_decode(ctx);
++        return 0;
+     }
+ 
+-    /* reinit executed */
+-    return 1;
++    return v4l2_source_change(ctx);
+ }
+ 
+ static int v4l2_stop_decode(V4L2Context *ctx)
+@@ -304,11 +388,18 @@ static V4L2Buffer* v4l2_dequeue_v4l2buf(V4L2Context *ctx, int timeout)
+             if (ctx->buffers[i].status == V4L2BUF_IN_DRIVER)
+                 goto start;
+         }
+-        ctx->done = 1;
++        ff_v4l2_context_drain_done(ctx);
+         return NULL;
+     }
+ 
+ start:
++    /* the last frame of the old sequence is out */
++    if (!V4L2_TYPE_IS_OUTPUT(ctx->type) && ctx_to_m2mctx(ctx)->source_change == 2) {
++        if (v4l2_source_change(ctx) < 0)
++            ctx->done = 1;
++        return NULL;
++    }
++
+     if (V4L2_TYPE_IS_OUTPUT(ctx->type))
+         pfd.events =  POLLOUT | POLLWRNORM;
+     else {
+@@ -389,6 +480,18 @@ dequeue:
+ 
+         ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_DQBUF, &buf);
+         if (ret) {
++            /* the queue has ended for the frames of the old size */
++            if (errno == EPIPE && !V4L2_TYPE_IS_OUTPUT(ctx->type) &&
++                ctx_to_m2mctx(ctx)->source_change) {
++                if (v4l2_source_change(ctx) < 0)
++                    ctx->done = 1;
++                return NULL;
++            }
++            if (errno == EPIPE && !V4L2_TYPE_IS_OUTPUT(ctx->type) &&
++                ctx_to_m2mctx(ctx)->drain_restart) {
++                ff_v4l2_context_drain_done(ctx);
++                return NULL;
++            }
+             if (errno != EAGAIN) {
+                 ctx->done = 1;
+                 if (errno != EPIPE)
+@@ -398,16 +501,38 @@ dequeue:
+             return NULL;
+         }
+ 
++#ifdef V4L2_BUF_FLAG_LAST
++        if (ctx_to_m2mctx(ctx)->source_change && !V4L2_TYPE_IS_OUTPUT(ctx->type) &&
++            (buf.flags & V4L2_BUF_FLAG_LAST)) {
++            int bytesused = V4L2_TYPE_IS_MULTIPLANAR(buf.type) ?
++                            buf.m.planes[0].bytesused : buf.bytesused;
++
++            ctx->buffers[buf.index].status = V4L2BUF_AVAILABLE;
++            if (!bytesused) {
++                /* the mark alone, without a frame */
++                if (v4l2_source_change(ctx) < 0)
++                    ctx->done = 1;
++                return NULL;
++            }
++            ctx_to_m2mctx(ctx)->source_change = 2;
++        } else
++#endif
+         if (ctx_to_m2mctx(ctx)->draining && !V4L2_TYPE_IS_OUTPUT(ctx->type)) {
+             int bytesused = V4L2_TYPE_IS_MULTIPLANAR(buf.type) ?
+                             buf.m.planes[0].bytesused : buf.bytesused;
+-            if (bytesused == 0) {
+-                ctx->done = 1;
++            /* an empty buffer with an error is a frame the driver did
++             * not give out, not the end */
++            if (bytesused == 0 && !(buf.flags & V4L2_BUF_FLAG_ERROR)) {
++                ctx->buffers[buf.index].status = V4L2BUF_AVAILABLE;
++                ff_v4l2_context_drain_done(ctx);
++                /* the decoder goes on: it gets its buffer back */
++                if (!ctx->done)
++                    ff_v4l2_buffer_enqueue(&ctx->buffers[buf.index]);
+                 return NULL;
+             }
+ #ifdef V4L2_BUF_FLAG_LAST
+             if (buf.flags & V4L2_BUF_FLAG_LAST)
+-                ctx->done = 1;
++                ff_v4l2_context_drain_done(ctx);
+ #endif
+         }
+ 
+@@ -640,14 +765,39 @@ int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* frame, int timeout)
+      *  1. decoded frame available
+      *  2. an input buffer is ready to be dequeued
+      */
+-    avbuf = v4l2_dequeue_v4l2buf(ctx, timeout);
+-    if (!avbuf) {
+-        if (ctx->done)
+-            return AVERROR_EOF;
++    for (;;) {
++        int bytesused, ret;
+ 
+-        return AVERROR(EAGAIN);
++        avbuf = v4l2_dequeue_v4l2buf(ctx, timeout);
++        if (!avbuf) {
++            if (ctx->done)
++                return AVERROR_EOF;
++
++            return AVERROR(EAGAIN);
++        }
++
++        /*
++         * A buffer with an error and with nothing in it holds no picture.
++         * A driver gives one back for a frame of the stream that is not
++         * shown, as VP9 and AV1 have them: it goes back to the driver.
++         */
++        bytesused = V4L2_TYPE_IS_MULTIPLANAR(avbuf->buf.type) ?
++                    avbuf->buf.m.planes[0].bytesused : avbuf->buf.bytesused;
++        if (bytesused || !(avbuf->buf.flags & V4L2_BUF_FLAG_ERROR)) {
++            /* a frame of a packet of before the last flush is not wanted */
++            const uint64_t id = ff_v4l2_buffer_pkt_id(avbuf);
++
++            if (!id || id > ctx_to_m2mctx(ctx)->flush_id)
++                break;
++        }
++
++        ret = ff_v4l2_buffer_enqueue(avbuf);
++        if (ret)
++            return ret;
+     }
+ 
++    ctx_to_m2mctx(ctx)->frames_taken = 1;
++
+     return ff_v4l2_buffer_buf_to_avframe(frame, avbuf);
+ }
+ 
+diff --git a/libavcodec/v4l2_context.h b/libavcodec/v4l2_context.h
+index a15e68a..c5e7ed6 100644
+--- a/libavcodec/v4l2_context.h
++++ b/libavcodec/v4l2_context.h
+@@ -167,6 +167,14 @@ int ff_v4l2_context_dequeue_packet(V4L2Context* ctx, AVPacket* pkt);
+  */
+ int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* f, int timeout);
+ 
++/**
++ * The driver has given out the last frame of a drain: that is the end of the
++ * stream, or after a flush the decoder is started again.
++ *
++ * @param[in] ctx The V4L2Context of the frames.
++ */
++void ff_v4l2_context_drain_done(V4L2Context* ctx);
++
+ /**
+  * Enqueues a buffer to a V4L2Context from an AVPacket
+  *
+diff --git a/libavcodec/v4l2_fmt.c b/libavcodec/v4l2_fmt.c
+index 3956236..45423b2 100644
+--- a/libavcodec/v4l2_fmt.c
++++ b/libavcodec/v4l2_fmt.c
+@@ -51,6 +51,9 @@ static const struct fmt_conversion {
+     { AV_FMT(YUV410P),     AV_CODEC(RAWVIDEO),    V4L2_FMT(YUV410) },
+     { AV_FMT(YUV410P),     AV_CODEC(RAWVIDEO),    V4L2_FMT(YVU410) },
+     { AV_FMT(NV12),        AV_CODEC(RAWVIDEO),    V4L2_FMT(NV12) },
++#ifdef V4L2_PIX_FMT_P010
++    { AV_FMT(P010),        AV_CODEC(RAWVIDEO),    V4L2_FMT(P010) },
++#endif
+     { AV_FMT(NONE),        AV_CODEC(MJPEG),       V4L2_FMT(MJPEG) },
+     { AV_FMT(NONE),        AV_CODEC(MJPEG),       V4L2_FMT(JPEG) },
+ #ifdef V4L2_PIX_FMT_SRGGB8
+diff --git a/libavcodec/v4l2_m2m.c b/libavcodec/v4l2_m2m.c
+index fe4c221..82d2fea 100644
+--- a/libavcodec/v4l2_m2m.c
++++ b/libavcodec/v4l2_m2m.c
+@@ -244,6 +244,8 @@ int ff_v4l2_m2m_codec_reinit(V4L2m2mContext *s)
+     /* 5. complete reinit */
+     s->draining = 0;
+     s->reinit = 0;
++    s->source_change = 0;
++    s->frames_taken = 0;
+ 
+     return 0;
+ }
+diff --git a/libavcodec/v4l2_m2m.h b/libavcodec/v4l2_m2m.h
+index b43c09a..04242e6 100644
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -66,6 +66,23 @@ typedef struct V4L2m2mContext {
+ 
+     /* null frame/packet received */
+     int draining;
++
++    /* decoder: the driver has announced another sequence in the stream.
++     * 1: the frames of the old one that it still has come first
++     * 2: the last of them has been taken */
++    int source_change;
++    /* decoder: the driver says when it has found another sequence */
++    int source_events;
++    /* decoder: the first of these was waited for */
++    int format_waited;
++
++    /* decoder: frames taken since the capture buffers were made */
++    int frames_taken;
++
++    /* decoder: the number of the last packet of before the last flush */
++    uint64_t flush_id;
++    /* decoder: flushed while the driver was giving out its last frames */
++    int drain_restart;
+     AVPacket buf_pkt;
+ 
+     /* Reference to a frame. Only used during encoding */
+diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
+index d95ae73..21c258e 100644
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -23,8 +23,12 @@
+ 
+ #include <linux/videodev2.h>
+ #include <sys/ioctl.h>
++#include <poll.h>
+ #include "config.h"
+ #include "libavutil/hwcontext.h"
++#if CONFIG_LIBDRM
++#include "libavutil/hwcontext_drm.h"
++#endif
+ #include "libavutil/pixfmt.h"
+ #include "libavutil/pixdesc.h"
+ #include "libavutil/opt.h"
+@@ -37,13 +41,45 @@
+ #include "v4l2_m2m.h"
+ #include "v4l2_fmt.h"
+ 
++/*
++ * A decoder knows what its frames are like only when it has seen the start
++ * of the stream, and says so. The capture format of before that is a guess:
++ * buffers made for it are too small for a stream of 10 bit, to name one.
++ * returns 1 if the driver has spoken
++ */
++static int v4l2_wait_format(V4L2m2mContext *s)
++{
++    struct pollfd pfd = { .fd = s->fd, .events = POLLPRI };
++    struct v4l2_event evt;
++    int found = 0;
++
++    if (!s->source_events || s->format_waited)
++        return 0;
++    s->format_waited = 1;
++
++    if (poll(&pfd, 1, 500) <= 0 || !(pfd.revents & POLLPRI)) {
++        av_log(s->avctx, AV_LOG_DEBUG, "the driver has not announced the format of its frames\n");
++        return 0;
++    }
++
++    do {
++        memset(&evt, 0, sizeof(evt));
++        if (ioctl(s->fd, VIDIOC_DQEVENT, &evt) < 0)
++            break;
++        if (evt.type == V4L2_EVENT_SOURCE_CHANGE)
++            found = 1;
++    } while (evt.pending);
++
++    return found;
++}
++
+ static int v4l2_try_start(AVCodecContext *avctx)
+ {
+     V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
+     V4L2Context *const capture = &s->capture;
+     V4L2Context *const output = &s->output;
+     struct v4l2_selection selection = { 0 };
+-    int ret;
++    int ret, announced = 0;
+ 
+     /* 1. start the output process */
+     if (!output->streamon) {
+@@ -57,6 +93,9 @@ static int v4l2_try_start(AVCodecContext *avctx)
+     if (capture->streamon)
+         return 0;
+ 
++    if (!capture->buffers)
++        announced = v4l2_wait_format(s);
++
+     /* 2. get the capture format */
+     capture->format.type = capture->type;
+     ret = ioctl(s->fd, VIDIOC_G_FMT, &capture->format);
+@@ -74,6 +113,33 @@ static int v4l2_try_start(AVCodecContext *avctx)
+         avctx->pix_fmt = capture->av_pix_fmt;
+     }
+ 
++    /* 2.2 the size of the frames is the one of the stream */
++    if (announced) {
++        struct v4l2_selection compose = {
++            .type   = V4L2_BUF_TYPE_VIDEO_CAPTURE,
++            .target = V4L2_SEL_TGT_COMPOSE,
++        };
++
++        if (V4L2_TYPE_IS_MULTIPLANAR(capture->type)) {
++            capture->width  = capture->format.fmt.pix_mp.width;
++            capture->height = capture->format.fmt.pix_mp.height;
++        } else {
++            capture->width  = capture->format.fmt.pix.width;
++            capture->height = capture->format.fmt.pix.height;
++        }
++
++        ret = ioctl(s->fd, VIDIOC_G_SELECTION, &compose);
++        if (!ret && compose.r.width && compose.r.height &&
++            compose.r.width <= capture->width && compose.r.height <= capture->height) {
++            capture->width  = compose.r.width;
++            capture->height = compose.r.height;
++        }
++
++        ret = ff_set_dimensions(avctx, capture->width, capture->height);
++        if (ret < 0)
++            av_log(avctx, AV_LOG_WARNING, "update avcodec height and width\n");
++    }
++
+     /* 3. set the crop parameters */
+     selection.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+     selection.r.height = avctx->coded_height;
+@@ -122,6 +188,7 @@ static int v4l2_prepare_decoder(V4L2m2mContext *s)
+     memset(&sub, 0, sizeof(sub));
+     sub.type = V4L2_EVENT_SOURCE_CHANGE;
+     ret = ioctl(s->fd, VIDIOC_SUBSCRIBE_EVENT, &sub);
++    s->source_events = ret >= 0;
+     if ( ret < 0) {
+         if (output->height == 0 || output->width == 0) {
+             av_log(s->avctx, AV_LOG_ERROR,
+@@ -235,6 +302,9 @@ static av_cold int v4l2_decode_init(AVCodecContext *avctx)
+         if (!s->device_ref)
+             return AVERROR(ENOMEM);
+ 
++        /* the frames are dma-bufs of the decoder, no DRM device is used */
++        ((AVDRMDeviceContext *)((AVHWDeviceContext *)s->device_ref->data)->hwctx)->fd = -1;
++
+         ret = av_hwdevice_ctx_init(s->device_ref);
+         if (ret < 0)
+             return ret;
+@@ -260,6 +330,32 @@ static av_cold int v4l2_decode_close(AVCodecContext *avctx)
+     return ff_v4l2_m2m_codec_end(avctx->priv_data);
+ }
+ 
++/*
++ * After a seek nothing of before it may come out. The queues of the driver
++ * are left alone: a driver may take a stop of them for a new stream, with
++ * all that follows from it. The frames of the packets of before the flush
++ * are dropped when they come, see ff_v4l2_context_dequeue_frame().
++ */
++static av_cold void v4l2_decode_flush(AVCodecContext *avctx)
++{
++    V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
++
++    av_packet_unref(&s->buf_pkt);
++
++    s->flush_id = s->pkt_id;
++
++    /* the driver was told that the stream ends: it goes on when it has
++     * given out its last frame, see v4l2_drain_done() */
++    if (s->draining) {
++        s->drain_restart = 1;
++        if (s->capture.done)
++            ff_v4l2_context_drain_done(&s->capture);
++    }
++
++    s->output.done  = 0;
++    s->capture.done = 0;
++}
++
+ #define OFFSET(x) offsetof(V4L2m2mPriv, x)
+ #define FLAGS AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_DECODING_PARAM
+ 
+@@ -300,6 +396,7 @@ static const AVOption options[] = {
+         .init           = v4l2_decode_init, \
+         FF_CODEC_RECEIVE_FRAME_CB(v4l2_receive_frame), \
+         .close          = v4l2_decode_close, \
++        .flush          = v4l2_decode_flush, \
+         .bsfs           = bsf_name, \
+         .p.capabilities = AV_CODEC_CAP_HARDWARE | AV_CODEC_CAP_DELAY | AV_CODEC_CAP_AVOID_PROBING, \
+         .caps_internal  = FF_CODEC_CAP_NOT_INIT_THREADSAFE | \
