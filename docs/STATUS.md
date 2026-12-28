@@ -2388,6 +2388,83 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   In the dark (the same night, the screen locked and off): the sensor
   reads 0 lux and the service holds 150 of 10000 (1.5 %). The backlight
   itself was not seen following, with the screen off.
+- Hardware video decode in Firefox, Qt programs and mpv (`packages/ffmpeg`,
+  ffmpeg 2:9.1-4.1; 2026-12-28, on the tablet, r47, over SSH with test
+  clips, pictures judged from screenshots, nobody watched the screen):
+  - All three reach the decoder through ffmpeg's V4L2 decoders, and Arch's
+    ffmpeg could not serve them: Firefox only takes frames as DRM PRIME
+    (dma-bufs), which it did not give out; Qt Multimedia only picks a
+    hardware decoder that names its pixel formats and whose kind of device
+    can be opened without a name; there was no AV1 decoder; frames had no
+    timestamps of their packets; a seek or a second sequence in a stream
+    ended the output, and with some streams the tablet reset (twice on
+    2026-12-28, about 02:43 and 02:51, with the stock library and an early
+    state of the patches). `packages/ffmpeg` is Arch Linux ARM's PKGBUILD
+    with seven patches (six for `libavcodec/v4l2_*`, one line in
+    `libavutil/hwcontext_drm.c`); its header says what each does. The file
+    list and the package's metadata equal the stock package's.
+  - Decoder against software, with the installed package (frame hashes, 120
+    to 150 frames each): H.264 1080p60 and 1080p30, HEVC 2160p60 and 1080p,
+    HEVC Main 10 (P010), VP9, AV1: the same pictures; frames as mapped
+    memory and as DRM PRIME: the same, every frame with its timestamp and
+    duration. A seek back to the start, playing to the end and again, a
+    second sequence of the same size (High, Baseline, High), a change of
+    resolution (1080p, 720p, 1080p): all frames, the same as software.
+    Frames that a program keeps over a change of resolution, a seek and the
+    end of the decoder stay intact, and no descriptor is left. No kernel
+    message from the decoder in these runs.
+  - Firefox 162, new profile, no setting changed: H.264 (1080p60, 1080p30
+    with sound) and HEVC (2160p60, 1080p Main 10) are decoded in hardware
+    ("V4L2 FFmpeg init successful", the decoder's device open in one of
+    its processes); a seek, a loop and the right picture after each were
+    seen. Its decoder process uses 1 % of one core where software takes
+    40 % (1080p60 H.264) and 157 % (2160p60 HEVC); all of Firefox 23 %
+    against 70 to 90 %, and 27 % against 213 %. Frames dropped in 12 s of
+    1080p60: 23 of 735, 19 of them in the first 4 s (software: 41 of 850).
+    **VP9 and AV1 stay in software**: Firefox decodes them with its own
+    bundled library, which comes before the system's ffmpeg and has no V4L2
+    decoder. No setting changes that order. A site that also offers H.264
+    serves it if VP9 and AV1 are switched off in Firefox
+    (`media.mediasource.vp9.enabled`, `media.av1.enabled`; YouTube then
+    stops at 1080p): not set in the image, the owner's choice.
+  - Qt Multimedia (6.12, its default ffmpeg backend, a `qml6` test player,
+    nothing set): picks `h264_`, `hevc_`, `vp9_` and `av1_v4l2m2m` by
+    itself. All six clips play and seek with the right picture, 0 to 13 %
+    of one core (stock, software, 1080p30: 25 %); the stream that changes
+    its resolution plays through, also with a seek over the change. Its
+    GStreamer backend was tried and is NOT used: with it a seek stalls for
+    2160p HEVC, VP9 and AV1 (it stops and restarts the decoder's queues,
+    which the Iris driver does not survive for these), and 10-bit video is
+    green.
+  - mpv and Haruna (the image's `mpv.conf` and `haruna.conf`, tried from a
+    temporary directory): mpv takes the hardware for H.264, HEVC 8 and 10
+    bit, VP9 and now AV1; Haruna was seen with AV1 and 2160p60 HEVC. A change of resolution in the stream no longer stops the
+    player for good: the stock decoder waited for every old frame while the
+    player kept the one it showed. mpv shows the test pattern's yellow and
+    cyan darker than Firefox and Qt do, in software just the same: mpv's
+    rendering, not examined.
+  - Open, in the kernel's Iris driver, not in ffmpeg: stopping and
+    restarting both queues (what GStreamer does for a seek) does not resume
+    for VP9, AV1 and 2160p HEVC ("session error ... invalid operation for
+    current state"); and the two resets above, whose step is NOT found
+    (the tests then ran changes of resolution and restarts of the queues).
+    The patched ffmpeg does neither the restart nor stock's abrupt new
+    start, and no reset came after it (2 h of tests); a program with its
+    own V4L2 code can still meet both.
+  - Limits: a system update replaces the package as soon as Arch Linux ARM
+    ships a newer ffmpeg (as with `networkmanager`); Firefox, Qt and mpv
+    then decode in software again until `packages/ffmpeg` is rebuilt on the
+    new version. NOT tested: a real web site, DRM-protected video, sound
+    by ear, power drawn, a KDE program other than Haruna, long playback,
+    sleep while a video plays.
+  - On the test tablet beyond the image: the build tools and headers that
+    ffmpeg's build needs, `qt6-multimedia-gstreamer` and `gst-libav`
+    (installed with pacman for these tests), test clips and a build tree
+    in `/var/tmp`. Stock `ffmpeg 2:9.1-4` is in pacman's cache.
+  - The image is rebuilt with ffmpeg 2:9.1-4.1 the same day and
+    `rootfs/check-rootfs.sh` passes (it now also checks that ffmpeg is the
+    patched build with the AV1 decoder). On the tablet: the package
+    installed with pacman; no partition written.
 - linux-gts9p 7.4.0-15 is built from r47 (the same images as on the
   tablet), gts9p-device is 1.0.982-17, gts9p-battery-health 0.2.0-3; the
   image is rebuilt with them, 2026-12-28, and `rootfs/check-rootfs.sh`
