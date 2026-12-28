@@ -51,6 +51,7 @@ grep -q 'kept its connection through sleep' "$new/usr/bin/NetworkManager" || err
 # tablet's video decoder through it (the text is of its last patch).
 grep -q 'buffers are still with the user' "$new"/usr/lib/libavcodec.so.[0-9]* || err "ffmpeg is not the patched build (packages/ffmpeg)"
 grep -q 'av1_v4l2m2m' "$new"/usr/lib/libavcodec.so.[0-9]* || err "ffmpeg has no V4L2 decoder for AV1"
+grep -q 'the decoder has stopped without a frame' "$new"/usr/lib/libavcodec.so.[0-9]* || err "ffmpeg is older than 2:9.1-4.2 (the end of a stream)"
 [ ! -e "$new/usr/lib/systemd/user/galaxy-companion-idle-refresh.service" ] || err "the Mutter-only idle refresh service is in the image"
 # Kernel 7.4.0-15 on: Landlock for pacman's whole download sandbox, the
 # hypervisor's watchdog fed by systemd, the charge voltage that follows the

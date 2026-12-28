@@ -22,6 +22,10 @@
 # - 0106: a change of resolution no longer waits for the program to free
 #   every old frame.  A player keeps the frame it shows, so mpv (Haruna)
 #   stood still for good at such a change.
+# - 0107: the wrapper asks for a packet only when it can take one.  It also
+#   asked while it still held one and at the end of the stream, where ffmpeg
+#   (the program) then stopped with a failed assertion and lost the last
+#   frames: the usual end of a VP9 or 10 bit HEVC file with this decoder.
 #
 # The patches are commits on top of FFmpeg n9.1, written out with
 # `git format-patch --start-number 100`: `git am` makes them commits again.
@@ -59,7 +63,7 @@
 
 pkgname=ffmpeg
 pkgver=9.1
-pkgrel=4.1 # x810
+pkgrel=4.2 # x810
 epoch=2
 pkgdesc='Complete solution to record, convert and stream audio and video'
 arch=(aarch64) # x810
@@ -176,6 +180,7 @@ source=(
   0104-avcodec-v4l2_m2m_dec-name-the-pixel-formats-of-the-d.patch # x810
   0105-avutil-hwcontext_drm-open-the-first-render-node-if-n.patch # x810
   0106-avcodec-v4l2_m2m-new-capture-buffers-without-waiting.patch # x810
+  0107-avcodec-v4l2_m2m_dec-ask-for-a-packet-only-when-one-.patch # x810
 )
 b2sums=('e1aaa1362a3c5bdc4db84bae74d5df76c30f78cfe2be44bd210f0891deb5816a25be1fe9b2a945dfa46b7776d943a544930b3831fd2bc3505d8f69673ecd5349'
         'e5f7b79f7731be9ee5a7280a9221fb531ac5a2d9820fc5870b68b0eabea667dfbe8f39f41c1e1763a4c84982896afaa54c81ff57847d203b70afafd726689e5d'
@@ -185,7 +190,8 @@ b2sums=('e1aaa1362a3c5bdc4db84bae74d5df76c30f78cfe2be44bd210f0891deb5816a25be1fe
         '61b4aeac32db2a3f7be3be144db9d0155d63426d81c8701f0a3ba865aed5bc8d52638d6421bf9380df83a993051fe6b74a3e6fa9a0fd5cca8d55e164e847481a'
         '15c3544bb2835609c35c82dac2eb81ed0f4827e3ea096066a6181b5bbf0c763891eb87153fb6b4fcbaa1c5a319698dd0574c1cc0ca32f7dcdcbf905cfe729a77'
         '219e74d49839c0f56989ad5a10cfd954f0631a34f79a1416fd903c13810912e6d3f56db89783f54923d89f4893a2b7fea19c1903ed871ade437a9a680ccf6e3d'
-        'c97ec132a01f6160bf557f0b7cfcc1d09cf4477dc8719e64d48de8bd9bde7412eb7437bc5cbdcb555fadcb5beffa31f92e4533018d395d76e083e31cee4f7c2b')
+        'c97ec132a01f6160bf557f0b7cfcc1d09cf4477dc8719e64d48de8bd9bde7412eb7437bc5cbdcb555fadcb5beffa31f92e4533018d395d76e083e31cee4f7c2b'
+        '85273a603d4f36b35f23996d793cf7d4bf2edada349eeae3b1484d5677cebc56fcead04e23a81ae09f17f4fcacca69b951356001d9abfa4f9872a167d1068b53')
 validpgpkeys=(DD1EC9E8DE085C629B3E1846B18E8928B3948D64) # Michael Niedermayer <michael@niedermayer.cc>
 
 prepare() {
