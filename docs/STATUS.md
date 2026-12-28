@@ -2426,7 +2426,8 @@ first-boot firmware provisioning, which upstream itself calls a draft.
     decoder. No setting changes that order. A site that also offers H.264
     serves it if VP9 and AV1 are switched off in Firefox
     (`media.mediasource.vp9.enabled`, `media.av1.enabled`; YouTube then
-    stops at 1080p): not set in the image, the owner's choice.
+    stops at 1080p): not set. The owner's decision (2026-12-28): Firefox
+    stays as it is, with software decoding as its fallback.
   - Qt Multimedia (6.12, its default ffmpeg backend, a `qml6` test player,
     nothing set): picks `h264_`, `hevc_`, `vp9_` and `av1_v4l2m2m` by
     itself. All six clips play and seek with the right picture, 0 to 13 %
