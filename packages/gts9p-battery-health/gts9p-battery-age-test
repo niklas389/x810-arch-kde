@@ -1,0 +1,144 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""The arithmetic of gts9p-battery-age; the package build runs it.
+
+    gts9p-battery-age-test PATH-OF-THE-SCRIPT
+"""
+import importlib.machinery
+import importlib.util
+import os
+import sys
+import tempfile
+import unittest
+
+loader = importlib.machinery.SourceFileLoader("battery_age", sys.argv.pop(1))
+age = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(age)
+
+
+class Steps(unittest.TestCase):
+    def test_samsung_s_table(self):
+        for cycles, volts in ((0, 4.40), (60.89, 4.40), (299.99, 4.40), (300, 4.38),
+                              (399, 4.38), (400, 4.36), (700, 4.34), (999.99, 4.34),
+                              (1000, 4.29), (5000, 4.29)):
+            self.assertEqual(age.voltage_for(cycles), round(volts * 1e6), cycles)
+
+    def test_never_rises_with_the_count(self):
+        volts = [age.voltage_for(cycles) for cycles in range(0, 1500)]
+        self.assertTrue(all(a >= b for a, b in zip(volts, volts[1:])))
+        self.assertEqual(max(volts), 4_400_000)
+
+
+class Count(unittest.TestCase):
+    def test_only_falling_levels_count(self):
+        self.assertEqual(age.counted(6089, 80, 79), 6090)
+        self.assertEqual(age.counted(6089, 80, 50), 6119)
+        self.assertEqual(age.counted(6089, 50, 80), 6089)
+        self.assertEqual(age.counted(6089, 80, 80), 6089)
+
+    def test_unknown_levels_count_nothing(self):
+        self.assertEqual(age.counted(6089, None, 40), 6089)
+        self.assertEqual(age.counted(6089, 40, None), 6089)
+
+    def test_a_full_discharge_is_one_cycle(self):
+        hundredths, last = 0, 100
+        for level in range(99, -1, -1):
+            hundredths, last = age.counted(hundredths, last, level), level
+        self.assertEqual(hundredths, 100)
+
+
+class Measured(unittest.TestCase):
+    def test_samsung_s_pairs(self):
+        for percent, cycles in ((100, 0), (104, 0), (75, 900), (65, 1200), (55, 1500),
+                                (87.5, 450), (70, 1050), (45, 1800)):
+            self.assertAlmostEqual(age.cycles_for_health(percent), cycles, msg=percent)
+
+    def test_less_capacity_is_never_fewer_cycles(self):
+        cycles = [age.cycles_for_health(percent / 10) for percent in range(1100, 300, -1)]
+        self.assertTrue(all(a <= b for a, b in zip(cycles, cycles[1:])))
+
+    def test_the_newest_result_at_its_upper_end(self):
+        results = [{"health_percent": 80.0, "uncertainty_percent": 3.0},
+                   {"health_percent": 90.5, "uncertainty_percent": 2.5}]
+        self.assertAlmostEqual(age.measured_health(results), 93.0)
+        for broken in ([], [{}], [{"health_percent": "x", "uncertainty_percent": 1}], None, [{"health_percent": 900, "uncertainty_percent": 1}]):
+            self.assertIsNone(age.measured_health(broken))
+
+    def test_the_older_of_the_two_decides(self):
+        self.assertEqual(age.age_in_cycles(6089, None), 60.89)
+        self.assertEqual(age.age_in_cycles(6089, 99.0), 60.89)      # 36 cycles
+        self.assertAlmostEqual(age.age_in_cycles(6089, 90.0), 360)  # a reset count, an aged pack
+        self.assertEqual(age.voltage_for(age.age_in_cycles(6089, 90.0)), 4_380_000)
+        self.assertEqual(age.age_in_cycles(50000, 99.0), 500)
+
+    def test_read_from_the_measurement_s_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "results.json")
+            self.assertIsNone(age.read_health(path))
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write('[{"health_percent": 88.0, "uncertainty_percent": 4.0}]')
+            self.assertAlmostEqual(age.read_health(path), 92.0)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("[")
+            self.assertIsNone(age.read_health(path))
+
+
+class Android(unittest.TestCase):
+    def test_the_file_as_android_writes_it(self):
+        self.assertEqual(age.parse_android_count("6089"), 6089)
+        self.assertEqual(age.parse_android_count("6089\n"), 6089)
+        self.assertEqual(age.parse_android_count("0"), 0)
+
+    def test_anything_else_is_no_count(self):
+        for text in ("", "debugfs: File not found", "-5", "60.89", "12345678"):
+            self.assertIsNone(age.parse_android_count(text), text)
+
+
+class State(unittest.TestCase):
+    def test_kept_and_read_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "sub", "age.json")
+            self.assertIsNone(age.load(path))
+            age.save({"hundredths": 6089, "level": 77, "start": "android"}, path)
+            self.assertEqual(age.load(path), {"hundredths": 6089, "level": 77, "start": "android"})
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("{broken")
+            self.assertIsNone(age.load(path))
+
+
+class Voltage(unittest.TestCase):
+    def supply(self, folder, now, rated=4_400_000):
+        for name, value in (("constant_charge_voltage", now), ("constant_charge_voltage_max", rated)):
+            with open(os.path.join(folder, name), "w", encoding="ascii") as handle:
+                handle.write(f"{value}\n")
+
+    def written(self, folder):
+        with open(os.path.join(folder, "constant_charge_voltage"), encoding="ascii") as handle:
+            return handle.read()
+
+    def test_a_new_pack_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.supply(folder, 4_400_000)
+            self.assertEqual(age.apply_voltage(60.89, folder), 4_400_000)
+            self.assertEqual(self.written(folder), "4400000\n")
+
+    def test_an_aged_pack_gets_its_step(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.supply(folder, 4_400_000)
+            self.assertEqual(age.apply_voltage(450, folder), 4_360_000)
+            self.assertEqual(self.written(folder), "4360000")
+
+    def test_never_above_the_kernel_s_rating(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.supply(folder, 4_350_000, rated=4_350_000)
+            self.assertEqual(age.apply_voltage(0, folder), 4_350_000)
+            self.assertEqual(self.written(folder), "4350000\n")
+
+    def test_a_kernel_without_the_attribute(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertIsNone(age.apply_voltage(450, folder))
+            self.assertEqual(os.listdir(folder), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

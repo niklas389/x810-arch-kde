@@ -1,18 +1,24 @@
 # SPDX-License-Identifier: MIT
 # The Galaxy Tab S9+ fuel gauge reports no full-charge capacity, and Samsung
 # keeps no measured one either (docs/STATUS.md).  This measures it on request
-# with one discharge between two rested points.
+# with one discharge between two rested points.  gts9p-battery-age counts the
+# cycles as Android did and lowers the charge voltage by Samsung's table.
 pkgname=gts9p-battery-health
-pkgver=0.1.0
-pkgrel=1
-pkgdesc="Measure the present capacity of the Galaxy Tab S9+ battery"
+pkgver=0.2.0
+pkgrel=3
+pkgdesc="Galaxy Tab S9+ battery: measure its capacity, count its cycles, charge voltage by age"
 arch=('any')
 license=('MIT')
-depends=('python' 'systemd')
-source=('gts9p-battery-measure' 'gts9p-battery-measure.service')
-sha256sums=('SKIP' 'SKIP')
+depends=('python' 'systemd' 'e2fsprogs')
+install=gts9p-battery-health.install
+source=('gts9p-battery-measure' 'gts9p-battery-measure.service'
+        'gts9p-battery-age' 'gts9p-battery-age.service' 'gts9p-battery-age-test')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
+  PYTHONDONTWRITEBYTECODE=1 python3 "$srcdir/gts9p-battery-age-test" "$srcdir/gts9p-battery-age"
+  install -Dm755 "$srcdir/gts9p-battery-age" "$pkgdir/usr/bin/gts9p-battery-age"
+  install -Dm644 "$srcdir/gts9p-battery-age.service" "$pkgdir/usr/lib/systemd/system/gts9p-battery-age.service"
   install -Dm755 "$srcdir/gts9p-battery-measure" "$pkgdir/usr/bin/gts9p-battery-measure"
   install -Dm644 "$srcdir/gts9p-battery-measure.service" "$pkgdir/usr/lib/systemd/system/gts9p-battery-measure.service"
 }

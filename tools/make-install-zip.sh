@@ -69,6 +69,13 @@ Session=plasma
 CONF
 fi
 rm -f "$new"/etc/ssh/ssh_host_* "$new/etc/machine-id"; echo uninitialized > "$new/etc/machine-id"
+# The battery's records of the installation before, if the owner copied them
+# to device/battery/ (/var/lib/gts9p-battery/age.json and results.json): the
+# count of cycles would otherwise start again at Android's last figure.
+for f in age.json results.json; do
+  rm -f "$new/var/lib/gts9p-battery/$f"
+  [ ! -s "/x810/device/battery/$f" ] || install -Dm644 "/x810/device/battery/$f" "$new/var/lib/gts9p-battery/$f"
+done
 cp "$new"/usr/lib/modules/*/android/{boot,init_boot,vendor_boot,dtbo,vbmeta}.img /out/bundle/
 chmod 644 /out/bundle/*.img
 EOF

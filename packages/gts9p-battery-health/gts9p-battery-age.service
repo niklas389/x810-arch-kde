@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Count the battery's cycles, lower its charge voltage with age
+ConditionPathExists=/sys/class/power_supply/sm5714-battery
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/gts9p-battery-age run
+Restart=on-failure
+RestartSec=60
+StateDirectory=gts9p-battery
+# Android's count is read once from sec_efs.  That partition must never be
+# written: this service can open it for reading only, and no other device.
+DevicePolicy=closed
+DeviceAllow=/dev/disk/by-partlabel/sec_efs r
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
