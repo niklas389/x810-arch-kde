@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 11:55:45 +0000
+Subject: [PATCH] FROMLIST: media: iris: allow level 5.0 H.264 and HEVC streams
+ on Agatti with Gen2 firmware
+
+The Gen2 decoder caps on Agatti cap H.264 at level 4.2 and HEVC at level
+4.1, the latter being the default rather than the maximum of the vendor
+driver, which allows both codecs up to level 5.0 on this core. GStreamer
+builds its sink caps from the level menu, so it refuses to link any
+stream signalling a higher level before the driver sees it, even a
+416x240 one. With the Gen1 firmware, which advertises up to level 6.2,
+the same streams decode.
+
+Advertise levels up to 5.0 for both codecs, as the vendor driver does.
+
+Fixes: 4278c4e87a2f ("media: iris: add Gen2 firmware support on the Agatti platform")
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: fix decoder firmware crashes and stalls" v2, patch 22/26,
+https://lore.kernel.org/all/20261218-iris-gen1-fixes-v2-22-5eaaf1d8b652@oss.qualcomm.com/
+not in mainline v7.4
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen2.c | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2.c
+index 3990e656261721c93e42261a4eb1115cec201a21..e1f971581b28126474b7d2cca620f64ed1299585 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2.c
+@@ -2083,7 +2083,7 @@ static const struct platform_inst_fw_cap inst_fw_cap_gen2_ar50lt_dec[] = {
+ 	{
+ 		.cap_id = LEVEL_H264,
+ 		.min = V4L2_MPEG_VIDEO_H264_LEVEL_1_0,
+-		.max = V4L2_MPEG_VIDEO_H264_LEVEL_4_2,
++		.max = V4L2_MPEG_VIDEO_H264_LEVEL_5_0,
+ 		.step_or_mask = BIT(V4L2_MPEG_VIDEO_H264_LEVEL_1_0) |
+ 				BIT(V4L2_MPEG_VIDEO_H264_LEVEL_1B) |
+ 				BIT(V4L2_MPEG_VIDEO_H264_LEVEL_1_1) |
+@@ -2097,7 +2097,8 @@ static const struct platform_inst_fw_cap inst_fw_cap_gen2_ar50lt_dec[] = {
+ 				BIT(V4L2_MPEG_VIDEO_H264_LEVEL_3_2) |
+ 				BIT(V4L2_MPEG_VIDEO_H264_LEVEL_4_0) |
+ 				BIT(V4L2_MPEG_VIDEO_H264_LEVEL_4_1) |
+-				BIT(V4L2_MPEG_VIDEO_H264_LEVEL_4_2),
++				BIT(V4L2_MPEG_VIDEO_H264_LEVEL_4_2) |
++				BIT(V4L2_MPEG_VIDEO_H264_LEVEL_5_0),
+ 		.value = V4L2_MPEG_VIDEO_H264_LEVEL_4_2,
+ 		.hfi_id = HFI_PROP_LEVEL,
+ 		.flags = CAP_FLAG_OUTPUT_PORT | CAP_FLAG_MENU,
+@@ -2106,14 +2107,15 @@ static const struct platform_inst_fw_cap inst_fw_cap_gen2_ar50lt_dec[] = {
+ 	{
+ 		.cap_id = LEVEL_HEVC,
+ 		.min = V4L2_MPEG_VIDEO_HEVC_LEVEL_1,
+-		.max = V4L2_MPEG_VIDEO_HEVC_LEVEL_4_1,
++		.max = V4L2_MPEG_VIDEO_HEVC_LEVEL_5,
+ 		.step_or_mask = BIT(V4L2_MPEG_VIDEO_HEVC_LEVEL_1) |
+ 				BIT(V4L2_MPEG_VIDEO_HEVC_LEVEL_2) |
+ 				BIT(V4L2_MPEG_VIDEO_HEVC_LEVEL_2_1) |
+ 				BIT(V4L2_MPEG_VIDEO_HEVC_LEVEL_3) |
+ 				BIT(V4L2_MPEG_VIDEO_HEVC_LEVEL_3_1) |
+ 				BIT(V4L2_MPEG_VIDEO_HEVC_LEVEL_4) |
+-				BIT(V4L2_MPEG_VIDEO_HEVC_LEVEL_4_1),
++				BIT(V4L2_MPEG_VIDEO_HEVC_LEVEL_4_1) |
++				BIT(V4L2_MPEG_VIDEO_HEVC_LEVEL_5),
+ 		.value = V4L2_MPEG_VIDEO_HEVC_LEVEL_4_1,
+ 		.hfi_id = HFI_PROP_LEVEL,
+ 		.flags = CAP_FLAG_OUTPUT_PORT | CAP_FLAG_MENU,

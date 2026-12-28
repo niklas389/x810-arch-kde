@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vishnu Reddy <busanna.reddy@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 09:57:31 +0000
+Subject: [PATCH] FROMLIST: media: iris: Skip redundant HFI_PROP_TIER updates
+
+V4L2_CID_MPEG_VIDEO_HEVC_TIER is stored in fw_caps[TIER].value. The
+TIER cap has hfi_id HFI_PROP_TIER, so the tier reaches the firmware as
+HFI_PROP_TIER. The TIER_AV1 cap also has hfi_id HFI_PROP_TIER.
+
+For HEVC decode, HFI_PROP_TIER is sent three times during session
+setup:
+
+- iris_hfi_gen2_set_tier() sends fw_caps[TIER].value on
+  HFI_PORT_BITSTREAM.
+- iris_set_properties() then calls .set of every cap in cap id order.
+  TIER_AV1 comes before TIER, so TIER_AV1.set sends its default of 0
+  on HFI_PORT_BITSTREAM, which overwrites the value set by
+  iris_hfi_gen2_set_tier().
+- TIER.set then sends fw_caps[TIER].value on HFI_PORT_RAW.
+
+The firmware is left with tier 0 on HFI_PORT_BITSTREAM.
+
+AV1 has no tier. Drop the TIER_AV1 cap, read the tier from TIER in
+iris_hfi_gen2_set_tier(), and remove HFI_PROP_TIER from the AV1 input
+config params.
+
+Fixes: 2af481a459a4 ("media: iris: Define AV1-specific platform capabilities and properties")
+Cc: stable@vger.kernel.org
+Reviewed-by: Bryan O'Donoghue <bryan.odonoghue@linaro.org>
+Reviewed-by: Deepa Guthyappa Madivalara <deepa.madivalara@oss.qualcomm.com>
+Tested-by: Shigeaki Asai <asai.6265@gmail.com>
+Signed-off-by: Vishnu Reddy <busanna.reddy@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: Fix issues exposed during decoder seek" v4, patch 2/3,
+https://lore.kernel.org/all/20261218-fix_dec_seek-v4-2-e05542fc5440@oss.qualcomm.com/
+not in mainline v7.4
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen2.c      | 11 -----------
+ .../media/platform/qcom/iris/iris_hfi_gen2_command.c  |  3 +--
+ .../media/platform/qcom/iris/iris_platform_common.h   |  1 -
+ 3 files changed, 1 insertion(+), 14 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2.c
+index 79bbd06ef8d2be11582a6b81da3104b6273f7250..3990e656261721c93e42261a4eb1115cec201a21 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2.c
+@@ -999,16 +999,6 @@ static const struct platform_inst_fw_cap inst_fw_cap_sm8550_dec[] = {
+ 		.flags = CAP_FLAG_OUTPUT_PORT | CAP_FLAG_MENU,
+ 		.set = iris_set_u32_enum,
+ 	},
+-	{
+-		.cap_id = TIER_AV1,
+-		.min = 0,
+-		.max = 1,
+-		.step_or_mask = 1,
+-		.value = 0,
+-		.hfi_id = HFI_PROP_TIER,
+-		.flags = CAP_FLAG_INPUT_PORT,
+-		.set = iris_set_u32,
+-	},
+ 	{
+ 		.cap_id = DRAP,
+ 		.min = 0,
+@@ -1856,7 +1846,6 @@ static const u32 sm8550_vdec_input_config_param_av1[] = {
+ 	HFI_PROP_BUFFER_FW_MIN_OUTPUT_COUNT,
+ 	HFI_PROP_PROFILE,
+ 	HFI_PROP_LEVEL,
+-	HFI_PROP_TIER,
+ 	HFI_PROP_AV1_FILM_GRAIN_PRESENT,
+ 	HFI_PROP_AV1_SUPER_BLOCK_ENABLED,
+ 	HFI_PROP_SIGNAL_COLOR_INFO,
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
+index 638324f5fc8ab6f005d5e3252e13908369bc2c45..90d198764d755a923ed923643c56e19f93d5327c 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
+@@ -603,8 +603,7 @@ static int iris_hfi_gen2_set_tier(struct iris_inst *inst, u32 plane)
+ {
+ 	u32 port = iris_hfi_gen2_get_port(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+ 	struct iris_inst_hfi_gen2 *inst_hfi_gen2 = to_iris_inst_hfi_gen2(inst);
+-	u32 tier_cap = (inst->codec == V4L2_PIX_FMT_AV1) ? TIER_AV1 : TIER;
+-	u32 tier = inst->fw_caps[tier_cap].value;
++	u32 tier = inst->fw_caps[TIER].value;
+ 
+ 	inst_hfi_gen2->src_subcr_params.tier = tier;
+ 
+diff --git a/drivers/media/platform/qcom/iris/iris_platform_common.h b/drivers/media/platform/qcom/iris/iris_platform_common.h
+index cddab9a9c375abc6f803f98272619ecde8ea7873..973a6f91a49b2cffb6ff7e981d82a11a1a95d0b1 100644
+--- a/drivers/media/platform/qcom/iris/iris_platform_common.h
++++ b/drivers/media/platform/qcom/iris/iris_platform_common.h
+@@ -135,7 +135,6 @@ enum platform_inst_fw_cap_type {
+ 	LEVEL_VP9,
+ 	PROFILE_AV1,
+ 	LEVEL_AV1,
+-	TIER_AV1,
+ 	DRAP,
+ 	FILM_GRAIN,
+ 	SUPER_BLOCK,

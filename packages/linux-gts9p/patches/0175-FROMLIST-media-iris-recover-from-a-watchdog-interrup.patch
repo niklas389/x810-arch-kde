@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 11:55:30 +0000
+Subject: [PATCH] FROMLIST: media: iris: recover from a watchdog interrupt on
+ Gen1 firmware
+
+After a firmware crash on QRB2210 RB1 that raised the watchdog interrupt
+instead of a system error message, every later session failed to open.
+The interrupt thread leaves the interrupt disabled after a watchdog,
+expecting the firmware to be restarted, but only the Gen2 response
+handler checks for the watchdog and starts the system error handling.
+On Gen1 the core stays in the INIT state with its interrupt off, so the
+firmware is never restarted and every command times out.
+
+Check for the watchdog in the Gen1 response handler as well and handle
+it like a system error event.
+
+Fixes: fb583a214337 ("media: iris: introduce host firmware interface with necessary hooks")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: fix decoder firmware crashes and stalls" v2, patch 7/26,
+https://lore.kernel.org/all/20261218-iris-gen1-fixes-v2-7-5eaaf1d8b652@oss.qualcomm.com/
+not in mainline v7.4
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 73fb9884098e56f069545ba6d0672317e25c7717..b6235bf2f14e79e501e131416a6fbf9cac72cdac 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -11,6 +11,7 @@
+ #include "iris_instance.h"
+ #include "iris_vdec.h"
+ #include "iris_vpu_buffer.h"
++#include "iris_vpu_common.h"
+ 
+ static void iris_hfi_gen1_read_changed_params(struct iris_inst *inst,
+ 					      struct hfi_msg_event_notify_pkt *pkt)
+@@ -771,6 +772,11 @@ static void iris_hfi_gen1_flush_debug_queue(struct iris_core *core, u8 *packet)
+ 
+ void iris_hfi_gen1_response_handler(struct iris_core *core)
+ {
++	if (iris_vpu_watchdog(core, core->intr_status)) {
++		iris_core_set_error(core);
++		return;
++	}
++
+ 	memset(core->response_packet, 0, sizeof(struct hfi_pkt_hdr));
+ 	while (!iris_hfi_queue_msg_read(core, core->response_packet)) {
+ 		iris_hfi_gen1_handle_response(core, core->response_packet);

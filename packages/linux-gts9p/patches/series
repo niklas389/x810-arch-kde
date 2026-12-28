@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: eb5749a06fc406c90c70387d022025e47bc5b291
+# tree: a54290734adc0e4e7a6977c0b385f5e404d74733
 #
 # 1. Port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased from v7.2.9
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -191,3 +191,41 @@
 0158-Input-samsung_wacom_w90xx-reset-a-controller-that-ha.patch
 0159-power-supply-sm5714_battery-a-charge-voltage-that-ca.patch
 0160-watchdog-gunyah-let-a-board-name-the-watchdog-gts9pw.patch
+# 17. The Iris video decoder: fixes from mainline after v7.4 (UPSTREAM) and from the
+# linux-media list (FROMLIST); each patch names its origin
+0161-UPSTREAM-media-iris-Retain-firmware-confirmed-video_.patch
+0162-FROMLIST-media-iris-Skip-redundant-decoder-input-con.patch
+0163-FROMLIST-media-iris-Skip-redundant-HFI_PROP_TIER-upd.patch
+0164-FROMLIST-media-iris-Use-firmware-reported-count-for-.patch
+0165-UPSTREAM-media-qcom-iris-release-OPP-constraints-on-.patch
+0166-UPSTREAM-media-qcom-iris-fix-PAS-ID-passed-to-set_re.patch
+0167-UPSTREAM-Revert-media-iris-reject-open-when-the-sess.patch
+0168-UPSTREAM-media-iris-Fix-runtime-PM-reference-imbalan.patch
+0169-FROMLIST-media-iris-defer-Gen1-decoder-capture-set-u.patch
+0170-FROMLIST-media-iris-defer-Gen2-decoder-capture-set-u.patch
+0171-FROMLIST-media-iris-keep-returned-Gen2-DPBs-until-th.patch
+0172-FROMLIST-media-iris-don-t-free-the-m2m-context-while.patch
+0173-FROMLIST-media-iris-don-t-send-commands-for-sessions.patch
+0174-FROMLIST-media-iris-don-t-wait-for-the-interrupt-thr.patch
+0175-FROMLIST-media-iris-recover-from-a-watchdog-interrup.patch
+0176-FROMLIST-media-iris-restart-firmware-that-stops-answ.patch
+0177-FROMLIST-media-iris-flush-the-Gen1-decoder-before-st.patch
+0178-FROMLIST-media-iris-send-a-single-CONTINUE-when-resu.patch
+0179-FROMLIST-media-iris-requeue-the-DPBs-when-V4L2_DEC_C.patch
+0180-FROMLIST-media-iris-keep-the-DPBs-over-a-resolution-.patch
+0181-FROMLIST-media-iris-refuse-decoder-and-encoder-comma.patch
+0182-FROMLIST-media-iris-free-the-DPBs-the-Gen1-firmware-.patch
+0183-FROMLIST-media-iris-fail-the-queues-on-content-the-d.patch
+0184-FROMLIST-media-iris-don-t-complete-buffers-queued-be.patch
+0185-FROMLIST-media-iris-don-t-signal-end-of-stream-on-a-.patch
+0186-FROMLIST-media-iris-don-t-return-a-LAST-buffer-while.patch
+0187-FROMLIST-media-iris-hold-back-a-Gen2-resolution-chan.patch
+0188-FROMLIST-media-iris-return-empty-Gen2-capture-buffer.patch
+0189-FROMLIST-media-iris-return-dropped-Gen1-capture-buff.patch
+0190-FROMLIST-media-iris-allow-level-5.0-H.264-and-HEVC-s.patch
+0191-FROMLIST-media-iris-release-internal-buffers-before-.patch
+0192-FROMLIST-media-iris-don-t-reprogram-codec-power-coll.patch
+0193-FROMLIST-media-iris-ignore-Gen1-flush-returns-that-c.patch
+0194-FROMLIST-media-iris-decode-streams-down-to-96x96-on-.patch
+# 18. Ours: a seek while a change of size is pending (GStreamer) ended the decoder session
+0195-media-iris-queue-the-input-internal-buffers-once-whe.patch

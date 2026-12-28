@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 11:55:47 +0000
+Subject: [PATCH] FROMLIST: media: iris: don't reprogram codec power collapse
+ on resume
+
+Each resume sends HFI_PROPERTY_SYS_CODEC_POWER_PLANE_CTRL again, right
+after the firmware boots back from power collapse, possibly with a
+session still open. The property is already set at core init and
+survives power collapse; neither the venus driver nor the downstream
+driver sends it again on resume.
+
+On QCM2290 the Gen1 firmware occasionally stops reading the command
+queue during long decoding runs, and reprogramming the property on
+resume is one of the differences from venus, which doesn't show the
+stall on the same firmware. Stop doing it.
+
+Fixes: bb8a95aa038e ("media: iris: implement power management")
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: fix decoder firmware crashes and stalls" v2, patch 24/26,
+https://lore.kernel.org/all/20261218-iris-gen1-fixes-v2-24-5eaaf1d8b652@oss.qualcomm.com/
+not in mainline v7.4
+---
+ drivers/media/platform/qcom/iris/iris_hfi_common.c | 5 -----
+ 1 file changed, 5 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_common.c b/drivers/media/platform/qcom/iris/iris_hfi_common.c
+index 7ae38a2d1b9470a19d3cab6d85ddca424ed64330..0ae3d28c9a2a9683b219323ce8e101185449d1dc 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_common.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_common.c
+@@ -147,7 +147,6 @@ int iris_hfi_pm_suspend(struct iris_core *core)
+ int iris_hfi_pm_resume(struct iris_core *core)
+ {
+ 	const struct vpu_ops *vpu_ops = core->iris_platform_data->vpu_ops;
+-	const struct iris_hfi_sys_ops *ops = core->hfi_sys_ops;
+ 	int ret;
+ 
+ 	ret = iris_vpu_power_on(core);
+@@ -169,10 +168,6 @@ int iris_hfi_pm_resume(struct iris_core *core)
+ 	if (vpu_ops->disable_arp)
+ 		vpu_ops->disable_arp(core);
+ 
+-	ret = ops->sys_interframe_powercollapse(core);
+-	if (ret)
+-		goto err_suspend_hw;
+-
+ 	return 0;
+ 
+ err_suspend_hw:

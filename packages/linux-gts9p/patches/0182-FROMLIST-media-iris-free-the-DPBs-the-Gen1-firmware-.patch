@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 11:55:37 +0000
+Subject: [PATCH] FROMLIST: media: iris: free the DPBs the Gen1 firmware
+ returns after a resolution change
+
+vp90-2-22-svc_1280x720_3 crashes the Gen1 firmware on QRB2210 RB1 and
+on QCS6490 RB3 Gen2, after a resolution change that needs bigger DPBs.
+The firmware keeps some DPBs over the change, as references for the
+next frames, and iris doesn't destroy those. The new DPBs, however, get
+the same indices as the old ones, and a DPB returned by the firmware is
+looked up by its index. A new DPB coming back is then marked as an old
+one being returned, while the old DPB is still in use, so the next
+resolution change frees memory the firmware is still reading from.
+When the old DPB itself comes back, iris treats it as a free DPB that
+can be queued again, although it is too small for the new frames.
+
+Look the DPBs up by their address, and free a returned DPB that is
+smaller than the current DPB size instead of keeping it for reuse, as
+the downstream driver does.
+
+With this the svc_1280x720_3 decode no longer crashes the firmware on
+either board: 6 of 6 runs complete on each, though the output still
+doesn't match.
+
+Fixes: 7c452ffda30c ("media: iris: Skip destroying internal buffer if not dequeued")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: fix decoder firmware crashes and stalls" v2, patch 14/26,
+https://lore.kernel.org/all/20261218-iris-gen1-fixes-v2-14-5eaaf1d8b652@oss.qualcomm.com/
+not in mainline v7.4
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 7f32c16f75a91092d0b1f5bd980e17589f9bbc72..94c40209c32ac46db17df0835e9f8da0f0a9ca08 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -447,8 +447,7 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
+ 			if (!(iter->attr & BUF_ATTR_QUEUED))
+ 				continue;
+ 
+-			found = (iter->index == output_tag &&
+-				iter->data_offset == offset);
++			found = iter->device_addr == uncom_pkt->packet_buffer;
+ 
+ 			if (found) {
+ 				buf = iter;
+@@ -473,6 +472,8 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
+ 
+ 	if (buf->type == BUF_DPB) {
+ 		buf->attr &= ~BUF_ATTR_QUEUED;
++		if (buf->buffer_size < inst->buffers[BUF_DPB].size)
++			iris_destroy_internal_buffer(inst, buf);
+ 		return;
+ 	}
+ 

@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 11:55:49 +0000
+Subject: [PATCH] FROMLIST: media: iris: decode streams down to 96x96 on AR50LT
+
+iris refuses to decode anything smaller than 128x128 on AR50LT, but the
+decoder handles smaller streams: the vendor driver allows 96x96 for
+decoding on this SoC, and H.264, HEVC and VP9 streams down to 96x96
+decode correctly with both the Gen1 and the Gen2 firmware.
+
+The encoder can't follow, as the Gen1 firmware fails to encode anything
+narrower than 128 pixels. Add an optional decoder-only minimum frame
+size and use it for AR50LT.
+
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: fix decoder firmware crashes and stalls" v2, patch 26/26,
+https://lore.kernel.org/all/20261218-iris-gen1-fixes-v2-26-5eaaf1d8b652@oss.qualcomm.com/
+not in mainline v7.4
+---
+ .../media/platform/qcom/iris/iris_platform_common.h |  2 ++
+ .../platform/qcom/iris/iris_platform_vpu_ar50lt.c   |  2 ++
+ drivers/media/platform/qcom/iris/iris_utils.c       | 13 +++++++++++++
+ drivers/media/platform/qcom/iris/iris_utils.h       |  1 +
+ drivers/media/platform/qcom/iris/iris_vb2.c         |  3 +--
+ drivers/media/platform/qcom/iris/iris_vidc.c        |  3 +--
+ 6 files changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_platform_common.h b/drivers/media/platform/qcom/iris/iris_platform_common.h
+index 973a6f91a49b2cffb6ff7e981d82a11a1a95d0b1..d627f6bf180e594b9a0c516e5cde735ba70863de 100644
+--- a/drivers/media/platform/qcom/iris/iris_platform_common.h
++++ b/drivers/media/platform/qcom/iris/iris_platform_common.h
+@@ -117,6 +117,8 @@ struct platform_inst_caps {
+ 	u32 max_frame_width;
+ 	u32 min_frame_height;
+ 	u32 max_frame_height;
++	u32 min_dec_frame_width;
++	u32 min_dec_frame_height;
+ 	u32 max_mbpf;
+ 	u32 mb_cycles_vsp;
+ 	u32 mb_cycles_vpp;
+diff --git a/drivers/media/platform/qcom/iris/iris_platform_vpu_ar50lt.c b/drivers/media/platform/qcom/iris/iris_platform_vpu_ar50lt.c
+index 43460b82ae77abe1b90ae057fb3145a53b306801..7498c4049f68d5a07ff2fad9c112553c494a2f65 100644
+--- a/drivers/media/platform/qcom/iris/iris_platform_vpu_ar50lt.c
++++ b/drivers/media/platform/qcom/iris/iris_platform_vpu_ar50lt.c
+@@ -75,6 +75,8 @@ static struct platform_inst_caps platform_inst_cap_ar50lt = {
+ 	.max_frame_width = 1920,
+ 	.min_frame_height = 128,
+ 	.max_frame_height = 1920,
++	.min_dec_frame_width = 96,
++	.min_dec_frame_height = 96,
+ 	.max_mbpf = (1920 * 1088) / 256,
+ 	.mb_cycles_vpp = 440,
+ 	.mb_cycles_fw = 733003,
+diff --git a/drivers/media/platform/qcom/iris/iris_utils.c b/drivers/media/platform/qcom/iris/iris_utils.c
+index e775e3ebf59ee8b478608f5733f56c0276009dd8..5c070ab9b30bf2c7abeaf93d6f0268632397b64c 100644
+--- a/drivers/media/platform/qcom/iris/iris_utils.c
++++ b/drivers/media/platform/qcom/iris/iris_utils.c
+@@ -32,6 +32,19 @@ int iris_get_mbpf(struct iris_inst *inst)
+ 	return NUM_MBS_PER_FRAME(height, width);
+ }
+ 
++void iris_get_min_frame_size(struct iris_inst *inst, u32 *width, u32 *height)
++{
++	const struct platform_inst_caps *caps = inst->core->iris_platform_data->inst_caps;
++
++	*width = caps->min_frame_width;
++	*height = caps->min_frame_height;
++
++	if (inst->domain == DECODER && caps->min_dec_frame_width) {
++		*width = caps->min_dec_frame_width;
++		*height = caps->min_dec_frame_height;
++	}
++}
++
+ bool iris_split_mode_enabled(struct iris_inst *inst)
+ {
+ 	return inst->fmt_dst->fmt.pix_mp.pixelformat == V4L2_PIX_FMT_NV12 ||
+diff --git a/drivers/media/platform/qcom/iris/iris_utils.h b/drivers/media/platform/qcom/iris/iris_utils.h
+index be23acc0e84849d459b534fd6f0bb64e42639497..b6e61e7c97589365e4e5a10cbe2d9f739f9d1583 100644
+--- a/drivers/media/platform/qcom/iris/iris_utils.h
++++ b/drivers/media/platform/qcom/iris/iris_utils.h
+@@ -44,6 +44,7 @@ static inline enum iris_buffer_type iris_v4l2_type_to_driver(u32 type)
+ bool iris_res_is_less_than(u32 width, u32 height,
+ 			   u32 ref_width, u32 ref_height);
+ int iris_get_mbpf(struct iris_inst *inst);
++void iris_get_min_frame_size(struct iris_inst *inst, u32 *width, u32 *height);
+ bool iris_split_mode_enabled(struct iris_inst *inst);
+ bool iris_fmt_is_8bit(u32 pixelformat);
+ bool iris_fmt_is_10bit(u32 pixelformat);
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index 16402938aae09af7863c4aa89679de399de7dc44..c76c5b1be74b256c9fefc4b0028db573a2d86cc5 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -37,9 +37,8 @@ static int iris_check_resolution_supported(struct iris_inst *inst)
+ 	width = inst->fmt_src->fmt.pix_mp.width;
+ 	height = inst->fmt_src->fmt.pix_mp.height;
+ 
+-	min_width = caps->min_frame_width;
++	iris_get_min_frame_size(inst, &min_width, &min_height);
+ 	max_width = caps->max_frame_width;
+-	min_height = caps->min_frame_height;
+ 	max_height = caps->max_frame_height;
+ 
+ 	if (!(min_width <= width && width <= max_width) ||
+diff --git a/drivers/media/platform/qcom/iris/iris_vidc.c b/drivers/media/platform/qcom/iris/iris_vidc.c
+index 30ddb33cb3773bb84b32de24c263724d5a4e9538..5e5ab3409027ca55fdad0e3acaadbb9ae83a7868 100644
+--- a/drivers/media/platform/qcom/iris/iris_vidc.c
++++ b/drivers/media/platform/qcom/iris/iris_vidc.c
+@@ -393,10 +393,9 @@ static int iris_enum_framesizes(struct file *filp, void *fh,
+ 	caps = inst->core->iris_platform_data->inst_caps;
+ 
+ 	fsize->type = V4L2_FRMSIZE_TYPE_STEPWISE;
+-	fsize->stepwise.min_width = caps->min_frame_width;
++	iris_get_min_frame_size(inst, &fsize->stepwise.min_width, &fsize->stepwise.min_height);
+ 	fsize->stepwise.max_width = caps->max_frame_width;
+ 	fsize->stepwise.step_width = STEP_WIDTH;
+-	fsize->stepwise.min_height = caps->min_frame_height;
+ 	fsize->stepwise.max_height = caps->max_frame_height;
+ 	fsize->stepwise.step_height = STEP_HEIGHT;
+ 

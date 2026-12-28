@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 11:55:48 +0000
+Subject: [PATCH] FROMLIST: media: iris: ignore Gen1 flush returns that carry
+ no buffer
+
+When the Gen1 firmware is flushed while it holds a decoded frame but no
+capture buffer, it returns the frame with a zero buffer address. iris
+finds no matching buffer and moves the instance to the error state, so
+the teardown fails with "error in ftb done". There is nothing to
+complete for such a return; ignore it.
+
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: fix decoder firmware crashes and stalls" v2, patch 25/26,
+https://lore.kernel.org/all/20261218-iris-gen1-fixes-v2-25-5eaaf1d8b652@oss.qualcomm.com/
+not in mainline v7.4
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 069d7f9deb9e06e6f8c7f76deb44522a44c802ef..e08da01b0958415d3fcc3e89660b324646d80e73 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -437,6 +437,10 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
+ 		iris_inst_sub_state_change_drain_last(inst);
+ 	}
+ 
++	/* the firmware returns frames it had no buffer for when flushed */
++	if (inst->domain == DECODER && !uncom_pkt->packet_buffer && inst->flush_responses_pending)
++		return;
++
+ 	if (iris_split_mode_enabled(inst) && inst->domain == DECODER &&
+ 	    uncom_pkt->stream_id == 0) {
+ 		buffers = &inst->buffers[BUF_DPB];

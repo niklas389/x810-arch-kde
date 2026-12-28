@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vishnu Reddy <busanna.reddy@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 09:57:32 +0000
+Subject: [PATCH] FROMLIST: media: iris: Use firmware reported count for output
+ buffers
+
+Once the firmware reports its minimum output buffer count, the driver
+caps it at 4 for VP9 and AV1. The firmware reported count can be
+greater than 4 after a seek. The driver then reports a lower minimum
+output buffer count than the firmware needs, the firmware reports
+insufficient output buffers and the seek fails.
+
+Use the firmware reported minimum count without capping it.
+
+Fixes: e1f5d32608ec ("media: iris: Add internal buffer calculation for HEVC and VP9 decoders")
+Cc: stable@vger.kernel.org
+Tested-by: Shigeaki Asai <asai.6265@gmail.com>
+Signed-off-by: Vishnu Reddy <busanna.reddy@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: Fix issues exposed during decoder seek" v4, patch 3/3,
+https://lore.kernel.org/all/20261218-fix_dec_seek-v4-3-e05542fc5440@oss.qualcomm.com/
+not in mainline v7.4
+---
+ drivers/media/platform/qcom/iris/iris_vpu_buffer.c | 10 ++--------
+ 1 file changed, 2 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vpu_buffer.c b/drivers/media/platform/qcom/iris/iris_vpu_buffer.c
+index a8170e5fa9e600a3897b87ae55b5f413666185f5..57467c952f42e342f11a15858a128617d2c4a39b 100644
+--- a/drivers/media/platform/qcom/iris/iris_vpu_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_vpu_buffer.c
+@@ -2375,14 +2375,8 @@ static int output_min_count(struct iris_inst *inst)
+ 	int output_min_count = 4;
+ 
+ 	/* fw_min_count > 0 indicates reconfig event has already arrived */
+-	if (inst->fw_min_count) {
+-		if (iris_split_mode_enabled(inst) &&
+-		    (inst->codec == V4L2_PIX_FMT_VP9 ||
+-		     inst->codec == V4L2_PIX_FMT_AV1))
+-			return min_t(u32, 4, inst->fw_min_count);
+-		else
+-			return inst->fw_min_count;
+-	}
++	if (inst->fw_min_count)
++		return inst->fw_min_count;
+ 
+ 	if (inst->codec == V4L2_PIX_FMT_VP9)
+ 		output_min_count = 9;

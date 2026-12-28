@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 11:55:32 +0000
+Subject: [PATCH] FROMLIST: media: iris: flush the Gen1 decoder before stopping
+ the session
+
+Decoding vp90-2-05-resize.ivf with FFmpeg on RB3 Gen2 crashes the
+firmware (Err_Fatal in video_decoder.c) when the client stops
+streaming. FFmpeg stops the capture queue first: the driver flushes the
+output buffers and the instance drops out of STREAMING. When the output
+queue is stopped next, the driver goes straight to SESSION_STOP and
+RELEASE_RESOURCES, while the firmware is still holding input buffers.
+It returns them in response to STOP and then dies.
+
+Flush everything before stopping the session, as the venus driver does
+whenever the output queue is stopped.
+
+Fixes: 11712ce70f8e ("media: iris: implement vb2 streaming ops")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: fix decoder firmware crashes and stalls" v2, patch 9/26,
+https://lore.kernel.org/all/20261218-iris-gen1-fixes-v2-9-5eaaf1d8b652@oss.qualcomm.com/
+not in mainline v7.4
+---
+ .../platform/qcom/iris/iris_hfi_gen1_command.c      | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 20b1497e5bba416c82f903a6b2b69f3326e7a39f..3b006c7d51c4e087b64e13b44060f9c028c9c0d6 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -211,6 +211,19 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 				ret = iris_wait_for_session_response(inst, true);
+ 			}
+ 		} else if (inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES) {
++			reinit_completion(&inst->flush_completion);
++
++			flush_pkt.shdr.hdr.size = sizeof(struct hfi_session_flush_pkt);
++			flush_pkt.shdr.hdr.pkt_type = HFI_CMD_SESSION_FLUSH;
++			flush_pkt.shdr.session_id = inst->session_id;
++			flush_pkt.flush_type = HFI_FLUSH_ALL;
++
++			ret = iris_hfi_queue_cmd_write(inst, &flush_pkt, flush_pkt.shdr.hdr.size);
++			if (!ret) {
++				inst->flush_responses_pending++;
++				iris_wait_for_session_response(inst, true);
++			}
++
+ 			reinit_completion(&inst->completion);
+ 			iris_hfi_gen1_packet_session_cmd(inst, &pkt, HFI_CMD_SESSION_STOP);
+ 			ret = iris_hfi_queue_cmd_write(inst, &pkt, pkt.shdr.hdr.size);

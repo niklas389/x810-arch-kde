@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 11:55:34 +0000
+Subject: [PATCH] FROMLIST: media: iris: requeue the DPBs when
+ V4L2_DEC_CMD_START ends a resolution change
+
+On a resolution change the Gen1 decoder flushes its output port, and the
+firmware hands back every DPB it holds. A client that restarts the capture
+queue gets new DPBs queued by iris_vdec_streamon_output(), but a client
+that only issues V4L2_DEC_CMD_START, as FFmpeg does when the format did
+not change, resumes the session with no DPBs at all. On QCM2290 the
+firmware decodes a frame or two, then stops answering, and the flush sent
+when the client gives up crashes it. Every VP9 resize vector in fluster
+ends like that with FFmpeg.
+
+Queue the DPBs the flush returned before resuming. The flush may still be
+in flight when the client sends the command, and DPBs returned after the
+requeue would be lost again, so wait for it first. The flush is sent from
+the event handler without re-arming flush_completion, unlike the other
+flush paths, so do that too; otherwise the wait could return on a stale
+completion. The wait drops the instance lock and a stop or another
+command may wait for the same flush, so wake all waiters and check the
+state again afterwards.
+
+A DPB is of no interest to the client, so just mark it as returned
+instead of recording the frame data the firmware sent along, which would
+be passed back to it with the requeued buffer.
+
+Fixes: d09100763bed ("media: iris: add support for drain sequence")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: fix decoder firmware crashes and stalls" v2, patch 11/26,
+https://lore.kernel.org/all/20261218-iris-gen1-fixes-v2-11-5eaaf1d8b652@oss.qualcomm.com/
+not in mainline v7.4
+---
+ drivers/media/platform/qcom/iris/iris_buffer.c  | 17 +++++++++++++++++
+ drivers/media/platform/qcom/iris/iris_buffer.h  |  1 +
+ .../platform/qcom/iris/iris_hfi_gen1_response.c | 12 +++++++++---
+ drivers/media/platform/qcom/iris/iris_vdec.c    | 16 ++++++++++++++++
+ 4 files changed, 43 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+index 3587626f97aebcce554dc1acba243f2837285fe2..c98ab7c6a312a8968a6eeeb01a1b6f8557760f1c 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -620,6 +620,23 @@ int iris_queue_internal_deferred_buffers(struct iris_inst *inst, enum iris_buffe
+ 	return ret;
+ }
+ 
++int iris_queue_dequeued_internal_buffers(struct iris_inst *inst, enum iris_buffer_type buffer_type)
++{
++	struct iris_buffer *buffer;
++	int ret;
++
++	list_for_each_entry(buffer, &inst->buffers[buffer_type].list, list) {
++		if (buffer->attr & (BUF_ATTR_PENDING_RELEASE | BUF_ATTR_QUEUED))
++			continue;
++
++		ret = iris_queue_buffer(inst, buffer);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
+ int iris_queue_internal_buffers(struct iris_inst *inst, u32 plane)
+ {
+ 	struct iris_buffer *buffer, *next;
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.h b/drivers/media/platform/qcom/iris/iris_buffer.h
+index 47bc8cf225f2402833d0a032fed80eefb5b0ef0f..b969edbe530ee6fb887f212cf668c00bf9c5258c 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.h
++++ b/drivers/media/platform/qcom/iris/iris_buffer.h
+@@ -112,6 +112,7 @@ void iris_get_internal_buffers(struct iris_inst *inst, u32 plane);
+ int iris_create_internal_buffers(struct iris_inst *inst, u32 plane);
+ int iris_queue_internal_buffers(struct iris_inst *inst, u32 plane);
+ int iris_queue_internal_deferred_buffers(struct iris_inst *inst, enum iris_buffer_type buffer_type);
++int iris_queue_dequeued_internal_buffers(struct iris_inst *inst, enum iris_buffer_type buffer_type);
+ void iris_destroy_internal_buffer(struct iris_inst *inst, struct iris_buffer *buffer);
+ void iris_retire_dpb(struct iris_inst *inst, struct iris_buffer *buffer);
+ void iris_free_retired_dpbs(struct iris_inst *inst);
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index b6235bf2f14e79e501e131416a6fbf9cac72cdac..4e7eca65f0b96daeee892d05ee56ded3f141b9b8 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -204,13 +204,14 @@ static void iris_hfi_gen1_event_seq_changed(struct iris_inst *inst,
+ 	iris_hfi_gen1_read_changed_params(inst, pkt);
+ 
+ 	if (inst->state != IRIS_INST_ERROR && !(inst->sub_state & IRIS_INST_SUB_FIRST_IPSC)) {
+-
+ 		flush_pkt.shdr.hdr.size = sizeof(struct hfi_session_flush_pkt);
+ 		flush_pkt.shdr.hdr.pkt_type = HFI_CMD_SESSION_FLUSH;
+ 		flush_pkt.shdr.session_id = inst->session_id;
+ 		flush_pkt.flush_type = HFI_FLUSH_OUTPUT;
+-		if (!iris_hfi_queue_cmd_write(inst, &flush_pkt, flush_pkt.shdr.hdr.size))
++		if (!iris_hfi_queue_cmd_write(inst, &flush_pkt, flush_pkt.shdr.hdr.size)) {
++			reinit_completion(&inst->flush_completion);
+ 			inst->flush_responses_pending++;
++		}
+ 	}
+ 
+ 	iris_vdec_src_change(inst);
+@@ -467,6 +468,11 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
+ 	if (!found)
+ 		goto error;
+ 
++	if (buf->type == BUF_DPB) {
++		buf->attr &= ~BUF_ATTR_QUEUED;
++		return;
++	}
++
+ 	buf->data_offset = offset;
+ 	buf->data_size = filled_len;
+ 
+@@ -741,7 +747,7 @@ static void iris_hfi_gen1_handle_response(struct iris_core *core, void *response
+ 
+ 			if (pkt_info->pkt == HFI_MSG_SESSION_FLUSH) {
+ 				if (!(--inst->flush_responses_pending))
+-					complete(&inst->flush_completion);
++					complete_all(&inst->flush_completion);
+ 			} else {
+ 				complete(&inst->completion);
+ 			}
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index b7e9b3c9877557962dfe68b402906b3678012224..ab1b351c4ee30a5c18e73664dba92a39f228a98d 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -553,6 +553,22 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
+ 
+ 	if (inst->sub_state & IRIS_INST_SUB_DRC &&
+ 	    inst->sub_state & IRIS_INST_SUB_DRC_LAST) {
++		if (inst->flush_responses_pending) {
++			ret = iris_wait_for_session_response(inst, true);
++			if (ret)
++				return ret;
++
++			if (!iris_drc_pending(inst) || inst->state == IRIS_INST_INIT ||
++			    inst->state == IRIS_INST_ERROR)
++				return -EBUSY;
++		}
++
++		if (inst->state == IRIS_INST_STREAMING) {
++			ret = iris_queue_dequeued_internal_buffers(inst, BUF_DPB);
++			if (ret)
++				return ret;
++		}
++
+ 		vb2_clear_last_buffer_dequeued(dst_vq);
+ 		clear_sub_state = IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST;
+ 

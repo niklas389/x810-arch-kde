@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] media: iris: queue the input internal buffers once when
+ CAPTURE restarts with OUTPUT stopped
+
+When STREAMON(CAPTURE) completes a source change (or follows the first
+one), iris_process_streamon_output() allocates the decoder's input
+internal buffers for the new resolution and queues them to the
+firmware. That is right while the input port is streaming. If the
+client has stopped OUTPUT in between, the buffers are queued to a
+stopped port, and iris_vdec_streamon_input() later creates and queues a
+complete second set: it only destroys buffers the firmware has
+returned. The firmware answers the first input buffer after
+HFI_CMD_START with a session error and the instance goes to the error
+state.
+
+GStreamer does this when a seek arrives while a source change is
+pending: STREAMOFF(OUTPUT) for the flush, STREAMOFF/STREAMON(CAPTURE)
+from the thread that handles the source change, STREAMOFF(CAPTURE) for
+the flush, STREAMON(OUTPUT). Seen on SM8550 (HFI Gen2) with H.264 and
+VP9 streams that change their size, on the first seek that lands
+shortly after a change: "session error received 0x1000009" followed by
+"0x4000003: fatal error", and v4l2h264dec reports "Could not read from
+resource".
+
+Leave the input internal buffers to STREAMON(OUTPUT) when the input
+port is not streaming. Stage and pipe are still set.
+---
+ drivers/media/platform/qcom/iris/iris_common.c | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_common.c b/drivers/media/platform/qcom/iris/iris_common.c
+index 2c0b90131d50ec14c2ae170a5c02d039a7cc728e..f3d9f388175940f2ddafe777fd8d8cf7dcbf4d18 100644
+--- a/drivers/media/platform/qcom/iris/iris_common.c
++++ b/drivers/media/platform/qcom/iris/iris_common.c
+@@ -112,9 +112,16 @@ int iris_process_streamon_output(struct iris_inst *inst)
+ 
+ 	/* Input internal buffer reconfiguration required in case of resolution change */
+ 	if (first_ipsc || drc_active) {
+-		ret = iris_alloc_and_queue_input_int_bufs(inst);
+-		if (ret)
+-			return ret;
++		/*
++		 * Only while the input port is streaming. A stopped input port
++		 * gets its internal buffers at STREAMON(OUTPUT), and the firmware
++		 * fails the session when it is given a second set.
++		 */
++		if (inst->state == IRIS_INST_INPUT_STREAMING) {
++			ret = iris_alloc_and_queue_input_int_bufs(inst);
++			if (ret)
++				return ret;
++		}
+ 		ret = iris_set_stage(inst, STAGE);
+ 		if (ret)
+ 			return ret;

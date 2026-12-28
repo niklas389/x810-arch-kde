@@ -6,7 +6,7 @@ git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git).
 
 `series` lists the patches in order. `tools/build-kernel-series.sh` applies
 them with `git am` (exact match only) and builds with `../config`. The series
-gives tree `43603c9c5a88c9cd3794b464c8f70678a383f998`; the script checks that.
+gives tree `a54290734adc0e4e7a6977c0b385f5e404d74733`; the script checks that.
 
 What has run on the tablet is recorded in docs/STATUS.md.
 
@@ -58,6 +58,8 @@ What has run on the tablet is recorded in docs/STATUS.md.
 | 0158 | Ours: the S Pen digitiser's supply is switched off and on once when its I2C controller times out at the first query, instead of 9 more queries of 1.3 s each that held up everything probed after it (a boot of 2026-12-27 stalled for 10 s that way; the retry after the supply had been off answered at once). Seen on the tablet with a kernel that pretends one timeout; a real one not again | this repository |
 | 0159 | Ours: the battery's charge voltage can be read and lowered (`constant_charge_voltage`, 4.20 V to the rating; `constant_charge_voltage_max`), and the direct charger stops at the same voltage. For gts9p-battery-health, which lowers it with the pack's age as Samsung's kernel does. Reading and writing seen on the tablet (r47), a charge ending at a lowered voltage not | this repository |
 | 0160 | Ours: mainline's Gunyah watchdog driver also binds to a `qcom,gh-watchdog` node, and the tablet's device tree has one. The tablet's hypervisor takes the watchdog calls but answers the UID query with another UUID, so the SCM driver registered no device. On the tablet (r47) an unfed watchdog resets it after 32 s while a core is busy; the hypervisor starts the count again when all cores idle | this repository |
+| 0161–0194 | Not ours: fixes to the Iris video decoder driver. `UPSTREAM:` 0161 and 0165–0168 are mainline commits after v7.4 (the colour format kept over a restart, OPP votes released when power-on fails, the PAS id, a revert of the refusal of `open()` at the session limit, a runtime PM count). `FROMLIST:` 0162–0164 are "Fix issues exposed during decoder seek" v4 and 0169–0194 are "fix decoder firmware crashes and stalls" v2, both from the linux-media list and taken whole, also the parts for other chips (Gen1 firmware, Agatti). With them a stop and restart of the queues (a seek in GStreamer) resumes for VP9, AV1 and 2160p HEVC, a change of the frame size inside a stream ends in neither an early end nor a second "last" buffer, old reference frames are kept until the firmware no longer reads them, and the interrupt thread leaves the registers alone after power-off. Each patch names its commit or its message on the list. Drop them as they reach the base release. On the tablet (r51): see docs/STATUS.md | mainline; linux-media list |
+| 0195 | Ours: when the capture queue restarts for a change of size while the bitstream queue is stopped, the driver no longer hands the firmware the decoder's internal input buffers; the bitstream queue's own start does that. Before, the firmware got two sets and ended the session with a fatal error. GStreamer does this when a seek arrives while a change of size is pending (H.264 and VP9 streams that change their size, "Could not read from resource"). Written against the two list series above | this repository |
 | 0094–0103 | The port's update: Wi-Fi power save and link recovery, audio probe, display idle release, refresh rates, touch | kat1ewolf/fedora-galaxy-tab-s9-plus, commit 200e349 (kernel release 982) |
 
 ### 1. The port (0001–0085)

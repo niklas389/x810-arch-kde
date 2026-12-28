@@ -1,0 +1,141 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 11:55:46 +0000
+Subject: [PATCH] FROMLIST: media: iris: release internal buffers before ending
+ a Gen1 session
+
+When a Gen1 session is closed, the driver sends SYS_SESSION_END and then
+frees the scratch and persist buffers it registered with SET_BUFFERS,
+without ever releasing them to the firmware. The firmware is left with
+references to memory the driver has already unmapped and reuses for the
+next sessions.
+
+Release every internal buffer the firmware still holds before ending
+the session, as the venus driver does on the same firmware. A failed
+release must not keep the other buffers from being released.
+
+The release waits for the firmware with the instance lock dropped, so
+another thread can free the next buffer in the list meanwhile. Look the
+next one up again after each release. Also re-arm the completion for each
+command, so that a late response to an earlier one isn't taken for the
+answer, and keep a buffer the firmware refused to release until the
+session has ended.
+
+Fixes: 73702f45db81 ("media: iris: allocate, initialize and queue internal buffers")
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: fix decoder firmware crashes and stalls" v2, patch 23/26,
+https://lore.kernel.org/all/20261218-iris-gen1-fixes-v2-23-5eaaf1d8b652@oss.qualcomm.com/
+not in mainline v7.4
+---
+ .../media/platform/qcom/iris/iris_buffer.c    | 38 ++++++++++++++++---
+ .../media/platform/qcom/iris/iris_buffer.h    |  1 +
+ .../qcom/iris/iris_hfi_gen1_command.c         |  8 +++-
+ 3 files changed, 40 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+index 6137666ed7d7570cb7faa1b30b3bad874aedecf2..fb406bf4ea118ee422b5b0896680eea627b02ccd 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -743,19 +743,27 @@ int iris_destroy_dequeued_internal_buffers(struct iris_inst *inst, u32 plane)
+ 	return iris_destroy_internal_buffers(inst, plane, false);
+ }
+ 
++static struct iris_buffer *iris_next_queued_buffer(struct iris_buffers *buffers)
++{
++	struct iris_buffer *buffer;
++
++	list_for_each_entry(buffer, &buffers->list, list)
++		if (buffer->attr & BUF_ATTR_QUEUED && !(buffer->attr & BUF_ATTR_PENDING_RELEASE))
++			return buffer;
++
++	return NULL;
++}
++
+ static int iris_release_internal_buffers(struct iris_inst *inst,
+ 					 enum iris_buffer_type buffer_type)
+ {
+ 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
+ 	struct iris_buffers *buffers = &inst->buffers[buffer_type];
+-	struct iris_buffer *buffer, *next;
++	struct iris_buffer *buffer;
+ 	int ret;
+ 
+-	list_for_each_entry_safe(buffer, next, &buffers->list, list) {
+-		if (buffer->attr & BUF_ATTR_PENDING_RELEASE)
+-			continue;
+-		if (!(buffer->attr & BUF_ATTR_QUEUED))
+-			continue;
++	/* the release may drop inst->lock, so start over for every buffer */
++	while ((buffer = iris_next_queued_buffer(buffers))) {
+ 		buffer->attr |= BUF_ATTR_PENDING_RELEASE;
+ 		ret = hfi_ops->session_release_buf(inst, buffer);
+ 		if (ret) {
+@@ -767,6 +775,24 @@ static int iris_release_internal_buffers(struct iris_inst *inst,
+ 	return 0;
+ }
+ 
++void iris_release_queued_internal_buffers(struct iris_inst *inst)
++{
++	const u32 planes[] = { V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
++			       V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE };
++	const u32 *internal_buf_type;
++	u32 i, j, internal_buffer_count;
++
++	for (i = 0; i < ARRAY_SIZE(planes); i++) {
++		iris_get_int_buf_tbl(inst, planes[i], &internal_buf_type,
++				     &internal_buffer_count);
++
++		for (j = 0; j < internal_buffer_count; j++)
++			iris_release_internal_buffers(inst, internal_buf_type[j]);
++	}
++
++	iris_release_internal_buffers(inst, inst->domain == DECODER ? BUF_PERSIST : BUF_ARP);
++}
++
+ static int iris_release_input_internal_buffers(struct iris_inst *inst)
+ {
+ 	const u32 *internal_buf_type;
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.h b/drivers/media/platform/qcom/iris/iris_buffer.h
+index cf6e27f79f7d7a30d61aa1ea67faca474f216df6..3fb8f4e78a8f934dddab309ec1675d424e1af6dd 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.h
++++ b/drivers/media/platform/qcom/iris/iris_buffer.h
+@@ -118,6 +118,7 @@ int iris_queue_dequeued_internal_buffers(struct iris_inst *inst, enum iris_buffe
+ void iris_destroy_internal_buffer(struct iris_inst *inst, struct iris_buffer *buffer);
+ void iris_retire_dpb(struct iris_inst *inst, struct iris_buffer *buffer);
+ void iris_free_retired_dpbs(struct iris_inst *inst);
++void iris_release_queued_internal_buffers(struct iris_inst *inst);
+ int iris_destroy_all_internal_buffers(struct iris_inst *inst, u32 plane);
+ int iris_destroy_dequeued_internal_buffers(struct iris_inst *inst, u32 plane);
+ int iris_alloc_and_queue_persist_bufs(struct iris_inst *inst, enum iris_buffer_type buf_type);
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index c540323d00f06efaf840056d251d34e5d89ac2a7..df497e60dcb52b89c59c0bce15609762fc105ce9 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -143,6 +143,10 @@ static int iris_hfi_gen1_session_close(struct iris_inst *inst)
+ {
+ 	struct hfi_session_pkt packet;
+ 
++	iris_release_queued_internal_buffers(inst);
++
++	reinit_completion(&inst->completion);
++
+ 	iris_hfi_gen1_packet_session_cmd(inst, &packet, HFI_CMD_SYS_SESSION_END);
+ 
+ 	return iris_hfi_queue_cmd_write(inst, &packet, packet.shdr.hdr.size);
+@@ -451,12 +455,14 @@ static int iris_hfi_gen1_session_unset_buffers(struct iris_inst *inst, struct ir
+ 	pkt->response_req = true;
+ 	pkt->buffer_type = buffer_type;
+ 
++	reinit_completion(&inst->completion);
++
+ 	ret = iris_hfi_queue_cmd_write(inst, pkt, pkt->shdr.hdr.size);
+ 	if (ret)
+ 		goto exit;
+ 
+ 	ret = iris_wait_for_session_response(inst, false);
+-	if (!ret)
++	if (!ret && inst->state != IRIS_INST_ERROR)
+ 		iris_destroy_internal_buffer(inst, buf);
+ 
+ exit:

@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 11:55:40 +0000
+Subject: [PATCH] FROMLIST: media: iris: don't signal end of stream on a
+ resolution change LAST buffer
+
+FFmpeg stops decoding a VP9 stream at its first mid-stream resolution
+change. The capture buffer that ends the old sequence carries
+V4L2_BUF_FLAG_LAST, and both the firmware response path and buf_queue()
+treat every LAST buffer as the end of a drain: they queue V4L2_EVENT_EOS
+and mark the m2m context stopped. FFmpeg takes the EOS event as the end
+of the stream.
+
+The LAST buffer of a resolution change only ends the current sequence.
+Send EOS and mark the context stopped only when the LAST buffer does not
+belong to a resolution change.
+
+Fixes: 84e17adae3e3 ("media: iris: add support for dynamic resolution change")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: fix decoder firmware crashes and stalls" v2, patch 17/26,
+https://lore.kernel.org/all/20261218-iris-gen1-fixes-v2-17-5eaaf1d8b652@oss.qualcomm.com/
+not in mainline v7.4
+---
+ drivers/media/platform/qcom/iris/iris_buffer.c | 3 ++-
+ drivers/media/platform/qcom/iris/iris_vb2.c    | 3 ++-
+ 2 files changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+index bcd958fd97fc0e9dcf7f597de698445746619768..6137666ed7d7570cb7faa1b30b3bad874aedecf2 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -951,7 +951,8 @@ int iris_vb2_buffer_done(struct iris_inst *inst, struct iris_buffer *buf)
+ 	}
+ 
+ 	if (vbuf->flags & V4L2_BUF_FLAG_LAST) {
+-		if (!v4l2_m2m_has_stopped(m2m_ctx)) {
++		if (!(inst->sub_state & IRIS_INST_SUB_DRC_LAST) &&
++		    !v4l2_m2m_has_stopped(m2m_ctx)) {
+ 			const struct v4l2_event ev = { .type = V4L2_EVENT_EOS };
+ 
+ 			v4l2_event_queue_fh(&inst->fh, &ev);
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index e9daa3a765ce84135b2d46f0fa54b4799fd2c0fa..54792b48a832131dc04ecc3af774c10a176bcfbb 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -347,7 +347,8 @@ void iris_vb2_buf_queue(struct vb2_buffer *vb2)
+ 			vbuf->field = V4L2_FIELD_NONE;
+ 			vb2_set_plane_payload(vb2, 0, 0);
+ 			v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_DONE);
+-			if (!v4l2_m2m_has_stopped(m2m_ctx)) {
++			if (!(inst->sub_state & IRIS_INST_SUB_DRC_LAST) &&
++			    !v4l2_m2m_has_stopped(m2m_ctx)) {
+ 				v4l2_event_queue_fh(&inst->fh, &eos);
+ 				v4l2_m2m_mark_stopped(m2m_ctx);
+ 			}

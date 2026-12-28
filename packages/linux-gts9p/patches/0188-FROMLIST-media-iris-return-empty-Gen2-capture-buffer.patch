@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 11:55:43 +0000
+Subject: [PATCH] FROMLIST: media: iris: return empty Gen2 capture buffers to
+ the firmware
+
+Gen2 firmware hands back an empty capture buffer for each picture that
+is decoded but not to be output: pictures with pic_output_flag unset,
+pictures dropped by no_output_of_prior_pics_flag, skipped RASL pictures,
+hidden VP9 frames. The driver returns them to the client with
+V4L2_BUF_FLAG_ERROR set, expecting the client to drop them. That flag
+only says the buffer data might be corrupted, so a client may still
+show it, and FFmpeg does: it outputs each of these buffers as a frame.
+Every frame it decodes is right, but the extra ones fail HEVC BUMPING_A,
+NoOutPrior_A/B, NUT_A, RAP_A and OPFLAG_B/C, and 16 VP9 vectors
+including the superframe and show-existing-frame tests.
+
+The stateful decoder interface has no capture buffer that carries no
+frame other than the empty LAST one, and these buffers hold nothing for
+the client, so queue them straight back to the firmware. Buffers
+returned while a port is being stopped are still handed to the client,
+as are the LAST and PSC_LAST ones.
+
+Fixes: 7adc11e6abf6 ("media: iris: Send V4L2_BUF_FLAG_ERROR for capture buffers with 0 filled length")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: fix decoder firmware crashes and stalls" v2, patch 20/26,
+https://lore.kernel.org/all/20261218-iris-gen1-fixes-v2-20-5eaaf1d8b652@oss.qualcomm.com/
+not in mainline v7.4
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen2.h          | 2 ++
+ drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c  | 2 ++
+ drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c | 5 +++++
+ 3 files changed, 9 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2.h b/drivers/media/platform/qcom/iris/iris_hfi_gen2.h
+index 43e27f8d0fa55bfd26d8d75713ffceed2e4a6929..b1fe09b41645779c03f3efd966da44a5f073fafa 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2.h
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2.h
+@@ -23,6 +23,7 @@ struct iris_core;
+  * @hfi_frame_info: structure of frame info
+  * @src_subcr_params: subscription params to fw on input port
+  * @dst_subcr_params: subscription params to fw on output port
++ * @stopping: a port stop is in progress, the firmware is returning its buffers
+  * @src_change_pending: a resolution change waits for the firmware to end the old sequence
+  */
+ struct iris_inst_hfi_gen2 {
+@@ -33,6 +34,7 @@ struct iris_inst_hfi_gen2 {
+ 	struct iris_hfi_frame_info	hfi_frame_info;
+ 	struct hfi_subscription_params	src_subcr_params;
+ 	struct hfi_subscription_params	dst_subcr_params;
++	bool				stopping;
+ 	bool				src_change_pending;
+ };
+ 
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
+index 5ef4075ba473d35f52cf83208843c7dfc92d94c3..be354eb159eed17444aa088bfa27be5083395695 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
+@@ -1160,7 +1160,9 @@ static int iris_hfi_gen2_session_stop(struct iris_inst *inst, u32 plane)
+ 	if (ret)
+ 		return ret;
+ 
++	inst_hfi_gen2->stopping = true;
+ 	ret = iris_wait_for_session_response(inst, false);
++	inst_hfi_gen2->stopping = false;
+ 
+ 	if (!ret && inst->state != IRIS_INST_ERROR) {
+ 		if (V4L2_TYPE_IS_OUTPUT(plane) || inst->state == IRIS_INST_OUTPUT_STREAMING)
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+index ebc25a9af60c2ca121b12eae6338c323109324f7..b58bfb490e22082c4b98572d0bca387564de39c1 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+@@ -389,6 +389,11 @@ static int iris_hfi_gen2_handle_output_buffer(struct iris_inst *inst,
+ 	if (!(buf->attr & BUF_ATTR_QUEUED))
+ 		return -EINVAL;
+ 
++	if (!hfi_buffer->data_size && inst->state == IRIS_INST_STREAMING &&
++	    !to_iris_inst_hfi_gen2(inst)->stopping &&
++	    !(hfi_buffer->flags & (HFI_BUF_FW_FLAG_LAST | HFI_BUF_FW_FLAG_PSC_LAST)))
++		return iris_queue_buffer(inst, buf);
++
+ 	buf->data_offset = hfi_buffer->data_offset;
+ 	buf->data_size = hfi_buffer->data_size;
+ 	buf->timestamp = hfi_buffer->timestamp;

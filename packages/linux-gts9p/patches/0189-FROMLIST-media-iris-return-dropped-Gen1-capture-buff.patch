@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 11:55:44 +0000
+Subject: [PATCH] FROMLIST: media: iris: return dropped Gen1 capture buffers to
+ the firmware
+
+Gen1 firmware hands back each picture it decodes but does not display,
+such as VP9 hidden frames and HEVC pictures with pic_output_flag unset,
+in a capture buffer flagged HFI_BUFFERFLAG_DROP_FRAME. The driver
+completes it with V4L2_BUF_FLAG_ERROR and no payload. GStreamer drops
+these buffers, but FFmpeg outputs each one as a frame, which fails 17
+VP9 conformance vectors, among them the superframe, show-existing-frame
+and intra-only tests, and HEVC OPFLAG_B and OPFLAG_C.
+
+As done for Gen2, queue these buffers straight back to the firmware
+while decoding. Buffers returned during a flush, a resolution change or
+a drain still go to the client.
+
+Fixes: b791dcfcba3a ("media: iris: Add handling for corrupt and drop frames")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: fix decoder firmware crashes and stalls" v2, patch 21/26,
+https://lore.kernel.org/all/20261218-iris-gen1-fixes-v2-21-5eaaf1d8b652@oss.qualcomm.com/
+not in mainline v7.4
+---
+ .../media/platform/qcom/iris/iris_hfi_gen1_response.c  | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 5c39260df833892200fd495e78b7e50985b3da2d..069d7f9deb9e06e6f8c7f76deb44522a44c802ef 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -478,6 +478,16 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
+ 		return;
+ 	}
+ 
++	if (inst->domain == DECODER && buf->type == BUF_OUTPUT &&
++	    (hfi_flags & HFI_BUFFERFLAG_DROP_FRAME) &&
++	    !(hfi_flags & HFI_BUFFERFLAG_EOS) && inst->state == IRIS_INST_STREAMING &&
++	    !inst->flush_responses_pending && !iris_drc_pending(inst) &&
++	    !iris_drain_pending(inst)) {
++		if (iris_queue_buffer(inst, buf))
++			goto error;
++		return;
++	}
++
+ 	buf->data_offset = offset;
+ 	buf->data_size = filled_len;
+ 

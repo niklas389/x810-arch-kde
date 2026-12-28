@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 11:55:33 +0000
+Subject: [PATCH] FROMLIST: media: iris: send a single CONTINUE when resuming a
+ Gen1 decoder
+
+When a client acknowledges a resolution change with V4L2_DEC_CMD_START
+instead of restarting the capture queue, as FFmpeg does when the new
+format matches the old one, iris_vdec_start_cmd() resumes both the input
+and the output side. Gen1 has no per-port resume, so each call sends
+another SESSION_CONTINUE for the same pause, and the second one reaches
+a session that is already decoding. The SC7280 firmware rejects it with
+HFI_ERR_SESSION_INSUFFICIENT_RESOURCES.
+
+A Gen1 session is paused and resumed as a whole, so send CONTINUE only
+for the input side and make the capture-side resume a no-op.
+
+Fixes: d09100763bed ("media: iris: add support for drain sequence")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+
+Origin: linux-media list, "media: iris: fix decoder firmware crashes and stalls" v2, patch 10/26,
+https://lore.kernel.org/all/20261218-iris-gen1-fixes-v2-10-5eaaf1d8b652@oss.qualcomm.com/
+not in mainline v7.4
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 3b006c7d51c4e087b64e13b44060f9c028c9c0d6..f26a68973eff2e007d89d60b3652ec9125e945a2 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -277,6 +277,9 @@ static int iris_hfi_gen1_session_continue(struct iris_inst *inst, u32 plane)
+ {
+ 	struct hfi_session_pkt packet;
+ 
++	if (plane != V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
++		return 0;
++
+ 	iris_hfi_gen1_packet_session_cmd(inst, &packet, HFI_CMD_SESSION_CONTINUE);
+ 
+ 	return iris_hfi_queue_cmd_write(inst, &packet, packet.shdr.hdr.size);
