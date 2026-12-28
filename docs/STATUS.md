@@ -2862,8 +2862,24 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
     goes by the tip (the left button) now: Companion 0.4.2, the 169
     tests pass on the tablet, installed. NOT yet seen by the owner. Open:
     the driver leaves out the eraser bit (0x40) that Samsung's reads as
-    `BTN_TOOL_RUBBER`; and erasing in other programs, which the owner wants,
-    which get the side button as a button, not as an eraser.
+    `BTN_TOOL_RUBBER`.
+  - Erasing with the side button in Obsidian (FineNotes plugin, set to
+    "side button: erase"; owner, 2026-12-28). Pointer events recorded in
+    an Obsidian with a profile of its own (its debugging port, a
+    listener for the events' type, buttons and pressure): the pen
+    arrives as a pen with pressure, its button as the middle button
+    (`button 1`, `buttons 4`; with the tip down `buttons 5`). A pen's
+    first button (`BTN_STYLUS`) is the middle one for Chromium as for Qt
+    and GTK; web programs expect a pen's button as the right one
+    (`buttons 2`). KWin now passes the S Pen's button on as a pen's
+    second button (`kcminputrc`, `[ButtonRebinds][TabletTool][Wacom EMR
+    Digitizer]`, `331=TabletToolButton,332`; the setting of System
+    Settings, Drawing Tablet): recorded `button 2`, `buttons 2`, with the
+    tip `buttons 3`, and the owner: it works, and a cursor shows while the
+    button is pressed. In the image as
+    `rootfs/overlay/etc/xdg/kcminputrc`; on the tablet in `/etc/xdg` and
+    in the owner's own settings. Elsewhere the button is a right click
+    now where it was a middle click; NOT tried in other programs.
   - Automatic brightness, a correction: "Plasma 6.8 has none" (entry of
     2026-12-27) was wrong. KWin 6.8.4 on the tablet reports "Automatic
     brightness: supported, disabled" for the built-in screen

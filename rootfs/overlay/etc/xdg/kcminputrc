@@ -1,0 +1,7 @@
+# The S Pen's side button, passed on as a pen's second button.  Programs take
+# a pen's first button (BTN_STYLUS, 331) for a middle click and its second
+# (BTN_STYLUS2, 332) for a right click, and web programs expect a pen's
+# button to be the right one: "hold the button and draw to erase" only works
+# that way.  Changed in System Settings, Drawing Tablet.
+[ButtonRebinds][TabletTool][Wacom EMR Digitizer]
+331=TabletToolButton,332
