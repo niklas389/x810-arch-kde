@@ -157,6 +157,12 @@ class Pen(unittest.TestCase):
                                    "Hovering · pressure 0 % · tilt 12°, -8° · button up"))
         self.assertEqual(seen[2][4], "Touching · pressure 75 % · tilt 12°, -8° · button pressed")
         self.assertTrue(seen[3][4].startswith("Hovering"))
+        # The side button pressed in the air is a press for Qt, not a touch.
+        del seen[:]
+        send(window, self.tablet_event(QEvent.Type.TabletPress, 0.0, Qt.MouseButton.MiddleButton))
+        send(window, self.tablet_event(QEvent.Type.TabletRelease, 0.0))
+        self.assertEqual([values[3] for values in seen], ["move", "move"])
+        self.assertEqual(seen[0][4], "Hovering · pressure 0 % · tilt 12°, -8° · button pressed")
 
 
 class CoverKeyboard(unittest.TestCase):

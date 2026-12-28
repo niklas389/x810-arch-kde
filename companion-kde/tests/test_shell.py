@@ -585,19 +585,29 @@ class Window(unittest.TestCase):
             QPointingDevice.Capability.Pressure, 1, 2)
         self.addCleanup(pen.deleteLater)
 
-        def send(kind, x, pressure):
+        tip, side = Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton
+
+        def send(kind, x, pressure, button, buttons):
             position = QPointF(inside.x() + x, inside.y())
             QApplication.sendEvent(self.window, QTabletEvent(
                 kind, pen, position, position, pressure, 10.0, 5.0, 0.0, 0.0, 0.0,
-                Qt.KeyboardModifier.NoModifier, Qt.MouseButton.LeftButton,
-                Qt.MouseButton.LeftButton))
+                Qt.KeyboardModifier.NoModifier, button, buttons))
 
-        send(QEvent.Type.TabletPress, 0, 0.4)
-        send(QEvent.Type.TabletMove, 30, 0.8)
-        send(QEvent.Type.TabletRelease, 30, 0.0)
+        # The side button in the air is a press and a release too, and draws
+        # nothing.
+        send(QEvent.Type.TabletPress, 0, 0.0, side, side)
+        send(QEvent.Type.TabletMove, 10, 0.0, Qt.MouseButton.NoButton, side)
+        send(QEvent.Type.TabletRelease, 10, 0.0, side, Qt.MouseButton.NoButton)
+        pause(100)
+        self.assertEqual(box.property("strokes").toVariant(), [])
+        # Letting go of the side button does not end the line.
+        send(QEvent.Type.TabletPress, 0, 0.4, tip, tip | side)
+        send(QEvent.Type.TabletRelease, 0, 0.4, side, tip)
+        send(QEvent.Type.TabletMove, 30, 0.8, Qt.MouseButton.NoButton, tip)
+        send(QEvent.Type.TabletRelease, 30, 0.0, tip, Qt.MouseButton.NoButton)
         pause(100)
         strokes = box.property("strokes").toVariant()
-        self.assertEqual(strokes, [[[60.0, 40.0, 0.4], [90.0, 40.0, 0.8]]])
+        self.assertEqual(strokes, [[[60.0, 40.0, 0.4], [60.0, 40.0, 0.4], [90.0, 40.0, 0.8]]])
         self.assertTrue(self.shown("Hovering · pressure 0 % · tilt 10°, 5° · button up"))
         self.assert_no_messages()
 

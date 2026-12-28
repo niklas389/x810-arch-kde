@@ -172,10 +172,12 @@ class PenBridge(PolledBridge):
 
     def eventFilter(self, _watched, event):
         if event.type() in TABLET_EVENTS and self.active:
-            if event.type() != QEvent.Type.TabletMove:
-                self._touching = event.type() == QEvent.Type.TabletPress
-            phase = {QEvent.Type.TabletPress: "down", QEvent.Type.TabletRelease: "up"}.get(
-                event.type(), "move")
+            # The tip is the left button.  A press or release is not the
+            # tip's by itself: the side button, pressed in the air, sends
+            # them too.
+            touching = bool(event.buttons() & Qt.MouseButton.LeftButton)
+            phase = "move" if touching == self._touching else "down" if touching else "up"
+            self._touching = touching
             side_button = bool(event.buttons() & (Qt.MouseButton.MiddleButton
                                                   | Qt.MouseButton.RightButton))
             eraser = event.pointerType() == QPointingDevice.PointerType.Eraser

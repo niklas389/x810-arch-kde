@@ -2850,6 +2850,20 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       `rootfs/check-rootfs.sh` passes (it now sends a made-up table
       through the generator in the image, which fails if generator and
       plugin name different controls).
+  - S Pen side button (owner: with the button pressed the pen counts as
+    touching the display; 2026-12-28). Not the kernel: 7135 raw
+    frames of the controller, read from the I2C tracepoint while the
+    owner did both, are status 0x81 hovering, 0xa1 hovering with the
+    button (pressure 0 in all 2381), 0xb1 touching with the button
+    (pressure in all 302, up to 2161): tip and button are separate bits,
+    as the driver and Samsung's own driver read them. It was the
+    Companion's test box: Qt sends a tablet press and release for the
+    side button as well, and the box took every press for the tip. It
+    goes by the tip (the left button) now: Companion 0.4.2, the 169
+    tests pass on the tablet, installed. NOT yet seen by the owner. Open:
+    the driver leaves out the eraser bit (0x40) that Samsung's reads as
+    `BTN_TOOL_RUBBER`; and erasing in other programs, which the owner wants,
+    which get the side button as a button, not as an eraser.
   - Automatic brightness, a correction: "Plasma 6.8 has none" (entry of
     2026-12-27) was wrong. KWin 6.8.4 on the tablet reports "Automatic
     brightness: supported, disabled" for the built-in screen
@@ -2876,6 +2890,8 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       run in between ended after 11 s: the pen digitizer's interrupt,
       the pen was moved.) The brightness after the wake was the one
       before.
+    - Owner: if Plasma's own works, ours can be dropped later, which is less
+      code to maintain.
     - Left: Plasma's on, ours off, for the owner to judge by eye. NOT
       seen: how it follows changing light, the dark, daylight, and what
       PowerDevil's dimming does with it. The Companion's switch still
