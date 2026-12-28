@@ -2753,8 +2753,25 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
     sandbox helper. Installed with pacman on the tablet and started in the
     owner's session over SSH: it runs as a Wayland program with Chromium's
     sandbox and a GPU process (Electron 45; its log has one line, VA-API
-    not available). NOT judged on the screen yet: touch, scaling, the
-    on-screen keyboard.
+    not available). Owner: it works, and the on-screen keyboard comes up.
+  - Steam (`packages/steam-arm64`, `packages/gtk2`,
+    `packages/steam-guest-mesa`; none in the image): Valve's ARM64 client,
+    the build Valve makes for the Steam Frame. The launcher downloads the
+    client from Valve's update server at the first start (checked against
+    the SHA-256 in Valve's manifest) and starts it again when it asks to
+    after updating itself; no emulator is installed for the client. GTK 2,
+    which the client links and Arch no longer ships, is built from the
+    former Arch PKGBUILD. `steam-guest-mesa` is Valve's own x86 Mesa
+    (Turnip, freedreno) and its x86 libraries from Valve's Steam Frame
+    package repository, at `/usr/share/guestos/fex-mesa`, for x86 Linux
+    titles. On the tablet (installed with pacman, started in the owner's
+    session over SSH): the client downloaded itself (1.8 GB in
+    `~/.local/share/Steam`), reports the GPU as Turnip Adreno 740 and shows
+    its sign-in window at the right size through Xwayland. The client sent
+    crash reports of its own first start to Valve. NOT tested: signing in,
+    the library and store, touch and the on-screen keyboard in the client,
+    any game, Valve's Proton for ARM64, Valve's FEX tool, and whether the
+    FEX tool picks up `/usr/share/guestos/fex-mesa` on this system.
 - From here on every partition write and every start of recovery or
   Download Mode is asked for again: the permission for the test system
   ended with this install.

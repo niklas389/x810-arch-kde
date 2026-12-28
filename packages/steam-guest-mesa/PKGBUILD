@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: MIT
+# x86 graphics drivers for Steam's x86 Linux titles on an Adreno GPU.
+#
+# Valve's FEX tool runs an x86 title inside Steam's x86 runtime container; a
+# container takes its graphics drivers from the system outside, and an ARM64
+# system has none for x86 programs.  On the Steam Frame, Valve's system image
+# brings them as /usr/share/guestos/fex-mesa (a "graphics provider": Mesa with
+# Turnip and freedreno built for x86_64 and i386, plus the x86 libraries they
+# need), in two Arch packages for aarch64 of Valve's package repository.  This
+# package is those two, unchanged except that set-user-ID bits are taken off;
+# the Steam Frame's GPU is an Adreno 750, this tablet's an Adreno 740.
+#
+# Not part of the image (rootfs/packages.txt): build with
+#   tools/build-packages.sh /out steam-guest-mesa
+# This file is MIT.  The contents are open-source programs under their own
+# licences (kept in the tree, usr/share/licenses), fetched from Valve when the
+# package is built and never kept in this repository.  Valve's repository
+# keeps several builds of each package but drops old ones in time: when the
+# addresses below are gone, take the newest pair and their checksums.
+pkgname=steam-guest-mesa
+pkgver=27.0.0_devel+gitf599f2b8
+_mesarel=6
+_deps=20260820-7
+pkgrel=1
+pkgdesc="x86 Mesa (Turnip, freedreno) for Steam's x86 Linux titles: Valve's Steam Frame graphics provider"
+arch=('aarch64')
+url='https://holo-packages.steamos.cloud/archlinux-deckard-hotfixes/'
+license=('MIT' 'LicenseRef-various')
+options=('!strip' '!debug')
+provides=('deckard-mesa-linux-x86_64' 'deckard-mesa-linux-deps-x86_64')
+conflicts=('deckard-mesa-linux-x86_64' 'deckard-mesa-linux-deps-x86_64')
+source=("mesa-x86.pkg.tar.zst::${url}deckard-mesa-linux-x86_64-${pkgver//+/%2B}-$_mesarel-aarch64.pkg.tar.zst"
+        "deps-x86.pkg.tar.zst::${url}deckard-mesa-linux-deps-x86_64-$_deps-aarch64.pkg.tar.zst")
+noextract=('mesa-x86.pkg.tar.zst' 'deps-x86.pkg.tar.zst')
+sha256sums=('7a36068ebe1d2482b7e4238a11a9217a7b5e61155a9cd9c4510e57946f965ea3'
+            '715de807935a2eccdf8b123809c73d498e1587f12a6825a4b77da87abbb440e7')
+
+package() {
+  local root="$pkgdir/usr/share/guestos/fex-mesa"
+  # The dependency tree first, Mesa over it, as pacman would install them.
+  bsdtar -xpf "$srcdir/deps-x86.pkg.tar.zst" -C "$pkgdir" usr
+  bsdtar -xpf "$srcdir/mesa-x86.pkg.tar.zst" -C "$pkgdir" usr
+  # x86 programs here are never run with privileges.
+  find "$root" -type f -perm /6000 -exec chmod ug-s {} +
+  test -f "$root/graphics_provider.json"
+  test -f "$root/usr/lib/libvulkan_freedreno.so"
+  test -f "$root/usr/lib32/libvulkan_freedreno.so"
+  # Mesa's licence, which Valve's package keeps under its own name.
+  mv "$pkgdir/usr/share/licenses/deckard-mesa-linux-x86_64" "$pkgdir/usr/share/licenses/$pkgname"
+  # Nothing else outside the provider's folder.
+  [ -z "$(find "$pkgdir" -mindepth 1 -maxdepth 3 ! -path "$pkgdir/usr" ! -path "$pkgdir/usr/share" \
+          ! -path "$pkgdir/usr/share/guestos" ! -path "$pkgdir/usr/share/guestos/*" \
+          ! -path "$pkgdir/usr/share/licenses" ! -path "$pkgdir/usr/share/licenses/$pkgname")" ]
+}

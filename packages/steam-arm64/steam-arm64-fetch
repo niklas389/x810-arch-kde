@@ -1,0 +1,112 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Fetch Valve's ARM64 Steam client (the Steam Frame's) into a Steam folder.
+
+  steam-arm64-fetch STEAM_DIR        e.g. ~/.local/share/Steam
+
+Reads Valve's client manifest for linuxarm64, downloads the package
+bins_linuxarm64_linuxarm64 from Valve's update server, checks it against the
+SHA-256 in the manifest and unpacks its steamrtarm64/ folder.  The client
+fetches everything else itself at its first start and keeps itself up to date.
+Nothing of Valve's is part of this package.
+"""
+import hashlib
+import os
+import re
+import shutil
+import stat
+import sys
+import tempfile
+import urllib.request
+import zipfile
+
+MANIFEST = 'https://client-update.steamstatic.com/steam_client_linuxarm64'
+CDN = 'https://client-update.steamstatic.com/'
+PACKAGE = 'bins_linuxarm64_linuxarm64'
+
+
+def fetch(url, out=None, progress=None):
+    request = urllib.request.Request(url, headers={'User-Agent': 'steam-arm64-fetch'})
+    with urllib.request.urlopen(request, timeout=60) as reply:
+        if out is None:
+            return reply.read(16 << 20)
+        total = int(reply.headers.get('Content-Length') or 0)
+        done = 0
+        while True:
+            block = reply.read(1 << 20)
+            if not block:
+                break
+            out.write(block)
+            done += len(block)
+            if progress and total:
+                progress(done * 100 // total)
+    return None
+
+
+def package_entry(manifest):
+    """(file name on the server, sha256) of PACKAGE in Valve's manifest (VDF text)."""
+    block = re.search(r'"%s"\s*\{(.*?)\}' % re.escape(PACKAGE), manifest, re.S)
+    if not block:
+        raise SystemExit("Valve's manifest has no %s entry" % PACKAGE)
+    name = re.search(r'"file"\s+"([A-Za-z0-9._-]+)"', block.group(1))
+    sha2 = re.search(r'"sha2"\s+"([0-9a-f]{64})"', block.group(1))
+    if not name or not sha2:
+        raise SystemExit("Valve's manifest entry for %s has no file or sha2" % PACKAGE)
+    return name.group(1), sha2.group(1)
+
+
+def main(argv):
+    if len(argv) != 2:
+        raise SystemExit(__doc__)
+    steam = os.path.abspath(argv[1])
+    target = os.path.join(steam, 'steamrtarm64')
+    if os.path.exists(os.path.join(target, 'steam')):
+        print('client already present in', target)
+        return 0
+    os.makedirs(steam, exist_ok=True)
+    manifest = fetch(MANIFEST).decode('utf-8', 'replace')
+    name, sha2 = package_entry(manifest)
+    work = tempfile.mkdtemp(prefix='.steamrtarm64-new.', dir=steam)
+    try:
+        archive = os.path.join(work, 'client.zip')
+        last = [-1]
+
+        def progress(percent):
+            if percent != last[0] and percent % 5 == 0:
+                last[0] = percent
+                print('PROGRESS %d' % percent, flush=True)
+        with open(archive, 'wb') as out:
+            fetch(CDN + name, out, progress)
+        digest = hashlib.sha256()
+        with open(archive, 'rb') as data:
+            for block in iter(lambda: data.read(1 << 20), b''):
+                digest.update(block)
+        if digest.hexdigest() != sha2:
+            raise SystemExit('the download does not match the SHA-256 in Valve\'s manifest')
+        count = 0
+        with zipfile.ZipFile(archive) as z:
+            for item in z.infolist():
+                # The archive names its members with backslashes.
+                parts = item.filename.replace('\\', '/').split('/')
+                if not parts[-1] or parts[0] != 'steamrtarm64' or '..' in parts or '' in parts[:-1]:
+                    continue
+                path = os.path.join(work, *parts)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with z.open(item) as source, open(path, 'wb') as out:
+                    shutil.copyfileobj(source, out)
+                with open(path, 'rb') as probe:
+                    head = probe.read(4)
+                executable = head == b'\x7fELF' or head[:2] == b'#!'
+                os.chmod(path, 0o755 if executable else 0o644)
+                count += 1
+        if not os.path.exists(os.path.join(work, 'steamrtarm64', 'steam')):
+            raise SystemExit('the package has no steamrtarm64/steam: Valve changed its layout')
+        os.rename(os.path.join(work, 'steamrtarm64'), target)
+        print('unpacked %d files into %s' % (count, target))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

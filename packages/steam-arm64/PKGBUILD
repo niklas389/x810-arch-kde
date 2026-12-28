@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: MIT
+# Steam: Valve's ARM64 client, the build Valve makes for the Steam Frame.
+# Arch Linux ARM has no Steam package.  Not part of the image
+# (rootfs/packages.txt): build with
+#   tools/build-packages.sh /out gtk2 steam-arm64
+#
+# The package holds a launcher (steam.sh, steam-arm64-fetch: ours, MIT) and,
+# from Valve's launcher archive, the menu entry, icons, licence text and the
+# udev rules for game controllers.  The client itself is not in the package:
+# the first start downloads it from Valve's update server into the user's
+# ~/.local/share/Steam, checked against the SHA-256 in Valve's manifest, and
+# from then on it updates itself.  Nothing of Valve's is kept in this
+# repository.
+#
+# Games: Windows titles run with Valve's Proton for ARM64, x86 Linux titles
+# with Valve's FEX tool; the client downloads both.  x86 Linux titles also need
+# x86 graphics drivers (package steam-guest-mesa).
+pkgname=steam-arm64
+_launcher=1.0.0.85
+pkgver=$_launcher
+pkgrel=2
+pkgdesc="Valve's Steam client for ARM64 (launcher; the client is downloaded at first start)"
+arch=('aarch64')
+url='https://store.steampowered.com/'
+license=('MIT' 'LicenseRef-steam-subscriber-agreement')
+# What Valve's own Arch package of the launcher for the Steam Frame depends on,
+# and what the client's programs link that it does not bring itself.
+depends=('bash' 'coreutils' 'curl' 'dbus' 'desktop-file-utils' 'diffutils' 'freetype2'
+         'gdk-pixbuf2' 'glibc' 'hicolor-icon-theme' 'libxcrypt' 'libxcrypt-compat'
+         'libxkbcommon-x11' 'lsb-release' 'lsof' 'nss' 'python' 'ttf-font' 'usbutils'
+         'vulkan-icd-loader' 'xdg-user-dirs' 'xorg-xrandr' 'xz' 'zenity'
+         'gtk2' 'openal' 'libibus' 'libxtst' 'libnm' 'libpipewire' 'libpulse'
+         'bubblewrap' 'xorg-xwayland' 'sed')
+optdepends=('steam-guest-mesa: graphics drivers for x86 Linux titles'
+            'xdg-desktop-portal-impl: file and folder picker')
+provides=('steam' 'steam-devices')
+conflicts=('steam' 'steam-devices')
+source=("https://repo.steampowered.com/steam/archive/stable/steam_$_launcher.tar.gz"
+        'steam.sh' 'steam-arm64-fetch')
+sha256sums=('7f2d374a2fb413ced5b8125151456219d918a255872b4bb77016cbccf38bb7f1'
+            'SKIP' 'SKIP')
+
+package() {
+  local l="$srcdir/steam-launcher" size
+  install -Dm755 "$srcdir/steam.sh" "$pkgdir/usr/bin/steam"
+  install -Dm755 "$srcdir/steam-arm64-fetch" "$pkgdir/usr/lib/steam/steam-arm64-fetch"
+  install -Dm644 "$l/steam.desktop" "$pkgdir/usr/share/applications/steam.desktop"
+  # A tablet has one GPU; the entry of Valve's archive asks for the second one.
+  sed -i -e '/^PrefersNonDefaultGPU=/d' -e '/^X-KDE-RunOnDiscreteGpu=/d' \
+    "$pkgdir/usr/share/applications/steam.desktop"
+  grep -q '^Exec=/usr/bin/steam %U$' "$pkgdir/usr/share/applications/steam.desktop"
+  for size in 16 24 32 48 256; do
+    install -Dm644 "$l/icons/$size/steam.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x$size/apps/steam.png"
+  done
+  install -Dm644 "$l/steam_subscriber_agreement.txt" -t "$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm644 "$l/subprojects/steam-devices/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE.steam-devices"
+  install -Dm644 "$l/subprojects/steam-devices/60-steam-input.rules" \
+    "$l/subprojects/steam-devices/60-steam-vr.rules" -t "$pkgdir/usr/lib/udev/rules.d"
+}
