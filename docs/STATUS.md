@@ -2444,14 +2444,15 @@ first-boot firmware provisioning, which upstream itself calls a draft.
     player kept the one it showed. mpv shows the test pattern's yellow and
     cyan darker than Firefox and Qt do, in software just the same: mpv's
     rendering, not examined.
-  - Open, in the kernel's Iris driver, not in ffmpeg: stopping and
+  - Open on r47, in the kernel's Iris driver, not in ffmpeg: stopping and
     restarting both queues (what GStreamer does for a seek) does not resume
     for VP9, AV1 and 2160p HEVC ("session error ... invalid operation for
     current state"); and the two resets above, whose step is NOT found
     (the tests then ran changes of resolution and restarts of the queues).
     The patched ffmpeg does neither the restart nor stock's abrupt new
     start, and no reset came after it (2 h of tests); a program with its
-    own V4L2 code can still meet both.
+    own V4L2 code can still meet both. The restart is fixed in r51, see
+    the next entry; the resets' step is still not found.
   - Limits: a system update replaces the package as soon as Arch Linux ARM
     ships a newer ffmpeg (as with `networkmanager`); Firefox, Qt and mpv
     then decode in software again until `packages/ffmpeg` is rebuilt on the
@@ -2466,6 +2467,98 @@ first-boot firmware provisioning, which upstream itself calls a draft.
     `rootfs/check-rootfs.sh` passes (it now also checks that ffmpeg is the
     patched build with the AV1 decoder). On the tablet: the package
     installed with pacman; no partition written.
+- The video decoder's driver (Iris): kernel r51 (r47 with patches 0161-0195
+  of `packages/linux-gts9p`) and ffmpeg 2:9.1-4.2 (2026-12-28, on the
+  tablet, over SSH with test clips; frames compared by hash with software
+  decoding, Firefox's picture judged from screenshots, nobody watched the
+  screen):
+  - Found with two diagnostic kernels (r49t, r50t: r47 with a part and then
+    all of the patches, and one more that logs every message to and from
+    the firmware; that one is not in the series) and with a VP9 clip made
+    for this, which changes its size four times without a key frame.
+  - Four faults and their fixes:
+    1. Stopping and restarting both queues (GStreamer's seek) did not
+       resume for VP9, AV1 and 2160p HEVC. 0161 (mainline) and 0162-0164
+       (linux-media list, "Fix issues exposed during decoder seek" v4).
+    2. After a change of size inside a stream the driver gave out a second
+       "last" buffer with an end-of-stream event when the capture queue
+       started again (in the log: 19 of 20 queued buffers reached the
+       firmware). ffmpeg took that for the end: 46, 91 or 136 of the VP9
+       clip's 225 frames, 40 to 81 of 120 of two H.264 streams. 0169-0194
+       (list, "fix decoder firmware crashes and stalls" v2, 26 patches,
+       taken whole, with the mainline commits 0165-0168 it builds on).
+    3. ffmpeg's wrapper, Arch's and ours alike, with any kernel: it asked
+       for a new packet while it still held one, and at the end of the
+       stream. ffmpeg (the program) then stopped with a failed assertion
+       and a core dump and lost the last 18 to 21 frames: 7 of 8 runs with
+       VP9, 3 of 8 with 10-bit HEVC. `packages/ffmpeg` 0107.
+    4. GStreamer, a seek while a change of size is pending: the capture
+       queue's restart gave the firmware the decoder's internal input
+       buffers although the bitstream queue was stopped, its own start gave
+       them again, and the firmware ended the session ("session error ...
+       fatal error", "Could not read from resource"): the H.264 stream that
+       changes its size, at the sixth of 30 seeks in both runs. 0195, ours.
+  - Seen on r51 with the installed ffmpeg 2:9.1-4.2:
+    - ffmpeg, hardware against software, every frame: the same for 11
+      clips (H.264 1080p30 180 frames and 1080p60 1200, HEVC 1080p 120,
+      2160p60 600 and Main 10 120, VP9 300, AV1 300, H.264 with changes of
+      size 270 and 120 and with a new SPS 120, the VP9 size clip 225). Six
+      runs of each of eight of them: the full count every time.
+    - Frames as DRM PRIME (what Firefox takes), plain and with a seek back
+      at frame 60: every frame, seven clips.
+    - GStreamer (its V4L2 decoders, a small test program): three seeks in
+      each of seven clips pass. 30 seeks in a row pass for H.264 1080p60,
+      HEVC 1080p, 2160p60 and Main 10, VP9, AV1 and the H.264 stream that
+      changes its size. Both streams that change their size, played
+      straight: the same frames as software.
+    - 105 decoders killed 50 to 700 ms after their start (Arch's library
+      and ours, seven clips) and six pairs running at once: no reset, no
+      kernel message, and complete decoding afterwards.
+    - Firefox 162: H.264 1080p60 and HEVC 2160p60 with a seek, Main 10
+      looping three times, H.264 with sound and a seek: in hardware ("V4L2
+      FFmpeg init successful"), the right picture, no error. Qt Multimedia
+      (the `qml6` test player): the VP9 size clip plain and with a seek
+      over its changes, the H.264 size stream, VP9, AV1 and 2160p60 HEVC
+      with a seek, Main 10: all play to their end. mpv: AV1, Main 10,
+      2160p60, VP9 and H.264 with sound in hardware; the three streams
+      that change their size are followed (1080p, 720p, 360p).
+    - No message from the decoder in the kernel log in any of these runs.
+  - Open:
+    - GStreamer with the VP9 clip that changes its size without key
+      frames: a seek right after a change fails in every run ("Failed to
+      allocate required memory": the driver names the new format while
+      the buffers it hands out have the old size, 368640 against 3133440
+      bytes). No kernel message. NOT fixed. ffmpeg, Qt and mpv play and
+      seek this clip.
+    - GStreamer, AV1: the first frame is missing (299 of 300, 3 of 3
+      runs); the firmware answers the first input buffer with "data
+      corrupt" (r50t's log). Through ffmpeg all 300 arrive.
+    - GStreamer, 2160p60 HEVC with open GOPs: after a seek the pictures
+      are one frame off against their timestamps in 13 of 48 seeks (r50t;
+      8 of 48 on r49t). Not examined.
+    - Arch's own ffmpeg library still waits for good at a change of size
+      (its wait for the old frames, three clips) and has neither AV1 nor
+      10 bit. It no longer upsets the driver: no reset, no kernel message.
+    - The two resets of the night came back on none of r49t, r50t, r48 and
+      r51. The series holds fixes that could explain them (reference
+      frames are kept until the firmware no longer reads them; the
+      interrupt thread leaves the registers alone after power-off), but
+      that they were the cause is NOT shown.
+    - Both list series are not merged (v4 and v2): to be replaced by what
+      reaches mainline. 0195 is written on top of them.
+    - NOT tested: a real web site, long playback, sleep while a video
+      plays, the encoder, sound by ear.
+  - Writes on 2026-12-28 for this (the standing permission for the test
+    system): `boot` for r49t, r50t, r48 (the series without 0195), r50t
+    again and r51. `init_boot`, `vendor_boot` and `dtbo` are r47's.
+  - On the test tablet beyond the image, as before, and: Arch's ffmpeg
+    unpacked in `/var/tmp`, the test program and more clips there, 25 core
+    dumps of ffmpeg from the tests before 0107.
+- linux-gts9p 7.4.0-16 is built from r51 (the same images as on the
+  tablet) and ffmpeg is 2:9.1-4.2; the image is rebuilt with them,
+  2026-12-28, and `rootfs/check-rootfs.sh` passes (it now also checks that
+  ffmpeg has 0107). On the tablet: r51's `boot`, ffmpeg 2:9.1-4.2 installed
+  with pacman.
 - linux-gts9p 7.4.0-15 is built from r47 (the same images as on the
   tablet), gts9p-device is 1.0.982-17, gts9p-battery-health 0.2.0-3; the
   image is rebuilt with them, 2026-12-28, and `rootfs/check-rootfs.sh`
