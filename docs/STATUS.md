@@ -2748,6 +2748,13 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
     `rootfs/check-rootfs.sh` passes (it now also compares the label in
     `/etc/fstab`, in the grow script and on the command line inside
     `vendor_boot.img`).
+  - Obsidian 1.16.2 (`packages/obsidian`, not in the image): the
+    publisher's ARM64 build under `/opt/obsidian`, without its set-uid
+    sandbox helper. Installed with pacman on the tablet and started in the
+    owner's session over SSH: it runs as a Wayland program with Chromium's
+    sandbox and a GPU process (Electron 45; its log has one line, VA-API
+    not available). NOT judged on the screen yet: touch, scaling, the
+    on-screen keyboard.
 - From here on every partition write and every start of recovery or
   Download Mode is asked for again: the permission for the test system
   ended with this install.

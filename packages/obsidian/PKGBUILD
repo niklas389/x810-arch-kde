@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: MIT
+# Obsidian, the publisher's own ARM64 build (https://obsidian.md), unpacked to
+# /opt/obsidian.  Arch Linux ARM has no package of it.  Not part of the image
+# (rootfs/packages.txt): build with
+#   tools/build-packages.sh /out obsidian
+# This file is MIT; the program is not free software and is fetched from the
+# publisher when the package is built, never kept in this repository.
+#
+# Left out: chrome-sandbox, Chromium's set-uid helper.  The kernel lets users
+# make namespaces (linux-gts9p: CONFIG_USER_NS), which Chromium's sandbox
+# prefers anyway.
+pkgname=obsidian
+pkgver=1.16.2
+pkgrel=1
+pkgdesc="Notes in Markdown files (the publisher's ARM64 build)"
+arch=('aarch64')
+url='https://obsidian.md'
+license=('LicenseRef-Obsidian')
+depends=('gtk3' 'nss' 'alsa-lib' 'libcups' 'at-spi2-core' 'libxkbcommon' 'mesa'
+         'libxcomposite' 'libxdamage' 'libxrandr' 'dbus' 'xdg-utils')
+options=('!strip' '!debug')
+source=("https://github.com/obsidianmd/obsidian-releases/releases/download/v$pkgver/obsidian-$pkgver-arm64.tar.gz"
+        'obsidian.sh' 'obsidian.desktop')
+sha256sums=('d70c630c179119f6f8916e6bdd3ea419cadf2d910fe1d4f0626be74d32bae0b8'
+            'SKIP' 'SKIP')
+
+package() {
+  install -d "$pkgdir/opt"
+  cp -a "$srcdir/obsidian-$pkgver-arm64" "$pkgdir/opt/obsidian"
+  rm "$pkgdir/opt/obsidian/chrome-sandbox"
+  chmod -R u=rwX,go=rX "$pkgdir/opt/obsidian"
+  install -Dm755 "$srcdir/obsidian.sh" "$pkgdir/usr/bin/obsidian"
+  install -Dm644 "$srcdir/obsidian.desktop" "$pkgdir/usr/share/applications/obsidian.desktop"
+  install -Dm644 "$srcdir/obsidian-$pkgver-arm64/resources/icon.png" \
+    "$pkgdir/usr/share/icons/hicolor/512x512/apps/obsidian.png"
+  install -Dm644 "$srcdir/obsidian-$pkgver-arm64/LICENSE.electron.txt" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE.electron.txt"
+}
