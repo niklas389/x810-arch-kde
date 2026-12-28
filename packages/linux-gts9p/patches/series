@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: a54290734adc0e4e7a6977c0b385f5e404d74733
+# tree: 912dd55c302c67fc83ce8c2ecf0c19ab23b196df
 #
 # 1. Port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased from v7.2.9
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -229,3 +229,5 @@
 0194-FROMLIST-media-iris-decode-streams-down-to-96x96-on-.patch
 # 18. Ours: a seek while a change of size is pending (GStreamer) ended the decoder session
 0195-media-iris-queue-the-input-internal-buffers-once-whe.patch
+# 19. Ours: the idle release of the display clock waits until the picture is still (not once per frame)
+0196-drm-msm-dpu-idle-release-wait-until-the-picture-is-s.patch

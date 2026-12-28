@@ -2554,6 +2554,68 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   - On the test tablet beyond the image, as before, and: Arch's ffmpeg
     unpacked in `/var/tmp`, the test program and more clips there, 25 core
     dumps of ffmpeg from the tests before 0107.
+- Scrolling by finger stutters (owner, 2026-12-28: Firefox, System Settings
+  and other programs, with the finger down and while the list glides on;
+  smoother on earlier builds). The cause is NOT found. Measured on the
+  tablet the same day (r51, then r52; KWin 6.8.4, Mesa 26.3.3, Firefox
+  162.0.2; flips counted from `drm_vblank_event_delivered` in an own
+  tracefs instance, touch reports read from the touchscreen's event
+  device):
+  - Not the cause, each seen: rendering is on the GPU; the GPU is at most
+    41 % busy at 295-401 MHz in a scripted Firefox scroll and no CPU is
+    full; a moving bar in QML is on time (1075 of 1078 frames; owner:
+    steady); a list scrolling by itself and one flicked through a virtual
+    touchscreen (uinput) miss at most 0.8 % of the refreshes in every
+    setting. Only the real touchscreen shows it.
+  - The touchscreen reports at the panel's 120 Hz, within about 2 ms of the
+    moment the display takes a new frame. Passing its reports on 3 or
+    5.5 ms later (grab and a virtual device) did not change the count of
+    missed refreshes; whether the positions per frame are uneven was not
+    measured.
+  - Share of refreshes without a new frame while the owner flicks in System
+    Settings, 15-20 s per setting: 0.7 to 7.3 % overall, 1.6 to 24 % with
+    the finger down. The same setting measured twice differs as much
+    (5.0 and 10.7 % with the finger down) as any two settings do: this
+    count does NOT rank the settings. What was changed between phases:
+    `msm.dpu_idle_release` on and off, its new delay 0 and 60 ms, the GPU
+    free, with a higher minimum and fixed at 295, 348, 475 and 680 MHz,
+    and a CPU minimum of 1132800 kHz with a GPU minimum of 475 MHz while a
+    finger is down. Read from the first three captures, "the idle release
+    costs frames" and then "the GPU's speed changes cost frames" were both
+    told to the owner and both taken back.
+  - Owner's judgement, not blind: Firefox is much better and good enough with
+    the GPU fixed at 680 MHz; they cannot tell the
+    phases apart in System Settings, which is sluggish in any setting.
+    The GPU is NOT left fixed (owner: bad for the battery). A blind
+    comparison in Firefox of the free GPU, the fixed one and a boost only
+    while a finger is down was prepared and not run.
+  - Samsung's kernel for reference (their source, not run here): the
+    display's idle power collapse waits `max(4 frames, 58 ms)`; an input
+    booster in the device tree holds the CPU minimum at 1132800 kHz for
+    200 ms from a touch and at 998400 kHz for 300 ms more. Their GPU
+    driver is not in the source archive. As far as known mainline has no
+    such boost in the kernel (not looked up again).
+  - Patch 0196 (kernel r52, on the tablet): with `msm.dpu_idle_release` the
+    display clock, its power corner and the bus votes are released when the
+    picture has been still for `msm.dpu_idle_release_ms` (60 by default;
+    0 is the behaviour before). Seen on the tablet with `clk_set_rate`
+    traced: 285 frames in a row with the clock at 514 MHz throughout, down
+    to 200 MHz 71-75 ms after the last frame and up again within 1 ms
+    before the next one (3 releases in 10 s instead of one per frame). An
+    effect on the stutter is NOT shown (see the count above), nor is the
+    power either way saves measured.
+  - Seen in one capture and not again: a power supply change event from
+    `sm5714-battery` about once a second, each running the capacity
+    script of `gts9p-device` and upowerd (about 30 ms of CPU). 10 s of
+    `udevadm monitor` later showed none.
+  - Writes: `boot` for r52 (the standing permission for the test system);
+    `init_boot`, `vendor_boot` and `dtbo` are unchanged. Changed at run
+    time for the tests and set back: the GPU's and the CPUs' frequency
+    limits, `msm.dpu_idle_release`, its delay, a grab of the touchscreen.
+    Test files of these runs are in the tablet's `/var/tmp`.
+- linux-gts9p 7.4.0-17 is built from r52 (the same images as on the
+  tablet); the image is rebuilt with it, 2026-12-28, and
+  `rootfs/check-rootfs.sh` passes.
 - linux-gts9p 7.4.0-16 is built from r51 (the same images as on the
   tablet) and ffmpeg is 2:9.1-4.2; the image is rebuilt with them,
   2026-12-28, and `rootfs/check-rootfs.sh` passes (it now also checks that
@@ -2596,3 +2658,71 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   0xffff and leaves the clock controller locked: the next sleep hangs.
 - Standby 2026-12-26 15:09-21:42 (r26, nothing attached): 65 % to 58 %, about
   1 % per hour.
+
+## Release installation (2026-12-28, on the tablet)
+
+Android is removed and Linux has all of the storage. Done in TWRP 3.7.1 over
+adb, the owner at the tablet; what was approved: entries 34 and 35 of sda's
+partition table, the format of `userdata`, and `linuxroot`, `boot`,
+`init_boot`, `vendor_boot`, `dtbo` from the release ZIP.
+
+- Built on the laptop: `RELEASE=1 tools/make-install-zip.sh` from a fresh
+  image (linux-gts9p 7.4.0-17, ffmpeg 2:9.1-4.2, gts9p-device 1.0.982-17,
+  gts9p-fingerprint 1.94.100.935-8). Checked in the image before the
+  install: the boot set is r52's, the account has a password hash and root
+  is locked, sshd takes keys only and the one authorized key is the
+  project's, no host keys, `machine-id` uninitialized, the battery's age
+  record of the test installation is carried over.
+- What happened, in order:
+  1. Read-only check in TWRP: tablet, tools, table (34 `userdata` and 35
+     `linuxroot`, 112 GiB each), `vbmeta` already disabled. As expected.
+  2. `all-storage-for-linux-sm-x810.zip` with `twrp install`: the table
+     was rewritten (read back later: `userdata` 256 MiB, `linuxroot`
+     223.7 GiB, the 33 other entries as before, `sgdisk --verify` clean),
+     then the tablet restarted by itself before the ZIP's last steps. The
+     cause is NOT known (the log of that start was overwritten). The copy
+     of the old table in TWRP's `/tmp` went with the restart.
+  3. The tablet then tried to start Linux, found no root file system and
+     restarted in a loop until the owner held the keys for recovery.
+  4. `arch-kde-sm-x810.zip` from `/tmp` with `twrp install`: kernel panic of
+     TWRP's kernel after 97 s, "System is deadlocked on memory" (read from
+     `/proc/last_kmsg`). TWRP's `unzip` (Android's ziptool) holds a whole
+     member in memory with `-p`: 6.7 GiB of the 7.9 GiB image were in its
+     memory, 2 GiB more held the ZIP in `/tmp`, of 9.4 GiB available.
+     Nothing had been written. Installs before today had smaller images.
+  5. The same ZIP with `twrp sideload` and `adb sideload` (the ZIP stays on
+     the laptop): the installer wrote and verified the image and saved its
+     copy of the boot set in it; the owner then saw a restart, into TWRP's
+     sideload mode. Why is NOT known; no panic is recorded for it. The
+     owner left that mode with the keys.
+  6. Checked read-only in TWRP after that: `e2fsck -fn` clean, Arch Linux
+     ARM with linux-gts9p 7.4.0-17, mounted once by the installer; in
+     pieces of 16 MiB 495 of 508 equal the image on the laptop, the 13
+     others are where the installer mounted it and wrote the boot set;
+     `boot`, `init_boot`, `vendor_boot` and `dtbo` have the SHA-256 of the
+     ZIP's images (they also held these before: the test system ran r52).
+     `vbmeta` was not written.
+  7. `userdata` formatted by hand with the ZIP's own command
+     (`make_f2fs -g android`), which the cut-short storage ZIP had not
+     reached. Restart into Linux.
+- First start, seen over SSH with the project key after the owner logged
+  in and joined the Wi-Fi: the root file system is 221 GiB, kernel
+  7.4.0-x810 with lockdown `integrity`, no automatic login, the first
+  boot's firmware and speaker set-up done (`super` is still there and was
+  read), modem and ADSP running, Wi-Fi and the Bluetooth controller up,
+  the battery's age record present, zram swap, `msm.dpu_idle_release` on
+  with 60 ms, the GPU at 220-680 MHz.
+- One unit failed: `gts9p-display-calibration.service`. It builds the
+  panel's profile from Android's `vendor_boot`, and an installation over
+  Linux has no saved Android boot set (known: docs/REMOVE-ANDROID.md).
+  Built by hand from the tablet's own backup on the laptop
+  (`device/backup-2026-12-23/vendor_boot.img`, copied over, used with
+  `--image`, deleted again). After that no unit is failed.
+- NOT checked yet on this installation: fingerprint enrolment and unlock
+  (the owner enrols again), sound, cameras, sleep and its drain, USB,
+  the monitor, the colour profile on the screen.
+- The installer's messages still say "Ubuntu" (upstream's script; what it
+  writes is this image).
+- From here on every partition write and every start of recovery or
+  Download Mode is asked for again: the permission for the test system
+  ended with this install.
