@@ -2880,6 +2880,26 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
     `rootfs/overlay/etc/xdg/kcminputrc`; on the tablet in `/etc/xdg` and
     in the owner's own settings. Elsewhere the button is a right click
     now where it was a middle click; NOT tried in other programs.
+  - Pen hover circle (owner: the pen gets Samsung's circle in place of the
+    cursor, a mouse does not; 2026-12-28).
+    `packages/gts9p-pen-cursor`: a KWin effect of our own (C++, GPL like
+    KWin's effects, drawn like KWin's mouseclick effect). From a pen's
+    coming near until it has left, the cursor is hidden and a ring of
+    6 px radius is drawn where the pen hovers; nothing while the tip is
+    down; a mouse is not touched. Plasma has no setting for this and a
+    cursor theme cannot tell pen from mouse.
+    - The price: KWin loads an effect only if it was built for exactly
+      its version (6.8.4 here; the interface id ends in it). After an
+      update of kwin the circle is gone and the cursor back until the
+      package is built again. The recipe refuses to build against
+      another KWin than it names, and `check-rootfs.sh` compares the
+      plugin with the image's KWin.
+    - Tablet: in a KWin of its own (virtual output, own D-Bus, the
+      plugin from /tmp) the effect loaded and drew ("circle drawn at
+      200,150, scale 1.5, GL error 0x0", Adreno, OpenGL ES); a
+      screenshot taken there does not show it. Then installed and loaded
+      into the running KWin over D-Bus, which went on running. NOT yet
+      seen by the owner; size and look are a first guess.
   - Automatic brightness, a correction: "Plasma 6.8 has none" (entry of
     2026-12-27) was wrong. KWin 6.8.4 on the tablet reports "Automatic
     brightness: supported, disabled" for the built-in screen

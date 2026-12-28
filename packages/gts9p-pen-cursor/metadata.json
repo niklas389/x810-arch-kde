@@ -1,0 +1,9 @@
+{
+    "KPlugin": {
+        "Category": "Appearance",
+        "Description": "Shows a small circle where the pen hovers, in place of the cursor. A mouse keeps its cursor.",
+        "EnabledByDefault": true,
+        "License": "GPL",
+        "Name": "Pen hover circle"
+    }
+}

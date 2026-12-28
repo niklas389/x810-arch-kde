@@ -25,6 +25,11 @@ while IFS= read -r f; do
   echo "$r" | grep -qE 'not found|undefined symbol|version .* not' && { err "$f"; echo "$r" | grep -E 'not found|undefined|version' | head -5; }
 done < <(inroot pacman -Qlq gts9p-sensors gts9p-fingerprint gts9p-camera gts9p-device gts9p-speaker-dsp qrtr rmtfs tqftpserv lv2-bankstown | sort -u)
 echo "linked: $n ELF files checked"
+# The pen's hover circle is built for the image's KWin: KWin loads an effect
+# only if its interface id ends in KWin's own version.
+kv=$(sed -n 's/^#define KWIN_PLUGIN_VERSION_STRING "\(.*\)"/\1/p' "$new/usr/include/kwin/config-kwin.h")
+[ -n "$kv" ] && grep -aq "org.kde.kwin.EffectPluginFactory$kv" "$new/usr/lib/qt6/plugins/kwin/effects/plugins/gts9p_pen_cursor.so" ||
+  err "the pen circle (gts9p-pen-cursor) is not built for KWin $kv"
 # The S Pen's button reaches programs as a pen's second button (the right one).
 [ "$(inroot kreadconfig6 --file kcminputrc --group ButtonRebinds --group TabletTool --group "Wacom EMR Digitizer" --key 331)" = "TabletToolButton,332" ] || err "S Pen button rebind"
 # The speaker graph: its generator and its plugin (gts9p-speaker-dsp) name the
