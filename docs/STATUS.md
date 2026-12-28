@@ -2923,8 +2923,11 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       part 0.5 (`InnerWidth`, `InnerColor` are new settings). The soft
       edge is now drawn across the line's edge, not outside it, which
       had made the line a pixel wider than asked. Not known: whether
-      One UI scaled the picture further when it drew it. -3 is built;
-      NOT yet run anywhere: the tablet was not reachable.
+      One UI scaled the picture further when it drew it. -3 drew its
+      circle in the KWin of its own, is installed, and was put into the
+      running KWin (a copy under another file name, loaded and then
+      deleted; after the next login the package's own file is the one).
+      NOT yet seen by the owner.
     - The image was rebuilt with -2, the S Pen button setting and
       Companion 0.4.2, 2026-12-28, and `rootfs/check-rootfs.sh` passes
       (it now also checks the button setting and that the circle's
@@ -2943,9 +2946,20 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
     Owner afterwards: it had used the x86 Proton by default and worked at once
     with the ARM one. So the
     game runs with Steam's ARM build of Proton, and the x86 Proton
-    under FEX is the wrong default here. Open: make the ARM one the
-    default for a new installation, and take my special case for this
-    game out of `user_settings.py` again.
+    under FEX is the wrong default here. The x86 Proton's log of one
+    more start (written by my special case): no line about video at
+    all; 107 000 unwinding warnings and, as its last line, a stack
+    overflow while an exception was handled. So the black screen was
+    the x86 Proton failing under FEX, not the videos. Owner on Age of Empires
+    II: probably the same, uninstalled meanwhile. Its stall was found with the
+    x86 Proton too (entry
+    above), and was NOT tried with the ARM one. Now the owner's Steam
+    has "Proton Experimental (ARM64)" as the default for all games
+    (Settings, Compatibility), runs from the package's launcher since
+    a restart, and my `user_settings.py` is deleted.
+    Open: a new installation still starts with the x86 Proton as
+    Steam's default; whether `GST_GL_PLATFORM=none` in the launcher is
+    needed with the ARM Proton, or only keeps its videos from showing.
   - Automatic brightness, a correction: "Plasma 6.8 has none" (entry of
     2026-12-27) was wrong. KWin 6.8.4 on the tablet reports "Automatic
     brightness: supported, disabled" for the built-in screen

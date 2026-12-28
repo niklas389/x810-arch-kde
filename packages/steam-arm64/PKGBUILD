@@ -14,7 +14,9 @@
 #
 # Games: Windows titles run with Valve's Proton for ARM64, x86 Linux titles
 # with Valve's FEX tool; the client downloads both.  x86 Linux titles also need
-# x86 graphics drivers (package steam-guest-mesa).
+# x86 graphics drivers (package steam-guest-mesa).  The client's own default
+# was the x86 Proton, with which games stalled here: choose "Proton
+# Experimental (ARM64)" in Settings, Compatibility.
 pkgname=steam-arm64
 _launcher=1.0.0.85
 pkgver=$_launcher
