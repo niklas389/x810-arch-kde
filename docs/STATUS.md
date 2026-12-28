@@ -2910,6 +2910,10 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       new file name was the way to get new code without restarting the
       desktop. Tried in the KWin of its own again, then swapped in the
       running one. The second look is NOT yet seen by the owner.
+    - The image is rebuilt with it, the S Pen button setting and
+      Companion 0.4.2, 2026-12-28, and `rootfs/check-rootfs.sh` passes
+      (it now also checks the button setting and that the circle's
+      plugin is built for the image's KWin).
   - Steam, Cult of the Lamb (owner: only a black screen, the intro video could
     be heard, then nothing; 2026-12-28). Seen over SSH in the
     owner's running game: Unity 2022.3, Direct3D 11 through DXVK on
