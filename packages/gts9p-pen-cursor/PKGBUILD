@@ -9,7 +9,7 @@
 pkgname=gts9p-pen-cursor
 _kwin=6.8.4
 pkgver=0.1.0+kwin$_kwin
-pkgrel=2
+pkgrel=3
 pkgdesc="Pen hover circle for KWin on the Galaxy Tab S9+"
 arch=('aarch64')
 url='https://github.com/niklas389/x810-arch-kde'

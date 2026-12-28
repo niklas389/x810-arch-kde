@@ -7,13 +7,21 @@
     keeps its cursor: the circle follows tablet tools only, and the cursor is
     hidden only from the pen's coming near until it has left.
 
-    Size and colour can be set in kwinrc, in logical pixels:
+    The defaults are the measures of One UI's ring on this tablet, taken
+    from its picture: a line 0.97 wide around a radius of 2.22 (to the
+    line's middle), the outer half of it grey and the inner half nearly
+    white, so that it shows on light and on dark.  They can be set in
+    kwinrc, in logical pixels:
 
         [Effect-gts9p_pen_circle]
-        Radius=3.5
-        LineWidth=0.8
-        Color=#8c8c8c
-        Opacity=0.9
+        Radius=2.22
+        LineWidth=0.97
+        Color=#9d9d9d
+        InnerWidth=0.5
+        InnerColor=#b9eff4
+        Opacity=1.0
+
+    (InnerWidth=0 for a line of one colour)
 
     and are read again on
         qdbus6 org.kde.KWin /Effects reconfigureEffect gts9p_pen_circle
@@ -75,9 +83,10 @@ private:
     bool m_down = false; // its tip is on the screen
     bool m_test = false; // say once that the circle was drawn
     QPointF m_position;
-    qreal m_radius = 3.5; // logical pixels, to the middle of the line
-    qreal m_line = 0.8;
-    QVector4D m_color; // with the alpha multiplied in
+    qreal m_radius = 2.22; // logical pixels, to the middle of the line
+    qreal m_line = 0.97;
+    qreal m_innerLine = 0.5; // the part of the line, from its inner edge, in the inner colour
+    QVector4D m_color, m_innerColor; // with the alpha multiplied in
 };
 
 PenCursorEffect::PenCursorEffect()
@@ -103,14 +112,19 @@ void PenCursorEffect::reconfigure(ReconfigureFlags)
     repaint();
     effects->config()->reparseConfiguration();
     const KConfigGroup group = effects->config()->group(QStringLiteral("Effect-gts9p_pen_circle"));
-    m_radius = std::clamp(group.readEntry("Radius", 3.5), 1.0, 40.0);
-    m_line = std::clamp(group.readEntry("LineWidth", 0.8), 0.3, 10.0);
-    QColor color(group.readEntry("Color", QStringLiteral("#8c8c8c")));
-    if (!color.isValid()) {
-        color = QColor(0x8c, 0x8c, 0x8c);
-    }
-    const float alpha = std::clamp(group.readEntry("Opacity", 0.9), 0.05, 1.0);
-    m_color = QVector4D(color.redF() * alpha, color.greenF() * alpha, color.blueF() * alpha, alpha);
+    m_radius = std::clamp(group.readEntry("Radius", 2.22), 1.0, 40.0);
+    m_line = std::clamp(group.readEntry("LineWidth", 0.97), 0.3, 10.0);
+    m_innerLine = std::clamp(group.readEntry("InnerWidth", 0.5), 0.0, m_line);
+    const float alpha = std::clamp(group.readEntry("Opacity", 1.0), 0.05, 1.0);
+    const auto colour = [&group, alpha](const char *key, const QColor &fallback) {
+        QColor color(group.readEntry(key, fallback.name()));
+        if (!color.isValid()) {
+            color = fallback;
+        }
+        return QVector4D(color.redF() * alpha, color.greenF() * alpha, color.blueF() * alpha, alpha);
+    };
+    m_color = colour("Color", QColor(0x9d, 0x9d, 0x9d));
+    m_innerColor = m_innerLine > 0 ? colour("InnerColor", QColor(0xb9, 0xef, 0xf4)) : m_color;
     repaint();
 }
 
@@ -216,13 +230,20 @@ bool PenCursorEffect::paintScreen(const RenderTarget &renderTarget, const Render
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
-    // One device pixel at half strength on either side of the line stands
-    // in for anti-aliasing.
-    const qreal pixel = 1.0 / viewport.scale();
+    // One device pixel at half strength across each edge of the line
+    // stands in for anti-aliasing.
+    const qreal half = 0.5 / viewport.scale();
     const qreal inner = m_radius - m_line / 2, outer = m_radius + m_line / 2;
-    ring(viewport, inner - pixel, inner, m_color / 2);
-    ring(viewport, outer, outer + pixel, m_color / 2);
-    ring(viewport, inner, outer, m_color);
+    if (outer - inner <= 2 * half) {
+        // Thinner than a device pixel: one pixel, as weak as the line is thin.
+        ring(viewport, m_radius - half, m_radius + half, m_color * float((outer - inner) / (2 * half)));
+    } else {
+        const qreal split = std::clamp(inner + m_innerLine, inner + half, outer - half);
+        ring(viewport, inner - half, inner + half, m_innerColor / 2);
+        ring(viewport, inner + half, split, m_innerColor);
+        ring(viewport, split, outer - half, m_color);
+        ring(viewport, outer - half, outer + half, m_color / 2);
+    }
 
     glDisable(GL_BLEND);
     ShaderManager::instance()->popShader();

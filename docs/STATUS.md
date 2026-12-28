@@ -2910,7 +2910,22 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       new file name was the way to get new code without restarting the
       desktop. Tried in the KWin of its own again, then swapped in the
       running one. The second look is NOT yet seen by the owner.
-    - The image is rebuilt with it, the S Pen button setting and
+    - -3, the owner's idea: take the size from the firmware. One UI's
+      ring is a picture in Android's `framework-res.apk`
+      (`sem_pointer_spot_hovering_spen`, taken from the backup of
+      `super`; the picture stays in ignored `device/oneui-pointer/`).
+      Measured: in its 480 dpi form a line from 5.2 to 8.1 px around
+      the hot spot, the outer 1.4 px grey `#9d9d9d`, the inner 1.5 px
+      nearly white `#b9eff4`; One UI ran this panel at 340 dpi, which
+      makes it 11.5 panel pixels (1.1 mm) across with a line 2 pixels
+      wide. As density-independent sizes, which are the effect's
+      defaults now: radius 2.22 to the line's middle, line 0.97, inner
+      part 0.5 (`InnerWidth`, `InnerColor` are new settings). The soft
+      edge is now drawn across the line's edge, not outside it, which
+      had made the line a pixel wider than asked. Not known: whether
+      One UI scaled the picture further when it drew it. -3 is built;
+      NOT yet run anywhere: the tablet was not reachable.
+    - The image was rebuilt with -2, the S Pen button setting and
       Companion 0.4.2, 2026-12-28, and `rootfs/check-rootfs.sh` passes
       (it now also checks the button setting and that the circle's
       plugin is built for the image's KWin).
@@ -2925,6 +2940,12 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
     game after them. For the next start, `user_settings.py` in Proton
     Experimental leaves that variable out for this game and switches
     Proton's log on. NOT yet run again.
+    Owner afterwards: it had used the x86 Proton by default and worked at once
+    with the ARM one. So the
+    game runs with Steam's ARM build of Proton, and the x86 Proton
+    under FEX is the wrong default here. Open: make the ARM one the
+    default for a new installation, and take my special case for this
+    game out of `user_settings.py` again.
   - Automatic brightness, a correction: "Plasma 6.8 has none" (entry of
     2026-12-27) was wrong. KWin 6.8.4 on the tablet reports "Automatic
     brightness: supported, disabled" for the built-in screen
