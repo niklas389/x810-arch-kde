@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] watchdog: gunyah: let a board name the watchdog; gts9pwifi
+ does
+
+The tablet had no hardware watchdog: a hang ended only when somebody
+held the keys. Its hypervisor takes Gunyah's watchdog calls (the status
+call answers, the watchdog can be started, fed and stopped), but its
+answer to the vendor hypervisor UID query is not the UUID the SCM
+driver waits for before it registers the gunyah-wdt device, so the
+driver never saw a device.
+
+Let the driver also bind to a node of the device tree, with the
+compatible the vendor trees use, and keep the SCM driver from
+registering a second device where such a node exists. The probe still
+asks the hypervisor first. Add the node to the Galaxy Tab S9+.
+---
+ .../boot/dts/qcom/sm8550-samsung-gts9pwifi.dts     |  9 +++++++++
+ drivers/firmware/qcom/qcom_scm.c                   |  2 ++
+ drivers/watchdog/gunyah_wdt.c                      | 14 ++++++++++++++
+ 3 files changed, 25 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+index 8254dd6eae15477753eebd70d5bc2904c5d8739a..8cdfa3b559d73d2555705bea5cab72371f8b14a0 100644
+--- a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
++++ b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+@@ -376,6 +376,15 @@ battery: battery {
+ 		voltage-min-design-microvolt = <3400000>;
+ 	};
+ 
++	/*
++	 * The hypervisor's watchdog.  It takes the watchdog calls, but its
++	 * answer to the UID query is not Gunyah's UUID, so the SCM driver
++	 * does not register it.
++	 */
++	watchdog {
++		compatible = "qcom,gh-watchdog";
++	};
++
+ 	/*
+ 	 * The stock DP driver drives these two discrete AUX-path controls:
+ 	 * GPIO183 is active-low enable and GPIO180 follows cable orientation.
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index b1a821d3b1bc0d1cd3726a0b93de4b49bcabcff2..6bef4d17d8b6f856eb915aa15fe8cbba95ff8498 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -2437,6 +2437,8 @@ static void qcom_scm_gunyah_wdt_init(struct qcom_scm *scm)
+ 	static const char * const of_wdt_compatible[] = {
+ 		"qcom,kpss-wdt",
+ 		"arm,sbsa-gwdt",
++		/* the board names the Gunyah watchdog itself */
++		"qcom,gh-watchdog",
+ 	};
+ 
+ 	/* Bail out if we are not running under Gunyah */
+diff --git a/drivers/watchdog/gunyah_wdt.c b/drivers/watchdog/gunyah_wdt.c
+index 35958594e17ca9c0e2e6e762879a1c248ab2ac0e..e5dfd56c0bdb0668d6a3f7179359a1c67e563247 100644
+--- a/drivers/watchdog/gunyah_wdt.c
++++ b/drivers/watchdog/gunyah_wdt.c
+@@ -7,6 +7,7 @@
+ #include <linux/delay.h>
+ #include <linux/errno.h>
+ #include <linux/kernel.h>
++#include <linux/mod_devicetable.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/watchdog.h>
+@@ -251,10 +252,23 @@ static const struct platform_device_id gunyah_wdt_id[] = {
+ };
+ MODULE_DEVICE_TABLE(platform, gunyah_wdt_id);
+ 
++/*
++ * Not every Gunyah answers the UID query the SCM driver asks before it
++ * registers the device above (the Galaxy Tab S9+ returns another UUID), so a
++ * board can name the watchdog itself, as the vendor trees do.  The probe
++ * still asks the hypervisor whether the calls exist.
++ */
++static const struct of_device_id gunyah_wdt_of_match[] = {
++	{ .compatible = "qcom,gh-watchdog" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, gunyah_wdt_of_match);
++
+ static struct platform_driver gunyah_wdt_driver = {
+ 	.driver = {
+ 		.name = "gunyah-wdt",
+ 		.pm = pm_sleep_ptr(&gunyah_wdt_pm_ops),
++		.of_match_table = gunyah_wdt_of_match,
+ 	},
+ 	.id_table = gunyah_wdt_id,
+ 	.probe = gunyah_wdt_probe,

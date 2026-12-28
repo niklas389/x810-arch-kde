@@ -3,7 +3,7 @@
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=gts9p-device
 pkgver=1.0.982
-pkgrel=16
+pkgrel=17
 pkgdesc="Services, audio, power, GPS and firmware provisioning for the Galaxy Tab S9+ Wi-Fi on Arch"
 arch=('aarch64')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
@@ -95,6 +95,16 @@ package() {
 [Login]
 HandlePowerKey=suspend
 HandlePowerKeyLongPress=poweroff
+EOF
+  # The hypervisor's watchdog (linux-gts9p 7.4.0-15 on): systemd feeds it, and
+  # a hang in which a core keeps running ends in a restart after 30 s.  The
+  # hypervisor starts the count again whenever all cores are idle, so a
+  # system that hangs asleep is not caught, and a sleep needs no feeding.
+  # 32 s is the longest time it takes.
+  install -Dm644 /dev/stdin usr/lib/systemd/system.conf.d/10-gts9p-watchdog.conf <<'EOF'
+[Manager]
+RuntimeWatchdogSec=30s
+RebootWatchdogSec=30s
 EOF
   # Fingerprint: on One UI 8/9 firmware TrustZone owns the K250A's bus.  The
   # start files are adapted for that (no snvm, no /dev/k250a, the element's

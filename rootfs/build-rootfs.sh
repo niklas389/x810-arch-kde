@@ -67,10 +67,9 @@ cp /etc/pacman.d/mirrorlist "$new/etc/pacman.d/mirrorlist"
 sed -i 's/^#\?IgnorePkg.*/IgnorePkg = linux-aarch64 linux-aarch64-rc/' "$new/etc/pacman.conf"
 sed -i "s|^#\\?NoExtract.*|NoExtract = $noextract|" "$new/etc/pacman.conf"
 grep -q '^NoExtract = .*usr/bin/tuned-gui ' "$new/etc/pacman.conf"
-# The tablet's kernel has no Landlock: drop only that part of pacman's download
-# sandbox (the unprivileged user and the syscall filter stay).
-sed -i '/^DisableSandbox$/d' "$new/etc/pacman.conf"
-grep -q '^DisableSandboxFilesystem' "$new/etc/pacman.conf" || sed -i 's/^\[options\]/[options]\nDisableSandboxFilesystem/' "$new/etc/pacman.conf"
+# The tablet's kernel has Landlock (linux-gts9p 7.4.0-15 on), so pacman's
+# download sandbox is whole: unprivileged user, file system and syscall filter.
+sed -i '/^DisableSandbox\(Filesystem\)\?$/d' "$new/etc/pacman.conf"
 rm -rf "$new/etc/pacman.d/gnupg" # per-machine secret: x810-pacman-init makes it
 echo 'LABEL=UBTS9U_UFS / ext4 defaults 0 1' > "$new/etc/fstab"
 echo x810 > "$new/etc/hostname"; ln -sf /usr/share/zoneinfo/Europe/Berlin "$new/etc/localtime"

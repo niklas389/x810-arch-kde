@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Input: samsung_wacom_w90xx: reset a controller that hangs the
+ bus
+
+In 2 of about 40 boots the first query of the probe was not answered
+with a NACK but with a bus that did not move: eight transfers in a row
+ran into the bus driver's timeout of 1.3 s, and the rest of the boot,
+storage and display included, waited 10.5 s behind this probe. The
+probe then failed and gave AVDD back; the next attempt, 0.3 s later,
+enabled the rail again and was answered at once. So the controller was
+stuck, and what freed it was the loss of its power.
+
+Do that on purpose: at the first timeout switch AVDD off and on with
+the delays of the stock driver's reset, and give up at a second one
+instead of asking ten times. A NACK is still asked again as before.
+
+The rail is also the panel's VCI. Nothing else holds it this early, so
+the cycle does reach the controller, and the panel loses the rail for
+100 ms as it did before for 0.3 s when the probe failed.
+---
+ .../input/touchscreen/samsung_wacom_w90xx.c   | 42 ++++++++++++++++++-
+ 1 file changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/input/touchscreen/samsung_wacom_w90xx.c b/drivers/input/touchscreen/samsung_wacom_w90xx.c
+index 6cce56dce13950d16fc5cadb2363fb88686b85e3..56e62a832823db0118f646f0dfd0d7a5b835d9e9 100644
+--- a/drivers/input/touchscreen/samsung_wacom_w90xx.c
++++ b/drivers/input/touchscreen/samsung_wacom_w90xx.c
+@@ -191,6 +191,9 @@ static const u8 wacom_query_cmd[] = { 0x04, 0x00, 0x33, 0x02, 0x05, 0x00 };
+  */
+ #define WACOM_QUERY_SIZE	32
+ #define WACOM_QUERY_TRIES	10
++/* The stock driver's reset: 100 ms without power, 200 ms before the first word. */
++#define WACOM_POWER_OFF_MS	100
++#define WACOM_POWER_ON_MS	200
+ #define WACOM_QUERY_BASE	17
+ #define WACOM_QUERY_X		(WACOM_QUERY_BASE + 0)
+ #define WACOM_QUERY_Y		(WACOM_QUERY_BASE + 2)
+@@ -905,6 +908,11 @@ static void samsung_wacom_clear_wake_irq(void *data)
+ 	device_init_wakeup(dev, false);
+ }
+ 
++static void samsung_wacom_disable_avdd(void *data)
++{
++	regulator_disable(data);
++}
++
+ static int samsung_wacom_probe(struct i2c_client *client)
+ {
+ 	struct device *dev = &client->dev;
+@@ -912,6 +920,8 @@ static int samsung_wacom_probe(struct i2c_client *client)
+ 	struct power_supply_config supply_config = {};
+ 	struct samsung_wacom *wacom;
+ 	struct input_dev *input;
++	struct regulator *avdd;
++	bool cycled = false;
+ 	int pdct_irq;
+ 	int attempt;
+ 	int error;
+@@ -930,10 +940,18 @@ static int samsung_wacom_probe(struct i2c_client *client)
+ 	 * the digitiser alive once the screen blanks, which is what hover has
+ 	 * to survive.
+ 	 */
+-	error = devm_regulator_get_enable(dev, "avdd");
++	avdd = devm_regulator_get(dev, "avdd");
++	if (IS_ERR(avdd))
++		return dev_err_probe(dev, PTR_ERR(avdd), "cannot get AVDD\n");
++
++	error = regulator_enable(avdd);
+ 	if (error)
+ 		return dev_err_probe(dev, error, "cannot enable AVDD\n");
+ 
++	error = devm_add_action_or_reset(dev, samsung_wacom_disable_avdd, avdd);
++	if (error)
++		return error;
++
+ 	/*
+ 	 * A controller that has just been given power needs a moment before it
+ 	 * answers, and one NACK at probe would otherwise cost the whole device
+@@ -945,6 +963,28 @@ static int samsung_wacom_probe(struct i2c_client *client)
+ 		error = samsung_wacom_query(client, &features);
+ 		if (!error)
+ 			break;
++		if (error != -ETIMEDOUT)
++			continue;
++		/*
++		 * No NACK but a bus that does not move: the controller holds
++		 * it, and it goes on doing so for as long as it has power.
++		 * Every further query costs the bus driver's timeout, and the
++		 * boot waits behind this probe.  Take the power away once, as
++		 * the stock driver does to reset the controller, and stop
++		 * asking if that does not help.
++		 */
++		if (cycled)
++			break;
++		cycled = true;
++		dev_warn(dev, "the bus hangs, cycling AVDD\n");
++		regulator_disable(avdd);
++		msleep(WACOM_POWER_OFF_MS);
++		error = regulator_enable(avdd);
++		if (error) {
++			devm_remove_action(dev, samsung_wacom_disable_avdd, avdd);
++			return dev_err_probe(dev, error, "cannot enable AVDD\n");
++		}
++		msleep(WACOM_POWER_ON_MS);
+ 	}
+ 	if (error)
+ 		/*

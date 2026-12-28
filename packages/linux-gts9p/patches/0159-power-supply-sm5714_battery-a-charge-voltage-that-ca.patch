@@ -1,0 +1,286 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] power: supply: sm5714_battery: a charge voltage that can be
+ lowered
+
+The pack is charged to the 4.40 V the bootloader programs, for its
+whole life. Samsung's battery service lowers that voltage as the pack
+ages (battery,age_data of the stock device tree: 4.38 V from 300
+cycles, 4.36 V from 400, 4.34 V from 700, 4.29 V from 1000); the count
+of cycles is kept by Android, not by the gauge.
+
+Give the battery the standard pair constant_charge_voltage and
+constant_charge_voltage_max. The first reads the charger's BATREG and
+can be written, between 4.20 V and the pack's rating and never above
+it; a value once written is put back whenever the charger is set up.
+The count and the table stay with user space, the kernel has nowhere to
+keep a count.
+
+The SM5440 charge pump regulates the pack by itself while it runs, so
+it takes the same voltage for its own limit, for the cell voltage at
+which it stops and, 50 mV below, for the one up to which it starts.
+---
+ drivers/power/supply/sm5440_direct.c  |  26 ++++---
+ drivers/power/supply/sm5714_battery.c | 103 +++++++++++++++++++++++++-
+ 2 files changed, 119 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/power/supply/sm5440_direct.c b/drivers/power/supply/sm5440_direct.c
+index 08a9159887491157649c3c7936b7e98b5e7af660..3292752ac62d213b392e1fa776ef31a23cf1018f 100644
+--- a/drivers/power/supply/sm5440_direct.c
++++ b/drivers/power/supply/sm5440_direct.c
+@@ -210,21 +210,26 @@ static int sm5440_request_ma(int target_mv)
+  * 3 A, so 90 C leaves the margin while never tripping in normal use.  After a
+  * temperature stop the pump waits five minutes before it tries again, so a
+  * hot tablet does not cycle between the two chargers.  The fuel gauge's own
+- * cell voltage is checked against the pack's 4.40 V rating as well as the
+- * pump's ADC.
++ * cell voltage is checked against the voltage the pack is charged to (its
++ * 4.40 V rating, or what the SM5714 driver was told) as well as the pump's
++ * ADC.
+  */
+ #define SM5440_MIN_APDO_MA		2000
+ #define SM5440_DIE_STOP_DC		900
+ #define SM5440_PACK_STOP_DC		450
+ #define SM5440_PACK_COLD_STOP_DC	50
+-#define SM5440_FG_VBAT_STOP_UV		4400000
+ #define SM5440_COOLDOWN_MS		(5 * 60 * 1000)
+-#define SM5440_VBATREG_MV		4400
++/*
++ * The pump does not start within 50 mV of the voltage the pack is charged
++ * to, and its own ADC may read 50 mV above it under current.
++ */
++#define SM5440_VBAT_MARGIN_UV		50000
+ #define SM5440_FREQUENCY_KHZ		450
+ 
+ int sm5714_battery_set_direct_charge(bool active);
+ int sm5714_battery_get_raw_capacity(void);
+ bool sm5714_battery_charge_allowed(void);
++int sm5714_battery_float_uv(void);
+ 
+ /*
+  * The "fast charging" switch Samsung exposes in its battery settings: with it
+@@ -458,7 +463,7 @@ static int sm5440_hw_init(struct sm5440_direct *sm)
+ 		     (SM5440_FREQUENCY_KHZ - 250) / 50);
+ 	SM5440_WRITE(SM5440_REG_VBUSCNTL, 0x07);
+ 	SM5440_WRITE(SM5440_REG_VBATCNTL,
+-		     ((SM5440_VBATREG_MV - 3800) * 10) / 125);
++		     ((sm5714_battery_float_uv() / 1000 - 3800) * 10) / 125);
+ 	SM5440_WRITE(SM5440_REG_VOUTCNTL, 0x3f);
+ 	SM5440_WRITE(SM5440_REG_IBUSCNTL, SM5440_INITIAL_IBUS_MA / 50);
+ 	SM5440_WRITE(SM5440_REG_PRTNCNTL, 0xfe);
+@@ -609,7 +614,8 @@ static bool sm5440_eligible(struct sm5440_direct *sm)
+ 	return READ_ONCE(fast_charge) && sm5714_battery_charge_allowed() &&
+ 	       online > 0 && capacity >= 5 && capacity < 90 &&
+ 	       temp >= 100 && temp < 420 &&
+-	       voltage >= 3500000 && voltage < 4350000;
++	       voltage >= 3500000 &&
++	       voltage < sm5714_battery_float_uv() - SM5440_VBAT_MARGIN_UV;
+ }
+ 
+ static void sm5440_work(struct work_struct *work)
+@@ -618,7 +624,7 @@ static void sm5440_work(struct work_struct *work)
+ 		container_of(to_delayed_work(work), struct sm5440_direct, work);
+ 	unsigned long delay = msecs_to_jiffies(SM5440_POLL_MS);
+ 	int capacity, die_temp, ibus, op_mode, pack_temp, status3;
+-	int vbat, vbus, fg_uv;
++	int vbat, vbus, fg_uv, float_uv;
+ 	bool too_hot;
+ 	int ret;
+ 
+@@ -716,16 +722,18 @@ static void sm5440_work(struct work_struct *work)
+ 	vbat = sm5440_adc_vbat_mv(sm);
+ 	die_temp = sm5440_adc_die_temp(sm);
+ 	fg_uv = sm5440_psy_get(sm->battery, POWER_SUPPLY_PROP_VOLTAGE_NOW);
++	float_uv = sm5714_battery_float_uv();
+ 	too_hot = die_temp >= SM5440_DIE_STOP_DC || pack_temp >= SM5440_PACK_STOP_DC;
+ 
+ 	if (capacity < 0 || pack_temp < 0 || op_mode < 0 || status3 < 0 ||
+ 	    vbus < 0 || ibus < 0 || vbat < 0 || die_temp < 0 || fg_uv < 0 ||
+ 	    capacity >= 90 || too_hot || pack_temp < SM5440_PACK_COLD_STOP_DC ||
+-	    fg_uv >= SM5440_FG_VBAT_STOP_UV ||
++	    fg_uv >= float_uv ||
+ 	    !READ_ONCE(fast_charge) || !sm5714_battery_charge_allowed() ||
+ 	    !(op_mode & SM5440_CNTL5_CHG_ON) ||
+ 	    !(status3 & SM5440_STATUS3_VBUSPOK) ||
+-	    vbus > 10800 || vbat > 4450) {
++	    vbus > 10800 ||
++	    vbat > (float_uv + SM5440_VBAT_MARGIN_UV) / 1000) {
+ 		/*
+ 		 * The part clears CHG_ON on its own and the reason is latched in
+ 		 * the interrupt registers, which until now were only read once at
+diff --git a/drivers/power/supply/sm5714_battery.c b/drivers/power/supply/sm5714_battery.c
+index bf91e292ebf14ea928636d1d0fa7b2cf7fabd6d5..e3cb8857e26f3406e63e2210ab0a1c1ee9010f1c 100644
+--- a/drivers/power/supply/sm5714_battery.c
++++ b/drivers/power/supply/sm5714_battery.c
+@@ -51,6 +51,14 @@
+ #define  SM5714_CHG_CNTL2_USB_OTG	0x07
+ #define SM5714_CHG_REG_VBUSCNTL		0x15
+ #define SM5714_CHG_REG_CHGCNTL2		0x18
++#define SM5714_CHG_REG_CHGCNTL4		0x1a
++/*
++ * BATREG, the voltage the charger regulates the pack to: 0x06 is 4.05 V,
++ * 10 mV a step from there to 4.62 V.  The codes below are coarser (3.70 V
++ * in steps of 50 mV, then 3.90 and 4.00 V).
++ */
++#define  SM5714_CHG_CHGCNTL4_BATREG	GENMASK(5, 0)
++#define  SM5714_CHG_BATREG_4V05		0x06
+ #define SM5714_CHG_REG_BSTCNTL1		0x23
+ #define  SM5714_CHG_BSTCNTL1_OTG_MASK	(GENMASK(7, 6) | GENMASK(3, 0))
+ #define  SM5714_CHG_BSTCNTL1_5V1_900MA	0x46
+@@ -152,11 +160,48 @@ struct sm5714_battery {
+ 	int charge_start;
+ 	int charge_end;
+ 	bool limit_hold;
++	/*
++	 * The voltage the pack is charged to (constant_charge_voltage), in
++	 * uV; 0 = as the bootloader left the charger.  It can only be lowered
++	 * from the pack's rating: Samsung's battery service does that as the
++	 * pack ages (battery,age_data: 4.40 V, 4.38 V from 300 cycles, 4.36,
++	 * 4.34 and 4.29 V from 400, 700 and 1000).  Who counts the cycles
++	 * decides; the kernel has nowhere to keep such a count.
++	 */
++	int float_uv;
+ };
+ 
++#define SM5714_FLOAT_RATED_UV	4400000
++#define SM5714_FLOAT_MIN_UV	4200000
++
+ static DEFINE_MUTEX(sm5714_global_lock);
+ static struct sm5714_battery *sm5714_primary;
+ 
++static int sm5714_float_rated_uv(struct sm5714_battery *sm)
++{
++	if (sm->info && sm->info->voltage_max_design_uv > 0)
++		return min(sm->info->voltage_max_design_uv, SM5714_FLOAT_RATED_UV);
++	return SM5714_FLOAT_RATED_UV;
++}
++
++int sm5714_battery_float_uv(void);
++
++/* For the SM5440 direct charger: the voltage the pack is charged to. */
++int sm5714_battery_float_uv(void)
++{
++	struct sm5714_battery *sm;
++	int uv = SM5714_FLOAT_RATED_UV;
++
++	mutex_lock(&sm5714_global_lock);
++	sm = sm5714_primary;
++	if (sm)
++		uv = READ_ONCE(sm->float_uv) ?: sm5714_float_rated_uv(sm);
++	mutex_unlock(&sm5714_global_lock);
++
++	return uv;
++}
++EXPORT_SYMBOL_GPL(sm5714_battery_float_uv);
++
+ bool sm5714_battery_charge_allowed(void);
+ 
+ #define SM5714_CHARGE_END_MIN	20
+@@ -234,6 +279,38 @@ static int sm5714_chg_update_bits(struct sm5714_battery *sm, u8 reg,
+ 	return i2c_smbus_write_byte_data(sm->chg, reg, new);
+ }
+ 
++static int sm5714_get_float_uv(struct sm5714_battery *sm, int *uv)
++{
++	int reg = i2c_smbus_read_byte_data(sm->chg, SM5714_CHG_REG_CHGCNTL4);
++
++	if (reg < 0)
++		return reg;
++
++	reg &= SM5714_CHG_CHGCNTL4_BATREG;
++	if (reg >= SM5714_CHG_BATREG_4V05)
++		*uv = 4050000 + (reg - SM5714_CHG_BATREG_4V05) * 10000;
++	else if (reg >= 4)
++		*uv = 3900000 + (reg - 4) * 100000;
++	else
++		*uv = 3700000 + reg * 50000;
++	return 0;
++}
++
++/* The charger forgets nothing by itself, but nothing says it never will. */
++static int sm5714_apply_float(struct sm5714_battery *sm)
++{
++	int uv = READ_ONCE(sm->float_uv);
++
++	lockdep_assert_held(&sm->chg_lock);
++	if (!uv)
++		return 0;
++
++	return sm5714_chg_update_bits(sm, SM5714_CHG_REG_CHGCNTL4,
++				      SM5714_CHG_CHGCNTL4_BATREG,
++				      SM5714_CHG_BATREG_4V05 +
++				      (uv - 4050000) / 10000);
++}
++
+ /*
+  * The SM5714 MUIC contains the physical D-/D+ switch between the connector
+  * and the SoC.  Incoming VBUS lets its automatic BC1.2 state machine select
+@@ -420,6 +497,10 @@ static int sm5714_configure_charging(struct sm5714_battery *sm)
+ 		goto out_unlock;
+ 	}
+ 
++	ret = sm5714_apply_float(sm);
++	if (ret)
++		goto out_unlock;
++
+ 	typec_mv = sm->typec_mv;
+ 	typec_ma = sm->typec_ma;
+ 	usb_type = sm5714_get_usb_type(sm);
+@@ -1106,6 +1187,12 @@ static int sm5714_bat_get_property(struct power_supply *psy,
+ 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+ 		val->intval = READ_ONCE(sm->charge_end);
+ 		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
++		ret = sm5714_get_float_uv(sm, &val->intval);
++		break;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
++		val->intval = sm5714_float_rated_uv(sm);
++		return 0;
+ 	default:
+ 		return -EINVAL;
+ 	}
+@@ -1129,6 +1216,7 @@ static int sm5714_bat_set_property(struct power_supply *psy,
+ {
+ 	struct sm5714_battery *sm = power_supply_get_drvdata(psy);
+ 	int v = val->intval;
++	int ret;
+ 
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+@@ -1149,6 +1237,16 @@ static int sm5714_bat_set_property(struct power_supply *psy,
+ 		if (v == 100)
+ 			sm5714_release_limit(sm);
+ 		break;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
++		if (v < SM5714_FLOAT_MIN_UV || v > sm5714_float_rated_uv(sm))
++			return -EINVAL;
++		WRITE_ONCE(sm->float_uv, rounddown(v, 10000));
++		mutex_lock(&sm->chg_lock);
++		ret = sm5714_apply_float(sm);
++		mutex_unlock(&sm->chg_lock);
++		if (ret)
++			return ret;
++		break;
+ 	default:
+ 		return -EINVAL;
+ 	}
+@@ -1163,7 +1261,8 @@ static int sm5714_bat_property_is_writeable(struct power_supply *psy,
+ 					    enum power_supply_property psp)
+ {
+ 	return psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
+-	       psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
++	       psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD ||
++	       psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE;
+ }
+ 
+ static int sm5714_usb_get_property(struct power_supply *psy,
+@@ -1216,6 +1315,8 @@ static enum power_supply_property sm5714_bat_props[] = {
+ 	POWER_SUPPLY_PROP_TEMP,
+ 	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+ 	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
+ };
+ 
+ static enum power_supply_property sm5714_usb_props[] = {
