@@ -1758,12 +1758,15 @@ first-boot firmware provisioning, which upstream itself calls a draft.
     modules, so it is not on the tablet and two alarms have no driver.
     The same for `QCOM_ICC_BWMON` (less important: the CPU clock already
     votes for memory speed) and `VIDEO_QCOM_IRIS` (video decoding).
+    The alarms are built in from r47 on, see "Kernel r47" below.
   - Samsung lowers the charge voltage with age (`battery,age_data`: 4.40 V,
-    from 300 cycles 4.38, 400 4.36, 700 4.34, 1000 4.29 V); ours stays at 4.40.
-  - No hardware watchdog in our device tree.
+    from 300 cycles 4.38, 400 4.36, 700 4.34, 1000 4.29 V); ours stays at
+    what the bootloader leaves (assumed 4.40 then; read on 2026-12-28: 4.38 V).
+  - No hardware watchdog in our device tree (r47 has one, see below).
   - S Pen: Samsung waits 200 ms after power-on before the first query; ours
     asks at once, up to 10 times, each 1.3 s when the bus hangs, and the boot
-    waits for it. Fix: probe asynchronously, wait first.
+    waits for it. Fix: probe asynchronously, wait first. (What r47 does
+    instead, and why, is under "Kernel r47" below.)
   - Sleep: Android's cnss2 either leaves the Wi-Fi firmware in its own low
     power mode or switches the chip off (WLAN_EN low). Ours resets it and
     leaves it powered. Supports the suspicion in `work/sleep-drain`; still
@@ -2142,8 +2145,31 @@ first-boot firmware provisioning, which upstream itself calls a draft.
     tablet (both installed with pacman, the two files tried from a
     temporary directory): Haruna opens the decoder with the default and
     does not without.
-  - NOT tested: Firefox and Qt Multimedia applications (whether they use
-    it), VP9 and AV1 streams, the encoder, power drawn.
+  - Other codecs and programs (2026-12-28, on the tablet, r46, over SSH
+    with test clips of 1080p30, the screen not watched):
+    - VP9: GStreamer's `v4l2vp9dec` decodes it and decodebin takes it by
+      itself. ffmpeg's `vp9_v4l2m2m` gives all 300 frames, each the same
+      picture as the software decoder (md5), and prints "capture: driver
+      decode error" five times on the way; mpv with the image's default
+      uses the hardware for VP9 with the same message.
+    - AV1: GStreamer's `v4l2av1dec` decodes it, decodebin takes it. ffmpeg
+      has no V4L2 decoder for AV1, so mpv and Haruna decode AV1 in
+      software.
+    - The encoder: 5 s of 1080p30 to H.264 gives 150 frames with ffmpeg's
+      `h264_v4l2m2m` and with GStreamer's `v4l2h264enc`. The pictures were
+      not compared with the input.
+    - Firefox 162 decodes in software, whatever the codec (1080p60 H.264,
+      VP9, AV1, 2160p60 HEVC: no video device open in any of its
+      processes). Its probe accepts the decoder and for H.264 and HEVC it
+      starts ffmpeg's V4L2 decoder, takes one frame and falls back; for VP9
+      and AV1 its own bundled decoder library has no V4L2 codec. The reason
+      for the fallback is NOT proven (a guess: Arch's ffmpeg hands out
+      plain frames where Firefox wants DRM-PRIME ones).
+    - Qt Multimedia (ffmpeg backend, a `qml6` test player, 3 clips): tries
+      Vulkan video, fails, decodes in software; the decoder is never
+      opened. Its GStreamer backend is not installed and was not tried.
+  - NOT tested: power drawn, a browser or Qt program with another backend,
+    whether anything looks wrong on the screen.
 - Automatic brightness (gts9p-device 1.0.982-15, Companion 0.3.1;
   2026-12-27, on the tablet, values read over SSH, the screen not watched):
   - Plasma 6.8 has none. `gts9p-auto-brightness` is a service of the
@@ -2286,6 +2312,88 @@ first-boot firmware provisioning, which upstream itself calls a draft.
     wake. The counter also shows 2 CXSD entries instead of 1 for sleeps
     that begin 8 to 12 s after a wake (the sensor recovery is still
     running then); the time in CXSD is the same.
+- **Kernel r47** (2026-12-28; series r46 and 0158-0160, `SPMI_TEMP_ALARM`,
+  `GUNYAH_WATCHDOG` and `SECURITY_LANDLOCK` built in; on the tablet over SSH,
+  the screen not watched, the charger attached):
+  - The rare boot that stalls for 10 s: found in the journal of the boot of
+    2026-12-27 14:02. During the S Pen digitiser's first query its I2C
+    controller timed out 8 times, 1.3 s each, and everything probed after
+    it waited (display, GPU, storage). The probe then failed, which
+    switched the digitiser's supply off, and the retry answered at once: the
+    power loss freed the bus. 0158 does that on the first timeout (supply
+    off 100 ms, on 200 ms, Samsung's own reset times) instead of asking 9
+    more times. Seen with a test kernel that pretends one timeout (r47t):
+    "the bus hangs, cycling AVDD", the pen device there 0.34 s later, the
+    panel taken over from the bootloader as before (the supply is shared
+    with the panel, which holds it too). A real hang was NOT seen again.
+  - Temperature alarms of the two power chips: both have their driver, the
+    zones `pm8550-thermal` and `pm8550vs-d-thermal` read 37 C, trip points
+    95 and 115 C. No alarm was provoked.
+  - Landlock: "landlock: Up and running", listed in the LSMs. pacman
+    downloads and verifies a package with its whole sandbox
+    (`DisableSandboxFilesystem` removed from the tablet's pacman.conf and
+    from the image).
+  - Watchdog: the hypervisor takes Gunyah's watchdog calls, but answers
+    the UID query with another UUID than the one mainline's SCM driver
+    waits for, so no device was registered. 0160 lets the mainline driver
+    bind to a node of the device tree instead. Seen:
+    - Opened and not fed, with one core kept busy: the counter runs and the
+      tablet resets itself after 32 s, then boots into Linux by itself
+      (twice: one busy core, and all cores kept out of idle).
+    - Opened and not fed on an idle tablet: no reset in 90 s. The status
+      call shows "time since the last feed" back near 0 at every look: the
+      hypervisor starts the count again when all cores are idle. So a hang
+      in which every core idles is not caught, a hang with a running core
+      is.
+    - Started, fed, stopped (the status call shows off afterwards). The
+      "watchdog did not stop!" in the log at a shutdown is systemd handing
+      it to its shutdown program running.
+    - gts9p-device 1.0.982-17 sets `RuntimeWatchdogSec=30s` and
+      `RebootWatchdogSec=30s` (32 s is the hypervisor's longest time):
+      systemd takes the device 2.3 s into the boot; 3 timed sleeps with it
+      (30, 30, 120 s) reach CXSD (119 of 120 s) and none fails; with a
+      test kernel also a 300 s sleep. A restart with it running comes up.
+    - NOT seen: a real hang ended by it; a kernel panic with it running.
+  - Charge voltage (0159): the battery has `constant_charge_voltage` (4.20 V
+    to the rating, in 10 mV steps, kept by the driver) and
+    `constant_charge_voltage_max` (4.40 V); the direct charger stops at the
+    same voltage. Seen: reads 4.38 V after a boot, which is what the
+    bootloader leaves in the charger; the driver never wrote it, so the
+    tablet has been charged to 4.38 V, not to Samsung's 4.40 V, all along
+    (the full battery reads 4.372 to 4.379 V). 4.41, 4.19 and 5.00 V are
+    refused, 4.375 V becomes 4.37 V, 4.38 V was put back. NOT seen: a
+    charge that ends at a lowered voltage, the direct charger with it.
+  - Sleeps on r47: 3 of 3 timed sleeps reach CXSD, no failed unit after
+    the boots, no new kernel errors against r46.
+- Battery age (gts9p-battery-health 0.2.0-3, 2026-12-28, on the tablet):
+  `gts9p-battery-age.service` counts discharged capacity in cycles as
+  Samsung's kernel does and lowers the charge voltage by Samsung's table
+  (from 300 cycles 4.38 V, 400 4.36, 700 4.34, 1000 4.29). A count can be
+  lost (Android's was reset once on this tablet, and nothing in the battery
+  or the gauge keeps one), so a capacity measured by
+  `gts9p-battery-measure` counts as well, as the cycles Samsung's table of
+  health classes equates with it (900 cycles or 75 %, 1200 or 65 %, 1500
+  or 55 %; the line between the points is our reading), taken at the upper
+  end of its uncertainty, and the older of the two decides.
+  `tools/make-install-zip.sh` puts `device/battery/age.json` and
+  `results.json` into a new image, if the owner copied them there from
+  `/var/lib/gts9p-battery/`. Seen: the first start reads Android's count
+  from `sec_efs` (read-only, through the unit's sandbox): 60.89 cycles;
+  for that age nothing is written and the charger stays at 4.38 V. 17 unit
+  tests pass in the package build. NOT seen: a counted discharge, a step
+  taken, the carry-over into a new installation.
+- Automatic brightness: no defect known. On 2026-12-28 the owner was told
+  that it and PowerDevil's dimming "do not agree"; that was a misreading of
+  the note above ("the two do not meet" means they do not interfere).
+  In the dark (the same night, the screen locked and off): the sensor
+  reads 0 lux and the service holds 150 of 10000 (1.5 %). The backlight
+  itself was not seen following, with the screen off.
+- linux-gts9p 7.4.0-15 is built from r47 (the same images as on the
+  tablet), gts9p-device is 1.0.982-17, gts9p-battery-health 0.2.0-3; the
+  image is rebuilt with them, 2026-12-28, and `rootfs/check-rootfs.sh`
+  passes (it now also checks Landlock with pacman's sandbox, the watchdog
+  setting and the battery age service). On the tablet: r47's `boot` and
+  `vendor_boot`, the two packages installed with pacman.
 - linux-gts9p 7.4.0-14 is built from r46 (r43 and 0151-0157), gts9p-device is
   1.0.982-16, galaxy-companion-kde 0.3.1; the image is rebuilt with them,
   2026-12-27, and `rootfs/check-rootfs.sh` passes. On the tablet: r46's
@@ -2296,7 +2404,10 @@ first-boot firmware provisioning, which upstream itself calls a draft.
   2026-12-27: `boot` and `vendor_boot` for r41 (the device tree with the
   decoder; `vendor_boot` was written without asking the owner first, the
   install script writes every boot partition that differs), `boot` alone
-  for r42, r43, r42 again, r44, r45 and r46.
+  for r42, r43, r42 again, r44, r45 and r46. Writes on 2026-12-28: `boot`
+  for the test kernel r47t; `boot` and `vendor_boot` for r47, for the
+  diagnostic kernel r48t (the watchdog's status in the log) and for r47
+  again, which is what the tablet runs.
 - Laptop right after a USB stick (no connection until the cable is turned
   or the data switch is used), analysis only, cause NOT proven: patch 0143
   cannot act in that order (no change of the UTMI/PIPE mux); after a host

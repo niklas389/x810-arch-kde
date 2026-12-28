@@ -48,5 +48,11 @@ done
 grep -q 'kscreen-doctor --dpms off' "$new/usr/libexec/gts9p-wifi-wake" && [ -x "$new/usr/bin/kscreen-doctor" ] || err "gts9p-wifi-wake cannot turn the display off on Plasma"
 grep -q 'kept its connection through sleep' "$new/usr/bin/NetworkManager" || err "NetworkManager is not the patched build (packages/networkmanager)"
 [ ! -e "$new/usr/lib/systemd/user/galaxy-companion-idle-refresh.service" ] || err "the Mutter-only idle refresh service is in the image"
+# Kernel 7.4.0-15 on: Landlock for pacman's whole download sandbox, the
+# hypervisor's watchdog fed by systemd, the charge voltage that follows the
+# battery's age.
+grep -q '^CONFIG_SECURITY_LANDLOCK=y' "${k[0]}/config" && ! grep -q '^DisableSandbox' "$new/etc/pacman.conf" || err "pacman's sandbox: no Landlock in the kernel, or switched off in pacman.conf"
+grep -q '^CONFIG_GUNYAH_WATCHDOG=y' "${k[0]}/config" && grep -q '^RuntimeWatchdogSec=30s' "$new/usr/lib/systemd/system.conf.d/10-gts9p-watchdog.conf" || err "the watchdog is not set up"
+[ -L "$new/etc/systemd/system/multi-user.target.wants/gts9p-battery-age.service" ] && [ -x "$new/usr/bin/debugfs" ] || err "gts9p-battery-age.service is not enabled, or debugfs is missing"
 inroot pacman -Dk || err "pacman dependency check"
 [ $bad = 0 ] && echo "rootfs checks passed"; exit $bad
