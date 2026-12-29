@@ -152,12 +152,20 @@ main (int argc, char **argv)
   s->app_loader = open_service (s->client_env, QSEECOM_APP_LOADER_UID, &error);
   if (!s->app_loader)
     goto done;
-  if (!register_qis_listener (s, &error))
+  /* The interrupt listener is the secure owner's while that runs (the device
+   * opens once); it is needed to load the trusted app, not to talk to one
+   * that is loaded.  "weaver-info" only talks to a loaded one. */
+  if (strcmp (mode, "weaver-info") && !register_qis_listener (s, &error))
     goto done;
 
   if (!lookup_ta (s, "hwvault", &vault, &result))
     {
       g_print ("hwvault lookup transport failed\n");
+      goto done;
+    }
+  if ((result || vault == QCOMTEE_OBJECT_NULL) && !strcmp (mode, "weaver-info"))
+    {
+      g_print ("hwvault is not loaded (the fingerprint start has not run): nothing sent\n");
       goto done;
     }
   if (result || vault == QCOMTEE_OBJECT_NULL)

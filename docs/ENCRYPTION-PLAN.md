@@ -277,6 +277,11 @@ For stage 4, not needed yet:
 8. Which slots One UI used (how its service picks a slot number), so that
    the first write goes to one it never touched.
 
+Done on the tablet, 2026-12-29: the applet answered (status 0, its
+256-byte item with a version of its own; docs/STATUS.md). The questions of
+this section are answered in section 11 of the analysis. Next is stage 2,
+which needs the rule changed for its two commands.
+
 ## What I would decide now
 
 - Start stage 1 (laptop only) and stage 3's early-boot work; neither needs a

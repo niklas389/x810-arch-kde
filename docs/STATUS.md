@@ -3061,6 +3061,29 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       installed (wrote `init_boot` and `vendor_boot`). NOT started
       with it yet; whether the brightness can be set that early is
       not known.
+    - The prompt's new look seen on the tablet (owner: the new look works); the
+      brightness is set that early without complaint. The
+      test volume is removed. The owner chose the path to the secure
+      element before encrypting the root partition; the progress of
+      the encryption is to move into the prompt's look later (plan).
+    - First question to the secure element about Weaver, on the
+      tablet 2026-12-29 (owner's go; `el721-kv2-probe weaver-info`,
+      only allowlisted commands; fprintd blocked for the run, the
+      element's rail switched off and on before; log in
+      `/var/tmp/weaver-probe/` on the tablet). With the trusted app
+      as the boot left it (loaded, credentials restored):
+      `KV2_INIT` 0, `KV2_GET_INFO` 0 (`S3K250A_REV2`, firmware
+      `G 00 03 05`, "250331151027"), `KV2_GET_APP_INFO` channel 1
+      type 0: status 0 and the 256-byte item, which begins
+      `47 00 03 06` "260427100102" and is zeros after its 16th byte
+      (the element sent 16 bytes). `KV2_DEINIT` 0. So the Weaver
+      applet is there, can be selected and answers; it carries a
+      version of its own. No kernel messages, 0 failed units.
+      A first run sent nothing: the probe wanted the interrupt
+      listener, which the secure owner holds; "weaver-info" now talks
+      to the loaded trusted app without it.
+      NOT known yet: whether the fingerprint still unlocks after this
+      second `KV2_INIT` in the same boot (owner to try).
     - Stage 1 was not done by this assistant (its safeguards stopped
       that analysis); the owner had it done elsewhere, the answers are
       sections 8 and 9 of docs/ENCRYPTION-PIN-ANALYSIS.md.
