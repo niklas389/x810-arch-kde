@@ -6,7 +6,7 @@ git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git).
 
 `series` lists the patches in order. `tools/build-kernel-series.sh` applies
 them with `git am` (exact match only) and builds with `../config`. The series
-gives tree `4fa88db9f28d3773bacf6c2ff8ea284574e50418`; the script checks that.
+gives tree `af452c4c4330235157abf2c4221f2944ace433c9`; the script checks that.
 
 What has run on the tablet is recorded in docs/STATUS.md.
 
@@ -69,6 +69,7 @@ What has run on the tablet is recorded in docs/STATUS.md.
 | 0202 | Ours, under test, off by default (`msm.dsi_idle_link_off`): the DSI byte, pixel and escape clocks, their PLL and the performance vote of the byte clock go when the encoder enters its idle state and come back before the next frame or panel command. Only for one command-mode host with a non-continuous clock lane. Adds a lock around panel commands and the error worker, switch on or off. |
 | 0203 | Ours, under test, off by default (`msm.dsi_idle_ulps`, needs 0202's switch): the idle lanes go into ULPS before the clocks go, with the sequence of the parked boot link (0131-0136). |
 | 0204 | Ours, test switches, nothing changes by default: `ns_min_brightness` (the threshold of the panel's own 60 Hz drive, 320), `ns_seq` (the differences between our writes of that drive and Samsung's, bit by bit), `ns_glut=3` (a marker row to see whether gamma offsets act) and `panel_glut` (the drive's registers read back, root only). |
+| 0205 | Ours, test files, nothing changes by default: `panel_cmd` (root, write) sends rows of bytes to the panel as DCS or generic long writes, `panel_reg` (root) reads a register at an offset. Both refuse every register outside those of Samsung's refresh, gamma offset and brightness sequences, the two level keys and the older revisions' update command. |
 | 0094–0103 | The port's update: Wi-Fi power save and link recovery, audio probe, display idle release, refresh rates, touch | kat1ewolf/fedora-galaxy-tab-s9-plus, commit 200e349 (kernel release 982) |
 
 ### 1. The port (0001–0085)

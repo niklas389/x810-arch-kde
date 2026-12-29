@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/panel: samsung-ana38407: the 60 Hz drive's registers by
+ hand, for tests
+
+The DDIC stores the gamma offsets of its 60 Hz drive as we send them and
+does not use them: a row that lowers green changes nothing on the panel,
+at any brightness and with every way of writing that 0204 offers.
+
+panel_cmd (root, write) sends rows of bytes as DCS or generic long
+writes, panel_reg (root) reads a register at an offset.  Both only for
+the registers that Samsung's refresh, gamma offset and brightness
+sequences write, the two level keys and the update command of the older
+revisions.
+---
+ .../gpu/drm/panel/panel-samsung-ana38407.c    | 178 ++++++++++++++++++
+ 1 file changed, 178 insertions(+)
+
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index 6540e0e5eba9fe0af95e2d78bb054bed6bf25741..cb95013844fe60c9c9833a9cce1024c0ec8dfb18 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -28,6 +28,8 @@
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/slab.h>
++#include <linux/string.h>
+ #include <linux/workqueue.h>
+ 
+ #include <video/mipi_display.h>
+@@ -2172,10 +2174,186 @@ static ssize_t panel_glut_show(struct device *dev,
+ }
+ static DEVICE_ATTR(panel_glut, 0400, panel_glut_show, NULL);
+ 
++/*
++ * Test: the registers of the 60 Hz drive written and read by hand, to find
++ * what makes the DDIC use the gamma offsets it stores.  Only the registers
++ * that Samsung's VRR_SETTING, GLUT_SETTING and BRIGHTNESS_DIMMING_SETTING
++ * write, the two level keys and the update command of the older revisions:
++ * nothing here can reach the DDIC's flash.
++ */
++static bool ana38407_test_reg(u8 reg)
++{
++	switch (reg) {
++	case 0x51: case 0x53: case 0x60: case 0x93: case 0xb0: case 0xb9:
++	case 0xdd: case 0xeb: case 0xec: case 0xf0: case 0xf1: case 0xf7:
++		return true;
++	}
++	return false;
++}
++
++#define ANA38407_TEST_CMDS	12
++#define ANA38407_TEST_LEN	(1 + ANA38407_GLUT_EB)
++
++struct ana38407_test_cmd {
++	bool generic;
++	u8 len;
++	u8 data[ANA38407_TEST_LEN];
++};
++
++/*
++ * panel_cmd: commands separated by ';', each a row of hex bytes, register
++ * first; a leading 'g' sends it as a generic long write (29h), as Samsung's
++ * driver does, otherwise it is a DCS write.  "f0 5a 5a; g 60 10; f0 a5 a5".
++ * All of them are checked before the first one is sent.
++ */
++static ssize_t panel_cmd_store(struct device *dev,
++			       struct device_attribute *attr,
++			       const char *buf, size_t count)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	struct ana38407_test_cmd *cmds;
++	unsigned long mode_flags;
++	char *text, *rest, *one, *tok;
++	int n = 0, i, ret;
++
++	text = kstrndup(buf, count, GFP_KERNEL);
++	cmds = kcalloc(ANA38407_TEST_CMDS, sizeof(*cmds), GFP_KERNEL);
++	if (!text || !cmds) {
++		ret = -ENOMEM;
++		goto out;
++	}
++
++	rest = text;
++	while ((one = strsep(&rest, ";\n")) != NULL) {
++		struct ana38407_test_cmd *cmd;
++
++		one = strim(one);
++		if (!*one)
++			continue;
++		if (n == ANA38407_TEST_CMDS) {
++			ret = -E2BIG;
++			goto out;
++		}
++		cmd = &cmds[n++];
++		if (*one == 'g' && one[1] == ' ') {
++			cmd->generic = true;
++			one += 2;
++		}
++		while ((tok = strsep(&one, " \t")) != NULL) {
++			if (!*tok)
++				continue;
++			if (cmd->len == ANA38407_TEST_LEN) {
++				ret = -E2BIG;
++				goto out;
++			}
++			ret = kstrtou8(tok, 16, &cmd->data[cmd->len]);
++			if (ret)
++				goto out;
++			cmd->len++;
++		}
++		if (!cmd->len || !ana38407_test_reg(cmd->data[0]) ||
++		    (cmd->data[0] == 0xf7 &&
++		     (cmd->len != 2 || cmd->data[1] != 0x07))) {
++			ret = -EPERM;
++			goto out;
++		}
++	}
++	if (!n) {
++		ret = -EINVAL;
++		goto out;
++	}
++
++	mutex_lock(&ctx->lock);
++	if (!ctx->prepared || !ctx->enabled) {
++		mutex_unlock(&ctx->lock);
++		ret = -EPIPE;
++		goto out;
++	}
++	mode_flags = ctx->dsi->mode_flags;
++	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++	for (i = 0; i < n; i++)
++		ana38407_seq_write(&dsi_ctx,
++				   cmds[i].generic ? ANA38407_SEQ_LONG : 0,
++				   cmds[i].data, cmds[i].len);
++	ctx->dsi->mode_flags = mode_flags;
++	mutex_unlock(&ctx->lock);
++	ret = dsi_ctx.accum_err ?: count;
++out:
++	kfree(cmds);
++	kfree(text);
++	return ret;
++}
++static DEVICE_ATTR_WO(panel_cmd);
++
++/* panel_reg: "register offset length" in hex to choose, then read it. */
++static u8 ana38407_test_read[3] = { 0x60, 0x00, 1 };
++
++static ssize_t panel_reg_store(struct device *dev,
++			       struct device_attribute *attr,
++			       const char *buf, size_t count)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
++	unsigned int reg, offset, len;
++
++	if (sscanf(buf, "%x %x %x", &reg, &offset, &len) != 3)
++		return -EINVAL;
++	if (reg > 0xff || !ana38407_test_reg(reg) || reg == 0xb0 ||
++	    offset > 0xff || !len || len > 64)
++		return -EPERM;
++
++	mutex_lock(&ctx->lock);
++	ana38407_test_read[0] = reg;
++	ana38407_test_read[1] = offset;
++	ana38407_test_read[2] = len;
++	mutex_unlock(&ctx->lock);
++
++	return count;
++}
++
++static ssize_t panel_reg_show(struct device *dev,
++			      struct device_attribute *attr, char *buf)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	unsigned long mode_flags;
++	u8 data[64], reg, offset, len;
++	int ret;
++
++	mutex_lock(&ctx->lock);
++	if (!ctx->prepared || !ctx->enabled) {
++		mutex_unlock(&ctx->lock);
++		return -EPIPE;
++	}
++	reg = ana38407_test_read[0];
++	offset = ana38407_test_read[1];
++	len = ana38407_test_read[2];
++	mode_flags = ctx->dsi->mode_flags;
++	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0x5a, 0x5a);
++	ret = dsi_ctx.accum_err;
++	if (!ret)
++		ret = ana38407_read_at(ctx, reg, offset, data, len);
++	/* the keys are closed even after an error */
++	dsi_ctx.accum_err = 0;
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0xa5, 0xa5);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++	ctx->dsi->mode_flags = mode_flags;
++	mutex_unlock(&ctx->lock);
++
++	if (ret)
++		return ret;
++	return sysfs_emit(buf, "%02x+%02x: %*ph\n", reg, offset, len, data);
++}
++static DEVICE_ATTR(panel_reg, 0600, panel_reg_show, panel_reg_store);
++
+ static struct attribute *ana38407_bl_attrs[] = {
+ 	&dev_attr_panel_refresh.attr,
+ 	&dev_attr_panel_drive.attr,
+ 	&dev_attr_panel_glut.attr,
++	&dev_attr_panel_cmd.attr,
++	&dev_attr_panel_reg.attr,
+ 	&dev_attr_fod_mode.attr,
+ 	&dev_attr_fod_circle.attr,
+ 	&dev_attr_fod_ready.attr,
