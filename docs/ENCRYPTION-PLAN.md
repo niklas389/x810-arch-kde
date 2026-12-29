@@ -334,7 +334,10 @@ value that protect nothing; a second (14) is needed for one test only.
 4. With a wait pending, one question per raised wait: is it still there
    after the trusted app's memory is gone (rail cycled, app reloaded); after
    a restart; after `WEAVER_UPDATE` (G9); after a correct read of slot 14;
-   after a keyless write to slot 14.
+   after a keyless write to slot 14. And once: does a wait run down while
+   the element's rail is off (it has no clock of its own; the analysis
+   guesses that `81 DF` may be how the host moves its time on, which would
+   be the dangerous reading of G9 by design).
 5. The right key after the wait has passed: value back, count reset.
 6. At the end both slots overwritten with new random bytes.
 
