@@ -3225,9 +3225,31 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       not known); the trusted app's "throttled" flag set until the
       next start. 0 failed units, no kernel message, fingerprint
       service active.
-      NOT yet seen: how the wait is run down here (a session kept
-      open?), the waits after the first, a read while a wait is
-      pending, the fingerprint in this state.
+      The fingerprint in that state: the owner unlocked with the
+      finger (16:2x), it worked.
+      Running the wait down, and the next levels (owner's yes; tool
+      mode `wait`: one session kept open, the wait asked for every
+      5 s, nothing else sent; 16:32 to 16:39; logs `s4-163252-wait`,
+      `s4-163411-read`, `s4-163415-wait`, `s4-163933-read`):
+      - In an open session the wait runs down with the clock, about
+        980 per second: 53800 to 0 in 56 s. So the unit is
+        milliseconds, and the wait counts only while a session with
+        the element is open.
+      - Wrong read after that (count 6): result 3, **wait 270000**
+        (4.5 minutes). Run down in one session of 282 s.
+      - Wrong read after that (count 7): result 3, **wait 810000**
+        (13.5 minutes). Over the five minutes agreed: stopped. Eight
+        wrong reads in all.
+      So the waits are 54 s, 4.5 min, 13.5 min for the fifth, sixth
+      and seventh failure in a row (1, 5 and 15 times 54 s); what
+      follows is not known.
+      Left on the tablet: slot 15 with a count of 7 and a wait of
+      about 810000 pending, which runs down only in an open session;
+      the trusted app's "throttled" flag set until the next start
+      (`KV2_DEINIT` answers `0xffffffff` meanwhile). The right read
+      that clears the count is not done. 0 failed units.
+      NOT yet seen: a read while a wait is pending; whether the wait
+      holds other slots too; waits after the seventh failure.
     - Stage 1 was not done by this assistant (its safeguards stopped
       that analysis); the owner had it done elsewhere, the answers are
       sections 8 and 9 of docs/ENCRYPTION-PIN-ANALYSIS.md.

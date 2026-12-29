@@ -758,6 +758,27 @@ see the waits after the first. A slot or the applet stays throttled
 meanwhile; the lock screen's fingerprint check is held off while a
 session is open.
 
+**The waits grow (2026-12-29, 16:32 to 16:39; details in STATUS).** With
+one session kept open (tool mode `wait`) the wait runs down with the
+clock, in milliseconds. Fifth failure in a row 54 s, sixth 4.5 min,
+seventh 13.5 min; stopped there as agreed (over five minutes). I sent the
+wrong reads before the right read, not after as I had written to the
+owner: a right read clears the count, and four wrong reads after it would
+have shown no wait at all.
+
+What it is worth: the first seven guesses cost about 19 minutes of an
+open session, and every further one at least 13.5 minutes if the waits
+only stayed there. A six-digit PIN's whole space is then more than 25
+years, a four-digit one's about three months; if the waits go on growing,
+far more. Together with the two earlier results (`WEAVER_UPDATE` does not
+clear the wait, cutting the power does not either) the limit is real.
+Point 4 is answered as far as the seventh failure.
+
+What it asks of the boot code (stage 5): after a refused PIN it must show
+the wait and keep the session with the element open until it is over; a
+restart does not shorten the wait, and with the session closed it does
+not move at all.
+
 **Where the two documents and this project's rules disagree** (written against the
 earlier versions of the two documents; the rules in
 CLAUDE.md are the owner's and stand; the documents are the other session's):
