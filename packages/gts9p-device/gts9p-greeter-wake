@@ -35,11 +35,20 @@ on)
 	[ "$(loginctl show-session "$session" -p Class --value)" = greeter ] || exit 0
 	uid=$(loginctl show-session "$session" -p User --value)
 	user=$(loginctl show-session "$session" -p Name --value)
-	# Right after a wake the compositor accepts the request and does
-	# nothing (seen: ignored 0.2 s after the wake, obeyed some seconds
-	# later).  So ask until the panel says it is on, for 20 s at most.
+	# The hook runs while the user's processes are still frozen (seen: the
+	# thaw 0.2 s after the unit starts); a request sent before it is
+	# accepted and does nothing.  So wait for the thaw, 2 s at most.
 	try=0
-	while [ "$try" -lt 40 ]; do
+	while [ "$try" -lt 40 ] &&
+	      [ "$(systemctl show user.slice -p FreezerState --value 2>/dev/null)" = frozen ]; do
+		sleep 0.05
+		try=$((try + 1))
+	done
+	# Then ask until the panel says it is on: quickly at first (the first
+	# request after the thaw is usually the one that counts, and the
+	# press should show a picture as soon as it can), for 20 s at most.
+	try=0
+	while [ "$try" -lt 50 ]; do
 		panel_on && exit 0
 		for sock in "/run/user/$uid"/wayland-[0-9]*; do
 			case "$sock" in *.lock) continue ;; esac
@@ -48,7 +57,7 @@ on)
 				WAYLAND_DISPLAY="${sock##*/}" QT_QPA_PLATFORM=wayland \
 				timeout 5 kscreen-doctor --dpms on >/dev/null 2>&1 && break
 		done
-		sleep 0.5
+		if [ "$try" -lt 12 ]; then sleep 0.15; else sleep 0.5; fi
 		try=$((try + 1))
 	done
 	;;

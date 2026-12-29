@@ -34,7 +34,9 @@ first.
       written and its saving is a guess.
 - [x] The login screen after a wake by the power key (gts9p-device -23):
       works for the owner; the picture comes about 3 s after the press.
-- [ ] Shorten those 3 s.
+- [ ] Shorten those 3 s: gts9p-device -24 takes 0.6 s off the hook's part;
+      the owner to try a real press. The rest is the kernel's resume and
+      the panel's own power-on, not looked at.
 - [x] `pd_ignore_unused` and `regulator_ignore_unused` dropped (linux-gts9p
       7.4.0-30): nothing changed, neither function nor idle power.
       `clk_ignore_unused` stays: without it everything worked, but the idle

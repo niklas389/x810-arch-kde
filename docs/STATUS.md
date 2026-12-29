@@ -58,8 +58,10 @@ installation has the same packages. What was not looked at again since is under
   hook in gts9p-device does that after a wake by the power key. -22 did not
   help (the owner tried it); -23, on the tablet since 2026-12-29 21:00,
   repeats the request until the panel is on. Works with a real press
-  (owner, 2026-12-29), but the picture comes about 3 s after the press:
-  to be shortened.
+  (owner, 2026-12-29), the picture about 3 s after the press. -24 waits
+  for the thaw of the user's processes and then asks every 0.15 s: the
+  panel on 0.4 s after a wake by the clock, 1.05 s before. Not tried with
+  a real press yet.
 - Scrolling by finger stutters in some programs. Cause not found.
 - Memory: 10.88 GiB of 12 usable, One UI had 10.92.
 - An idle tablet with the screen on draws about 2.55 W on a still picture
