@@ -267,6 +267,12 @@ static gboolean last_has_status;
 static guint32 last_status;
 static guint last_to_element;
 static gboolean last_value_equal;
+static gboolean last_has_wait;
+static guint32 last_wait;
+
+/* "wait": how long one session is kept open, and how often it asks */
+#define WAIT_MAX_SECONDS 330U
+#define WAIT_STEP_SECONDS 5U
 
 /* The answer's items.  The trusted app's own log lines come as items too;
  * the ones about messages to the element are counted, since a read may be
@@ -283,6 +289,8 @@ dump (const char *label, const guint8 *out, const guint8 *expect,
   last_status = 0;
   last_to_element = 0;
   last_value_equal = FALSE;
+  last_has_wait = FALSE;
+  last_wait = 0;
   if (payload > HWVAULT_WIRE_SIZE - 8)
     {
       g_print ("%s: implausible payload length %u\n", label, payload);
@@ -309,6 +317,11 @@ dump (const char *label, const guint8 *out, const guint8 *expect,
             {
               last_has_status = TRUE;
               last_status = v;
+            }
+          if (tag == HV_TAG_WEAVER_TIME_OUT)
+            {
+              last_has_wait = TRUE;
+              last_wait = v;
             }
         }
       else if ((tag >> 24) == 2)
@@ -466,13 +479,17 @@ usage (void)
            "         write SLOT KEYFILE VALUEFILE |\n"
            "         read SLOT KEYFILE [VALUEFILE] |\n"
            "         write-read SLOT KEYFILE VALUEFILE |\n"
-           "         seed-write-read SLOT KEYFILE VALUEFILE]\n"
+           "         seed-write-read SLOT KEYFILE VALUEFILE |\n"
+           "         wait | wait-read SLOT KEYFILE [VALUEFILE]]\n"
            "  SLOT is 14 or 15; the files hold 1 to 32 raw bytes;\n"
            "  read compares the value it gets with VALUEFILE;\n"
            "  seed-write-read sets the slot's state to 1 first, goes on to the\n"
            "  write only if that was answered with status 0 and without a\n"
            "  message to the element, and to the read only if the write was\n"
-           "  answered with status 0\n");
+           "  answered with status 0;\n"
+           "  wait keeps one session open and asks for the pending wait every\n"
+           "  few seconds until it is 0 (the read-only query, nothing else);\n"
+           "  wait-read then reads, and does not read if the wait is not 0\n");
   return 2;
 }
 
@@ -483,8 +500,9 @@ main (int argc, char **argv)
   gboolean do_seed = !strcmp (mode, "seed-write-read");
   gboolean do_write = !strcmp (mode, "write") || !strcmp (mode, "write-read") ||
                       do_seed;
+  gboolean do_wait = !strcmp (mode, "wait") || !strcmp (mode, "wait-read");
   gboolean do_read = !strcmp (mode, "read") || !strcmp (mode, "write-read") ||
-                     do_seed;
+                     !strcmp (mode, "wait-read") || do_seed;
   g_autoptr (GError) error = NULL;
   El721Qtee *s = g_new0 (El721Qtee, 1);
   qcomtee_result_t result = QCOMTEE_ERROR;
@@ -507,7 +525,8 @@ main (int argc, char **argv)
         return 2;
     }
   else if (argc > 2 || (strcmp (mode, "config") && strcmp (mode, "select") &&
-                        strcmp (mode, "throttle") && strcmp (mode, "update")))
+                        strcmp (mode, "throttle") && strcmp (mode, "update") &&
+                        strcmp (mode, "wait")))
     return usage ();
 
   s->root = open_root (&error);
@@ -547,6 +566,36 @@ main (int argc, char **argv)
       SIMPLE (WEAVER_UPDATE, "WEAVER_UPDATE");
     }
   rc = 0;
+  if (do_wait)
+    {
+      gint64 start = g_get_monotonic_time ();
+      gboolean over = FALSE;
+
+      for (;;)
+        {
+          guint seconds;
+
+          if (!SIMPLE (WEAVER_GET_THROTTLE_TIME, "WEAVER_GET_THROTTLE_TIME"))
+            break;
+          seconds = (guint) ((g_get_monotonic_time () - start) / G_USEC_PER_SEC);
+          g_print ("WAIT: after %u s the wait is %u%s\n", seconds, last_wait,
+                   last_has_wait ? "" : " (no wait item in the answer)");
+          if (last_has_wait && !last_wait && last_has_status && !last_status)
+            {
+              over = TRUE;
+              break;
+            }
+          if (seconds >= WAIT_MAX_SECONDS)
+            break;
+          g_usleep (WAIT_STEP_SECONDS * G_USEC_PER_SEC);
+        }
+      if (!over)
+        {
+          g_print ("STOP: the wait is not over%s\n", do_read ? "; no read" : "");
+          do_read = FALSE;
+          rc = 6;
+        }
+    }
   if (do_seed)
     {
       if (!seed (vault, slot) || !last_has_status || last_status ||
