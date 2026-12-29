@@ -901,6 +901,27 @@ What stage 5's ramdisk needs for the element, then:
 Still to see: the client's run and the fingerprint start after it in one
 boot (the order a real boot has).
 
+How the first early-boot build gets there (looked up 2026-12-29, nothing
+built yet):
+- The files: the firmware partition `apnhlos` (vfat, 150 MiB) has them as
+  `image/hwvault.b00` to `.b08`, which is where upstream's provisioning
+  copies them from. The kernel has vfat and its code pages built in, so
+  `init` can mount the partition read-only and point the client at
+  `image/` (`WEAVER_HWVAULT_DIR`); no copy in the ramdisk, nothing of
+  Samsung's in a package.
+- The modules: the ramdisk loads none today. `qcomtee` is `=m` (the
+  fingerprint start loads it) and the element's power module is ours and
+  built outside the tree. Either both go into the vendor ramdisk with
+  `insmod`, or `qcomtee` becomes built in and only ours is carried.
+- The client needs glib and the QTEE library beside it; the ramdisk
+  already carries shared libraries for cryptsetup and the keyboard.
+- First test, root still plain: mount, modules, rail, the read-only
+  `config`; then, with the root mounted but before the switch to it, one
+  read of slot 15 with the test key files that lie there. What it shows:
+  whether the trusted environment answers that early, how many seconds it
+  costs, and whether the fingerprint start after it in the same boot is
+  as before.
+
 ## What I would decide now
 
 - Start stage 1 (laptop only) and stage 3's early-boot work; neither needs a
