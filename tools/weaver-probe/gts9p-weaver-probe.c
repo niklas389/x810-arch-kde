@@ -270,8 +270,13 @@ static gboolean last_value_equal;
 static gboolean last_has_wait;
 static guint32 last_wait;
 
-/* "wait": how long one session is kept open, and how often it asks */
-#define WAIT_MAX_SECONDS 330U
+/* "wait": how long one session is kept open, and how often it asks.  The
+ * element starts a wait over with every new session (seen on the tablet:
+ * 810000 again after 333 s of it had been served), so a wait has to be
+ * served in one session: WEAVER_WAIT_SECONDS in the environment raises the
+ * limit for a long one. */
+#define WAIT_DEFAULT_SECONDS 330U
+#define WAIT_LIMIT_SECONDS 7200U
 #define WAIT_STEP_SECONDS 5U
 
 /* The answer's items.  The trusted app's own log lines come as items too;
@@ -569,7 +574,13 @@ main (int argc, char **argv)
   if (do_wait)
     {
       gint64 start = g_get_monotonic_time ();
+      const char *asked = g_getenv ("WEAVER_WAIT_SECONDS");
+      guint64 limit = asked ? g_ascii_strtoull (asked, NULL, 10) : 0;
       gboolean over = FALSE;
+
+      if (limit < 1 || limit > WAIT_LIMIT_SECONDS)
+        limit = WAIT_DEFAULT_SECONDS;
+      g_print ("WAIT: one session for at most %u s\n", (guint) limit);
 
       for (;;)
         {
@@ -585,7 +596,7 @@ main (int argc, char **argv)
               over = TRUE;
               break;
             }
-          if (seconds >= WAIT_MAX_SECONDS)
+          if (seconds >= limit)
             break;
           g_usleep (WAIT_STEP_SECONDS * G_USEC_PER_SEC);
         }

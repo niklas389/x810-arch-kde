@@ -779,6 +779,13 @@ the wait and keep the session with the element open until it is over; a
 restart does not shorten the wait, and with the session closed it does
 not move at all.
 
+Corrected the same day: a wait cannot be served in parts either. A new
+session starts it from the full value again (810000 after 333 s of it had
+been served in the session before). One unbroken session for the whole
+wait, or it begins anew; a restart in the middle costs the time already
+waited. The tool's `wait` takes a longer limit from the environment for
+that.
+
 **Where the two documents and this project's rules disagree** (written against the
 earlier versions of the two documents; the rules in
 CLAUDE.md are the owner's and stand; the documents are the other session's):

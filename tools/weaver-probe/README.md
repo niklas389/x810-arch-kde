@@ -40,8 +40,10 @@ wait), `write-read ...`, `update` (wait, update, wait),
 only if the seed was answered with status 0 and without a message to the
 element; the read only if the write was answered with status 0; exit code 3,
 4 or 5 says where it stopped or that the value differs), `wait` (one session
-kept open, the wait asked for every 5 s until it is 0, at most 330 s; the
-element's wait does not run down between sessions) and `wait-read SLOT
+kept open, the wait asked for every 5 s until it is 0, at most 330 s or
+`WEAVER_WAIT_SECONDS` from the environment; the element's wait does not run
+down between sessions and starts over with each new one, so a wait has to be
+served in one) and `wait-read SLOT
 KEYFILE [VALUEFILE]` (the same, then the read; no read if the wait is not 0).
 The files hold 1 to
 32 raw bytes; a value read is compared with VALUEFILE and never printed. Each

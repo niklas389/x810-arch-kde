@@ -3248,6 +3248,16 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       the trusted app's "throttled" flag set until the next start
       (`KV2_DEINIT` answers `0xffffffff` meanwhile). The right read
       that clears the count is not done. 0 failed units.
+      Running the 13.5 minutes down in parts does not work (owner's
+      yes to three sessions of up to 330 s; 16:47 and 16:53; logs
+      `s4-164751-wait`, `s4-165335-wait`): the first session took the
+      wait from 810000 to 489900, the second started at 809950 again.
+      **A wait starts over with every new session**; between two
+      sessions it loses about 50. (The small steps seen before, 54000
+      to 53800 over four runs, were that.) So a wait has to be served
+      in one unbroken session with the element; a restart or a power
+      cut in the middle begins it again. The third session was not
+      run. Still pending: about 809900, count 7, right read not done.
       NOT yet seen: a read while a wait is pending; whether the wait
       holds other slots too; waits after the seventh failure.
     - Stage 1 was not done by this assistant (its safeguards stopped
