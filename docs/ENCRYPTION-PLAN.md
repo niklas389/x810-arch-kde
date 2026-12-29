@@ -379,6 +379,53 @@ Questions for whoever reads Samsung's files, before the next try:
    `0x2767` are dispatched.
 5. With the answers: the two requests above, corrected byte for byte.
 
+**The answer (analysis, section 14; read 2026-12-29, not checked by me):
+the numbers were wrong, not the request.** This trusted app has no handler
+for `0x2727` / `0x2728` at all; 1000 is its dispatcher's "no such command".
+The handlers that the analysis has described all along as the read and the
+write (`swd_weaver_read`, `swd_weaver_write`: raw slot, key, value, straight
+to the element) are registered at **`0x2766` and `0x2767`**, the numbers
+the name table calls `KV1_ENHANCED_WEAVER_READ` / `_WRITE`. No key is
+derived and nothing is sealed inside them; what One UI added on top, it
+added in its own service before the call. So there is one read and one
+write, the pair One UI used, and "legacy or enhanced" is no longer a
+question for the tablet.
+
+Checked on the tablet, read-only (2026-12-29): the trusted app the
+fingerprint start loads is file for file the One UI 9 one the analysis read
+(nine parts, same checksums), not the One UI 7 one.
+
+What that asks of the owner: the Weaver rule names `0x2727` / `0x2728`,
+which do nothing here, and forbids `0x2766` / `0x2767` as "the enhanced
+pair". Sending the corrected requests needs the rule to name `0x2766` and
+`0x2767` instead (slots 15 and 14 only, as before). Nothing with these
+numbers is built before that.
+
+What a first run with them can meet, all visible in the answer and none
+of them reaching past slot 15:
+
+- a flag in the trusted app's memory (`DAT_001f7478`, set only by a command
+  `0x2735` that nothing of ours sends): if set, a write only drops the
+  cached entry and answers 1002, and a read answers from memory;
+- a check of the caller per command in the dispatcher, not looked at yet:
+  it may refuse our client;
+- the element refusing the write.
+
+Questions back, none of them in the way of the first write and read:
+
+1. Section 14's list of registered numbers has no `0x2714` / `0x2715`
+   (nor `0x2774`, `0x277D`), yet the fingerprint start sends the first two
+   to this very file on every boot and they answer. Is the list complete?
+2. Sections 13 and 14 disagree about `0x2729` and `0x2725`: 13 has update
+   as one shot at `0x10de80` and init as the same thing three times at
+   `0x10de84`; 14 has update at `0x10de84` and init as a stub that
+   returns 0. Which is it, and does an update send `81 DF` once or three
+   times? Needed before the G9 test, not before.
+3. The caller check: what does it compare, and do `0x2726` / `0x2730`
+   (which our client is allowed) go through the same check as `0x2766` /
+   `0x2767`?
+4. Which tags the read's answer carries on each path (element, memory).
+
 **Where the two documents and this project's rules disagree** (the rules in
 CLAUDE.md are the owner's and stand; the documents are the other session's):
 
