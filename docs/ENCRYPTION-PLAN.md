@@ -350,6 +350,35 @@ only; `WEAVER_UPDATE 0x2729` for the G9 test only, sent only while a wait is
 pending on our own slot. Still never: `WEAVER_INIT 0x2725`, the enhanced
 pair, migration.
 
+**First try, 2026-12-29: refused by the trusted app.** The rule now names
+the three commands (CLAUDE.md), the tool has them. Step 1 sent, after
+`KV2_INIT`:
+
+    [0x2728][payload 88] [0x010000CC][15] [0x020000C8][32][key] [0x020000C9][32][value]
+    [0x2727][payload 48] [0x010000CC][15] [0x020000C8][32][key]
+
+Both came back with status item `0x01000001` = 1000 and one log line, "ret 0,
+cmd ret 1000": no handler line, no `KV_processing_init`, no message to the
+element. The wait query right after reached the element and answered 0.
+Nothing was written and nothing counted. I sent no second layout.
+
+Questions for whoever reads Samsung's files, before the next try:
+
+1. What is status 1000 in the trusted app, and which check in
+   `swd_weaver_write` / `swd_weaver_read` (or before them) returns it
+   without a log line?
+2. For each of the two: every item its parser asks for, with tag, type,
+   order if order matters, and the lengths it accepts. Is anything needed
+   beyond slot, key and value (a length of the value to read, an owner or
+   user item, a flag)? Does the parser take items by tag or by position?
+3. Is there a condition before the parser: a flag that only `WEAVER_INIT`
+   sets, the SPU up, a migrated state, the caller? (The wait query's log
+   says "weaver is already activated".)
+4. Do `0x2727` / `0x2728` reach `swd_weaver_read` / `_write` in this
+   build's dispatcher at all, or a stub? Compared with how `0x2766` /
+   `0x2767` are dispatched.
+5. With the answers: the two requests above, corrected byte for byte.
+
 **Where the two documents and this project's rules disagree** (the rules in
 CLAUDE.md are the owner's and stand; the documents are the other session's):
 

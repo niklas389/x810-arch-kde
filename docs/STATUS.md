@@ -3105,6 +3105,23 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       answers after asking for more time once. Neither sends a
       further message, so no commit. What the 0 means (no wait
       pending now, more likely than a longest wait of zero) is open.
+    - Stage 4, first try on the tablet 2026-12-29 (owner: `WEAVER_WRITE
+      0x2728`, `WEAVER_READ 0x2727` and `WEAVER_UPDATE 0x2729` added to the
+      rule, yes to the tests; tool with write, read and update, its
+      guard and `test-guard`; log
+      `/var/tmp/weaver-probe/s4-040216-write-read.log`): **the trusted
+      app refused both the write and the read of slot 15 with status
+      1000, before anything went to the element** (its log shows the
+      one line "cmd ret 1000" each, no message to the element, no
+      handler line). Sent: slot item `0x010000CC` = 15, key item
+      `0x020000C8` of 32 bytes, for the write also value item
+      `0x020000C9` of 32 bytes, in that order. So the request as the
+      analysis describes it is not what these two handlers take, or
+      something stands before them. Nothing was written, no guess was
+      counted: the wait query in the same run answered 0 from the
+      element, `KV2_INIT`/`KV2_DEINIT` 0, no kernel messages, 0
+      failed units. No other layout was tried: that is a question for
+      Samsung's files, not for guesses sent to a write command.
     - Stage 1 was not done by this assistant (its safeguards stopped
       that analysis); the owner had it done elsewhere, the answers are
       sections 8 and 9 of docs/ENCRYPTION-PIN-ANALYSIS.md.
