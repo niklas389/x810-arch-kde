@@ -1,0 +1,80 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Fail unless the Weaver tool can only send the commands of its allowlist.
+
+The HwVault trusted app takes commands 0x27xx. Among them are the ones that
+write or delete Weaver slots, credentials, or lock the secure element's key
+material for good (docs/FINGERPRINT-TODO.md). The Weaver tool has a list of
+its own, apart from the fingerprint driver's (CLAUDE.md, "Weaver"). This
+checks, before anything is compiled:
+
+  * no number in the command range appears in the tool except that list;
+  * weaver_send() refuses other commands before it invokes the trusted app;
+  * weaver_send() is the only place in the tool that sends to it, and the
+    tool does not use the driver's sender hwvault_send().
+
+usage: check-weaver-commands gts9p-weaver-probe.c [MORE.c|.h ...]
+"""
+import re
+import sys
+from pathlib import Path
+
+ALLOWED = {
+    0x2726: 'WEAVER_GET_CONFIG',
+    0x2730: 'WEAVER_GET_THROTTLE_TIME',
+    0x2778: 'KV2_GET_APP_INFO',
+    0x277b: 'KV2_INIT',
+    0x277c: 'KV2_DEINIT',
+}
+RANGE = range(0x2700, 0x2800)
+NUMBER = re.compile(r'\b(0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*\b')
+COMMENT = re.compile(r'/\*.*?\*/|//[^\n]*', re.S)
+STRING = re.compile(r'"(?:\\.|[^"\\])*"')
+GUARD = re.compile(r'weaver_send \([^{]*\{.*?weaver_command_allowed \(get_u32 \(request, 0\)\).*?'
+                   r'return FALSE;.*?qcomtee_object_invoke', re.S)
+
+
+def code(text):
+    """The text without comments and string literals, line numbers kept."""
+    def blank(match):
+        return re.sub(r'[^\n]', ' ', match.group())
+    return STRING.sub(blank, COMMENT.sub(blank, text))
+
+
+def main(paths):
+    errors, tool = [], None
+    for path in map(Path, paths):
+        text = code(path.read_text())
+        if path.name == 'gts9p-weaver-probe.c':
+            tool = text
+        for number, line in ((m.group(1), text.count('\n', 0, m.start()) + 1)
+                             for m in NUMBER.finditer(text)):
+            value = int(number, 0) if number[:2].lower() == '0x' else int(number.lstrip('0') or '0')
+            if value in RANGE and value not in ALLOWED:
+                errors.append(f'{path.name}:{line}: {number} is in the HwVault command '
+                              'range and not on the Weaver allowlist')
+    if tool is None:
+        errors.append('gts9p-weaver-probe.c was not given')
+    else:
+        if not GUARD.search(tool):
+            errors.append('weaver_send() does not check the allowlist before it '
+                          'invokes the trusted app')
+        table = re.search(r'weaver_command_allowed \(guint32 command\)\s*\{(.*?)\n\}', tool, re.S)
+        cases = {int(c, 16) for c in re.findall(r'case (0x[0-9a-fA-F]+)U?:', table.group(1))} if table else set()
+        if cases != set(ALLOWED):
+            errors.append('the allowlist in weaver_command_allowed() differs from this check')
+        if len(re.findall(r'qcomtee_object_invoke\s*\(', tool)) != 1:
+            errors.append('the tool invokes the trusted app in more or fewer places than weaver_send()')
+        if re.search(r'\bhwvault_send\s*\(', tool):
+            errors.append("the tool uses the fingerprint driver's sender hwvault_send()")
+    for error in errors:
+        print(f'check-weaver-commands: {error}', file=sys.stderr)
+    if not errors:
+        print(f'check-weaver-commands: {len(paths)} file(s), only the Weaver allowlist')
+    return 1 if errors else 0
+
+
+if __name__ == '__main__':
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    sys.exit(main(sys.argv[1:]))

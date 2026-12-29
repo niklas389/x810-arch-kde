@@ -38,6 +38,14 @@ no "just to see".
 `KV2_SELF_TEST` (`0x2776`) is probably read-only but its handler was **not**
 decompiled — do not send it until confirmed.
 
+**The Weaver tool has a list of its own** (owner, 2026-12-29; the rule is in
+`CLAUDE.md`, "Weaver"). `tools/weaver-probe` alone may also send
+`WEAVER_GET_CONFIG` (`0x2726`) and `WEAVER_GET_THROTTLE_TIME` (`0x2730`), both
+read-only (handlers read in `docs/ENCRYPTION-PIN-ANALYSIS.md`, sections 8 and
+11). They are not in the table above: the driver, the secure owner and the
+fingerprint probe still refuse them. That tool has its own sender
+(`weaver_send()`) and its own check (`tools/weaver-probe/check-weaver-commands`).
+
 **Enforced twice**, so that a mistake cannot reach TrustZone:
 
 - `packages/gts9p-fingerprint/0002-el721-qtee-hwvault-command-allowlist.patch`:
