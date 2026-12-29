@@ -122,6 +122,13 @@ The base for everything after, and the recovery path for good.
   for by `/var/lib/gts9p-arch/encrypt-root`), the same for a fresh install
   and one in use; the passphrase chosen there is the recovery passphrase.
   Swap, when `super` becomes swap, with a fresh key each boot.
+- Still to do in this stage (owner, 2026-12-29: the process belongs in the UI
+  later, the console text is very small): the minutes of encrypting, and the
+  messages around it, in the
+  keyboard's own look (a message and a bar drawn with the same library,
+  fed from `cryptsetup --progress-json`) instead of console text; until
+  then at least a larger console font in the next kernel build
+  (`FONT_TER16x32`).
 - This stage can be released alone (long passphrase at boot).
 
 **4. Weaver in the running system.** The first write-class commands.
