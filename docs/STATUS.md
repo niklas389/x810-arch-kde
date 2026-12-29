@@ -3257,7 +3257,17 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       to 53800 over four runs, were that.) So a wait has to be served
       in one unbroken session with the element; a restart or a power
       cut in the middle begins it again. The third session was not
-      run. Still pending: about 809900, count 7, right read not done.
+      run.
+      One session for the whole wait, then the right read (owner's
+      yes; 17:09 to 17:23, `weaver-probe wait-read` with
+      `WEAVER_WAIT_SECONDS=960`, log `s4-170931-wait-read`): 810000 to
+      0 in 845 s, then the read with the right key: status 0, value
+      EQUAL, result 0, **failure count 0, wait 0**. Slot 15 is as after
+      the first write. `KV2_DEINIT` still answers `0xffffffff` with the
+      bus-close error in the trusted app's log, as in every run since
+      the first refused read at 16:23 (its "throttled" flag lasts until
+      the tablet's next start); 0 failed units, fprintd back in place.
+      NOT seen since: a fingerprint match after this run.
       NOT yet seen: a read while a wait is pending; whether the wait
       holds other slots too; waits after the seventh failure.
     - Stage 1 was not done by this assistant (its safeguards stopped

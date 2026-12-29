@@ -786,6 +786,11 @@ wait, or it begins anew; a restart in the middle costs the time already
 waited. The tool's `wait` takes a longer limit from the environment for
 that.
 
+Done that way at 17:09: one session of 845 s took the 810000 to 0, and the
+right read after it gave the value back and set the failure count to 0.
+So the whole cycle is seen on the tablet: wrong PINs, growing waits, a
+wait served in one session, the right PIN clearing the count.
+
 **Where the two documents and this project's rules disagree** (written against the
 earlier versions of the two documents; the rules in
 CLAUDE.md are the owner's and stand; the documents are the other session's):
