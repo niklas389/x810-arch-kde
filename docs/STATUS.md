@@ -15,10 +15,11 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   `vbmeta` has verification disabled. `recovery` is TWRP 3.7.1 with our
   device-tree fix.
 - Installed: release image of 2026-12-28 with updates by pacman since.
-  Kernel r59 (linux-gts9p 7.4.0-33: r57, the storage link at gear 5, plus
-  switches and test files for the display's idle power that change nothing
-  by default; the command line without `pd_ignore_unused` and
-  `regulator_ignore_unused`) since 2026-12-29 23:21.
+  Kernel r60 (linux-gts9p 7.4.0-34: r57, the storage link at gear 5, plus
+  the panel's own 60 Hz drive in the 60 and 30 Hz modes, and switches and
+  test files for the display's idle power that change nothing by default;
+  the command line without `pd_ignore_unused` and
+  `regulator_ignore_unused`) since 2026-12-30 00:17.
 - **The root file system is not encrypted yet.**
 - Permission: since 2026-12-29 the owner treats this installation as a test
   system. `boot`, `vendor_boot` and `init_boot` may be written as tests need;
@@ -66,15 +67,17 @@ installation has the same packages. What was not looked at again since is under
 - Memory: 10.88 GiB of 12 usable, One UI had 10.92.
 - An idle tablet with the screen on draws about 2.55 W on a still picture
   whatever the brightness (0.2 W more while a text cursor blinks), and
-  0.62 W awake with the panel off. The panel's own 60 Hz drive takes it to
-  2.0 W. Seen by the owner: against the normal drive it tints the picture
-  at backlight 20, is a little brighter with a slight colour shift at 100,
-  and shows no difference at 400 and 1200; so it is used from WRDISBV 320
-  up only. Register 60h alone makes that drive. The panel uses gamma
-  offsets only after the update command F7h 07 under the F1 key, which
-  our driver does not send (r59, by hand, seen in the power draw). Whether
-  Samsung's offsets then remove the tint is not known: the first look by
-  the owner was a flawed comparison, the second is unanswered.
+  0.62 W awake with the panel off. In the 60 Hz mode the panel runs its
+  own 60 Hz drive (register 60h) and the tablet draws 0.6 to 0.8 W less:
+  1.9 against 2.7 W at backlight 20, 2.2 against 2.8 W at 100, 2.4 against
+  3.0 W at 400 (r60). Seen by the owner at 20, 100 and 400 with the
+  registers written by hand on r59: the picture is right as long as
+  Samsung's gamma offsets for that drive are not written; with them it is
+  tinted at low brightness, also once the panel is made to use the level's
+  row (F7h 07 under the F1 key). So r60 does not write them. A little
+  flash at the switch at 100 and 400. Not seen yet: r60's own 60 Hz mode,
+  and levels below 20 and above 400. The Companion has a switch for the
+  mode (0.4.4, Display & touch), not tried in a session yet.
   Powering down the display link and controller on a still picture works
   (r58, switches off by default) and saves under 30 mW. In
   [the log](log/2026-12-29.md).
@@ -117,6 +120,7 @@ Dated, kept as written; later entries correct earlier ones.
 | [2026-12-25](log/2026-12-25.md) | Fingerprint works, darkening in the kernel, memory given back, USB controller and monitor, splash |
 | [2026-12-26](log/2026-12-26.md) | Boot picture, sleep with monitor, Wi-Fi in sleep, video decoder, DSP restart, r47 (watchdog, alarms), scrolling; up to 2026-12-28 |
 | [2026-12-28](log/2026-12-28.md) | Release installation, Steam, speaker port, pen, brightness, Companion |
-| [2026-12-29](log/2026-12-29.md) | Early boot, Weaver on the tablet, storage speed |
+| [2026-12-29](log/2026-12-29.md) | Early boot, Weaver on the tablet, storage speed, gear 5, idle power and the 60 Hz drive |
+| [2026-12-30](log/2026-12-30.md) | The 60 Hz drive without Samsung's offsets (r60), the Companion's switch |
 | [Encryption plan, as it grew](log/2026-12-29-encryption-plan.md) | Review, questions and answers behind [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md) |
 | [Fingerprint checklist](log/2026-12-24-fingerprint-checklist.md) | The three finished steps to the fingerprint stack |

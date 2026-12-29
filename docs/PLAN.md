@@ -20,15 +20,13 @@ first.
       100 MHz idle and 403 MHz under load as before; 1.8 GB/s read.
 - [x] Storage link at HS gear 5 (linux-gts9p 7.4.0-31, r57): about 2.0 GB/s
       sequential where gear 4 gave 1.3; the baseline in STATUS.md is r57's.
-- [ ] Idle power with the screen on (about 2.55 W): the panel's own 60 Hz
-      drive saves 0.55 W but tints the picture at low brightness. The
-      owner looked (r58): Samsung's gamma offsets are stored by the panel
-      and not applied, whatever the brightness and the way of writing.
-      Found with r59's `panel_cmd`: 60h makes the drive, F7h 07 under
-      the F1 key makes the panel use the offsets. Next: the owner's
-      verdict on the drive with the offsets in use, at 20 and 100; if
-      the tint is gone, F7h into the driver's sequence; then a refresh
-      rate that follows a still picture, if the switch is invisible.
+- [ ] Idle power with the screen on (about 2.55 W): the 60 Hz mode now
+      runs the panel's own 60 Hz drive and saves 0.6 to 0.8 W (r60,
+      Companion switch in 0.4.4). Next: the owner's look at r60's 60 Hz
+      mode, also below 20 and above 400, and at the Companion's switch;
+      the owner's answer on the three ways of sending the switch (the
+      little flash at 100 and 400); then a refresh rate that follows a
+      still picture, if the switch can be made invisible.
       The link and controller power-down of r58 works and saves under
       30 mW; a collapse of the whole display subsystem is not written
       and its saving is a guess.

@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: af452c4c4330235157abf2c4221f2944ace433c9
+# tree: 70d0d0d3831e0d37bc9207f154259130d48377f6
 #
 # 1. Port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased from v7.2.9
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -249,3 +249,5 @@
 0204-drm-panel-samsung-ana38407-switches-to-test-the-60-H.patch
 # 28. Ours, test files, no change by default: the 60 Hz drive's registers written and read by hand (an allowlist of registers)
 0205-drm-panel-samsung-ana38407-the-60-Hz-drive-s-registe.patch
+# 29. Ours: the panel's 60 Hz drive at every brightness, Samsung's gamma offsets for it not written (they tint the picture)
+0206-drm-panel-samsung-ana38407-the-60-Hz-drive-at-every-.patch
