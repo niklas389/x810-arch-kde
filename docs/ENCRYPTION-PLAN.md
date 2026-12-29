@@ -212,12 +212,24 @@ are the other session's reading of Samsung's files, not checked by me.
   command without the key resets it is still only answered on the tablet
   (stage 4), as before.
 - `KV2_GET_APP_INFO 0x2778`, on today's allowlist, selects the Weaver
-  applet and returns 256 bytes of its own. One question back before it is
-  used for that: its handler runs `grdg_iweaverInit`; is that what
-  `WEAVER_INIT` runs too (section 8.3 leaves open what that does in the
-  element), and does it write anything? Today no slot holds anything of
-  ours; later one will, and this command is allowed to anything that talks
-  to the trusted app.
+  applet and returns 256 bytes of its own.
+
+Both questions back are answered (section 10 there):
+
+- The legacy read and write check no migration state; that state is kept
+  per slot (in the element's credential store, and in the service's flag
+  files), with no switch that closes legacy. So: only a slot Android never
+  used. Whether the applet itself refuses the legacy commands on a tablet
+  that has migrated is not in the trusted app; the first step of stage 4
+  shows it, as planned.
+- `KV2_GET_APP_INFO` sends one SELECT of the Weaver applet and fetches its
+  information; it shares only that SELECT with `WEAVER_INIT`, not the
+  commit (`81 DF`) that follows there. It writes no slot and touches no
+  count, so it can be the first question to the element about Weaver, under
+  the rule as it stands. Still open for it: the request's two numbers
+  (channel, type) and where they go in the request. It needs the owner's
+  yes like every step on the tablet that talks to the trusted app, and the
+  fingerprint service out of the way while it runs.
 
 ## What I would decide now
 
