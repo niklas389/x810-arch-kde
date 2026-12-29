@@ -106,19 +106,24 @@ slots, waits after the seventh failure, overwriting a slot that has been set up.
 
 ## Storage speed, to compare after encrypting
 
-Root file system not encrypted, `tools/disk-bench.py /var/tmp`, median of three.
+Root file system not encrypted, kernel r56 (linux-gts9p 7.4.0-26), scheduler
+`none`, on battery, logged in to an idle desktop, 2026-12-29 19:56 to 20:00.
+`tools/disk-bench.py /var/tmp [CPUS]`, median of three; in brackets the share
+of all processors that was busy.
 
-| | r53, 18:26 | r55, unpinned, scheduler `none` | r56, on cores 3-6, scheduler `none` |
+| | not pinned | on cores 3-6 (middle) | on cores 0-2 (small) |
 |---|---|---|---|
-| Sequential write, 1 MiB | 1164 MB/s | 903 MB/s | 1329 MB/s |
-| Sequential read, 1 MiB | 1210 MB/s | 953 MB/s | 1394 MB/s |
-| Random read 4 KiB, depth 1 | 12350 /s | 13024 /s | 13356 /s |
-| Random write 4 KiB, synced | 6396 /s | 5695 /s | 6496 /s |
-| Random read 4 KiB, 4 threads | 55317 /s | 57467 /s | 58531 /s |
+| Sequential write, 1 MiB | 1259 MB/s (6.2 %) | 1194 MB/s (5.7 %) | 894 MB/s (8.0 %) |
+| Sequential read, 1 MiB | 1359 MB/s (5.7 %) | 1379 MB/s (5.7 %) | 939 MB/s (7.5 %) |
+| Random read 4 KiB, depth 1 | 12730 /s (5.3 %) | 13096 /s (6.5 %) | 8106 /s (6.8 %) |
+| Random write 4 KiB, synced | 6342 /s (3.1 %) | 6432 /s (3.0 %) | 4906 /s (7.2 %) |
+| Random read 4 KiB, 4 threads | 57656 /s (13.5 %) | 57664 /s (13.7 %) | 27074 /s (19.7 %) |
 
-The sequential figures depend on the core the reader runs on: 1.1 to 1.2 GB/s
-on a middle or the prime core, about 890 MB/s on a small one (r55). The r56
-column is one run; the unpinned run beside it is still to be taken.
+Every figure depends on the cores the benchmark runs on, so the comparison
+after encrypting needs all three columns again, under the same conditions.
+Raw reads of 64 MiB blocks reach 1.9 GB/s. Earlier kernels, for the record:
+r52 275 MB/s sequential (the engine's clock at 19.2 MHz), r53 1164 and
+1210 MB/s (100 MHz, a run that landed on larger cores).
 
 ## Logs
 

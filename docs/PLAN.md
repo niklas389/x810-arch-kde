@@ -14,8 +14,9 @@ first.
 
 - [x] r56 (linux-gts9p 7.4.0-26): installed; the storage engine's clock follows
       the controller, 100 to 403 MHz.
-- [ ] Take the storage baseline again: the unpinned run on r56 is missing, and
-      the engine's clock after a sleep has not been read.
+- [x] Storage baseline on r56, not pinned and pinned to the middle and to the
+      small cores: the table in [STATUS.md](STATUS.md).
+- [ ] The engine's clock after a sleep has not been read.
 - [ ] `clk_ignore_unused`, `pd_ignore_unused`, `regulator_ignore_unused`: drop
       one at a time, one start each.
 
