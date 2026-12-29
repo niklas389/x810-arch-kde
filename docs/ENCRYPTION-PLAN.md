@@ -131,6 +131,12 @@ The base for everything after, and the recovery path for good.
   (`FONT_TER16x32`).
   The same screens fall under the OLED rule of stage 5: console text
   standing for the minutes of an encryption is what it forbids.
+- Before the partition is encrypted (owner, 2026-12-29: measure the speed
+  first, to compare with the encrypted disk later): the
+  same measurements on the plain root, kept in docs/STATUS.md, and run
+  again afterwards: reading and writing a large file past the page cache,
+  small random reads and writes, the time of a boot, `cryptsetup
+  benchmark` for what the processor does with the cipher.
 - This stage can be released alone (long passphrase at boot).
 
 **4. Weaver in the running system.** The first write-class commands.
@@ -860,8 +866,32 @@ in the tool; loading sends the trusted app nothing), then the read-only
 `config`, then one read of slot 15 with the right key. If the trusted
 app's key for the slot depends on what the start prepares, that read is
 answered as a wrong key: one counted failure, cleared by the next right
-read in a normal boot, and no wait before the fifth. Needs the owner's
-yes; not run yet.
+read in a normal boot, and no wait before the fifth.
+
+Run the same day (owner's yes; docs/STATUS.md): **the trusted app and the
+rail are enough.** With the fingerprint start off and no secure processor
+running, the tool loaded `hwvault` itself; the configuration query and
+the read of slot 15 with the right key both answered as in a normal boot,
+within a second. The trusted app is unloaded when the tool ends, so
+nothing is handed over. After the next restart the fingerprint start came
+up as before.
+
+What stage 5's ramdisk needs for the element, then:
+- `qcomtee` and the element's power module (both small; `qcomtee` loads
+  by itself today);
+- the nine `hwvault` files, 1.2 MB. They are Samsung's signed files and
+  come from the tablet's own firmware partition, never from the repo. In
+  the running system the provisioned copy lies on the root file system,
+  which will be encrypted; the early boot has to read them from the
+  firmware partition itself (mounted read-only), or the kernel install on
+  the tablet has to put the tablet's copy into the ramdisk it writes.
+  To decide when building.
+- the Weaver client. Today that is `tools/weaver-probe`, the only sender
+  the rule allows, with test slots only: the boot's own client and the
+  real slot need the owner to extend the rule.
+
+Still to see: the client's run and the fingerprint start after it in one
+boot (the order a real boot has).
 
 ## What I would decide now
 

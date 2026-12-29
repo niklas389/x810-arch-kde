@@ -3270,6 +3270,47 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       Fingerprint unlock after this run: worked (owner, about 17:35).
       NOT yet seen: a read while a wait is pending; whether the wait
       holds other slots too; waits after the seventh failure.
+    - Stage 5, first question, on the tablet (2026-12-29, owner's yes;
+      logs `s5-175041-config`, `s5-175048-read`): **Weaver needs only
+      the trusted app and the element's rail, not the fingerprint
+      start.** One boot with `ubuntu-gts9u-fingerprint-secure` and
+      fprintd masked (up 17:49:38): no secure-processor modules, no
+      `/dev/spcom`, `qcomtee` loaded by itself. `weaver-probe` with
+      `WEAVER_HWVAULT_DIR` loaded `hwvault` from the tablet's
+      provisioned firmware directory, then `config`: `KV2_INIT` 0,
+      16/32/32, wait 0, `KV2_DEINIT` 0, the whole run within 1 s; then
+      `read 15` with the right key: status 0, value EQUAL, "Get cred
+      success", count 0, wait 0. The second run had to load the trusted
+      app again: it is unloaded when the tool ends. `KV2_DEINIT`
+      answered 0 again (the "throttled" flag of the earlier runs was
+      gone with the restart). Then both units unmasked, restart (up
+      17:51:27): the fingerprint start came up as before (ready at
+      31.3 s), 0 failed units. NOT seen: the tool's run and the
+      fingerprint start after it in the same boot; a finger match
+      since.
+    - Disk baseline on the plain root before encrypting (owner,
+      2026-12-29; `tools/disk-bench.py /var/tmp`, 17:55, on battery at
+      90 %, ext4 on `linuxroot`, O_DIRECT, median of three, processor
+      time of all 8 cores from /proc/stat):
+
+      | | | processors busy | processor time |
+      |---|---|---|---|
+      | sequential write, 1 MiB | 275 MB/s | 1.9 % | 0.57 s per GiB |
+      | sequential read, 1 MiB | 276 MB/s | 1.7 % | 0.54 s per GiB |
+      | random read 4 KiB, depth 1 | 10626 /s | 4.9 % | 9.5 s per GiB |
+      | random write 4 KiB, synced | 5912 /s | 2.8 % | 9.7 s per GiB |
+      | random read 4 KiB, 4 threads | 48040 /s | 13.1 % | 5.4 s per GiB |
+
+      A first run without the processor columns gave 276, 279, 10617,
+      5895, 47748; `dd` with 16 and 64 MiB blocks 281 to 304 MB/s, so
+      the sequential figure is the storage path's and not the method's
+      (UFS at HS gear 4, rate A, two lanes; clock scaling on). Boot:
+      1.8 s kernel + 18.0 s userspace, graphical target after 16.9 s.
+      The kernel has `xts-aes-ce` (the processor's AES instructions).
+      `cryptsetup benchmark` cannot run: the package ships no
+      `algif_skcipher` (cryptsetup itself works without it, as the
+      tests above showed). To repeat after encrypting, same script,
+      same conditions.
     - Stage 1 was not done by this assistant (its safeguards stopped
       that analysis); the owner had it done elsewhere, the answers are
       sections 8 and 9 of docs/ENCRYPTION-PIN-ANALYSIS.md.
