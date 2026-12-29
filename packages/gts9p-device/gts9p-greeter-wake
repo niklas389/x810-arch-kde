@@ -1,0 +1,39 @@
+#!/usr/bin/sh
+# SPDX-License-Identifier: MIT
+# The login screen's display comes on again after a wake by the power key.
+#
+# Before a sleep the greeter's compositor switches its outputs off, and
+# afterwards it waits for input to switch them on.  The press that wakes the
+# tablet is used up by the wake, and the next press of the power key is
+# logind's "suspend": seen on the tablet as a first press that shows nothing
+# and a second that turns the display on and off at once.  In a session
+# Plasma's power management switches the display on after a wake; at the
+# login screen nothing does.
+#
+# As a hook in /usr/lib/systemd/system-sleep this only starts the work as a
+# unit of its own: hooks run while the user's processes are still frozen,
+# the compositor among them.  A wake by anything but the power key (the
+# clock, the network) leaves the display off.
+case "${1:-}" in
+post)
+	irq=$(cat /sys/power/pm_wakeup_irq 2>/dev/null) || exit 0
+	grep -q "^ *${irq}: .* pmic_pwrkey\$" /proc/interrupts || exit 0
+	systemd-run --quiet --collect --no-block --unit=gts9p-greeter-wake \
+		"$0" on || true
+	;;
+on)
+	session=$(loginctl show-seat seat0 -p ActiveSession --value 2>/dev/null)
+	[ -n "$session" ] || exit 0
+	[ "$(loginctl show-session "$session" -p Class --value)" = greeter ] || exit 0
+	uid=$(loginctl show-session "$session" -p User --value)
+	user=$(loginctl show-session "$session" -p Name --value)
+	for sock in "/run/user/$uid"/wayland-[0-9]*; do
+		case "$sock" in *.lock) continue ;; esac
+		[ -S "$sock" ] || continue
+		runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
+			WAYLAND_DISPLAY="${sock##*/}" QT_QPA_PLATFORM=wayland \
+			timeout 15 kscreen-doctor --dpms on >/dev/null 2>&1 && exit 0
+	done
+	;;
+esac
+exit 0

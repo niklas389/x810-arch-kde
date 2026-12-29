@@ -16,7 +16,10 @@ first.
       the controller, 100 to 403 MHz.
 - [x] Storage baseline on r56, not pinned and pinned to the middle and to the
       small cores: the table in [STATUS.md](STATUS.md).
-- [ ] The engine's clock after a sleep has not been read.
+- [x] The engine's clock after a sleep: off while the controller sleeps, then
+      100 MHz idle and 403 MHz under load as before; 1.8 GB/s read.
+- [ ] The login screen after a wake by the power key (gts9p-device -22): to be
+      tried by the owner.
 - [x] `pd_ignore_unused` and `regulator_ignore_unused` dropped (linux-gts9p
       7.4.0-30): nothing changed, neither function nor idle power.
       `clk_ignore_unused` stays: without it everything worked, but the idle

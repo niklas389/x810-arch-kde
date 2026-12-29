@@ -49,12 +49,12 @@ installation has the same packages. What was not looked at again since is under
 
 ## Known faults and limits
 
-- Waking at the login screen takes two presses and then fails: the first
-  press of the power key wakes the tablet but the display stays dark, the
-  second press sends it to sleep again (seen by the owner; in the log of
-  2026-12-29 each wake is followed by a short press that logind answers with
-  a suspend). Holding the key while typing is the owner's way around it, and
-  held long enough it powers off. Not examined yet; older than r56.
+- Waking at the login screen: the first press of the power key woke the
+  tablet but the display stayed dark, the second press sent it to sleep again
+  (seen by the owner). Cause found: the greeter's compositor switches its
+  outputs off before a sleep and nothing switches them on afterwards. A sleep
+  hook in gts9p-device -22 does that after a wake by the power key; on the
+  tablet since 2026-12-29 20:47. **Not seen with a real press yet.**
 - Scrolling by finger stutters in some programs. Cause not found.
 - Memory: 10.88 GiB of 12 usable, One UI had 10.92.
 - An idle tablet with a nearly dark screen draws about 2.7 W. Not examined.
