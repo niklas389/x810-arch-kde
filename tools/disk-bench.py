@@ -4,7 +4,13 @@
 cache (O_DIRECT), for comparing the root file system before and after it is
 encrypted (docs/ENCRYPTION-PLAN.md, stage 3).
 
-    disk-bench.py [DIRECTORY]        default /var/tmp
+    disk-bench.py [DIRECTORY [CPUS]]     default /var/tmp, any processor
+
+CPUS (like 3-6 or 0,1,2) keeps the benchmark's own threads on those
+processors.  On a tablet with small and large cores the sequential numbers
+depend on where the scheduler puts the reader (seen: 0.9 GB/s on a small
+core, 1.2 GB/s on a middle one), so numbers that are to be compared need the
+same choice.  The kernel's own threads are not held.
 
 It writes one file of 1 GiB there and removes it at the end.  Each number is
 the median of three runs:
@@ -128,8 +134,19 @@ def measure(label, unit, moved, function, *arguments):
           f"processors {share:4.1f} % busy, {per_gib:6.2f} s per GiB")
 
 
+def processors(text):
+    """The set of processors a list like 3-6 or 0,2,4-5 names."""
+    chosen = set()
+    for part in text.split(","):
+        first, _, last = part.partition("-")
+        chosen.update(range(int(first), int(last or first) + 1))
+    return chosen
+
+
 def main():
     directory = sys.argv[1] if len(sys.argv) > 1 else "/var/tmp"
+    if len(sys.argv) > 2:
+        os.sched_setaffinity(0, processors(sys.argv[2]))
     path = os.path.join(directory, f"disk-bench-{os.getpid()}.tmp")
     free = os.statvfs(directory)
     if free.f_bavail * free.f_frsize < 3 * SIZE:
@@ -138,7 +155,10 @@ def main():
     try:
         whole = lambda _result: SIZE
         small = lambda per_second: per_second * SECONDS * SMALL
-        print(f"{os.cpu_count()} processors; three runs each, the median")
+        own = sorted(os.sched_getaffinity(0))
+        held = ("" if len(own) == os.cpu_count()
+                else ", the benchmark on " + ",".join(map(str, own)))
+        print(f"{os.cpu_count()} processors{held}; three runs each, the median")
         measure("sequential write", "MB/s", whole, sequential_write, path, block)
         measure("sequential read", "MB/s", whole, sequential_read, path, block)
         measure("random read 4k", "per second", small, random_io, path, False, 7)

@@ -6,7 +6,7 @@ git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git).
 
 `series` lists the patches in order. `tools/build-kernel-series.sh` applies
 them with `git am` (exact match only) and builds with `../config`. The series
-gives tree `cd2c55543f481388b8cc9a6d486de8b4e1b4e8bc`; the script checks that.
+gives tree `f36aa8e39679d259dc7707579e58d6015f0b2fcd`; the script checks that.
 
 What has run on the tablet is recorded in docs/STATUS.md.
 

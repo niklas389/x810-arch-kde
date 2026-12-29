@@ -25,9 +25,9 @@ Without operating points in the device tree nothing is known about the
 corner and the clock is left alone.
 ---
  drivers/soc/qcom/ice.c      | 30 +++++++++++++++++++++
- drivers/ufs/host/ufs-qcom.c | 52 +++++++++++++++++++++++++++++++++++++
+ drivers/ufs/host/ufs-qcom.c | 53 +++++++++++++++++++++++++++++++++++++
  include/soc/qcom/ice.h      |  1 +
- 3 files changed, 83 insertions(+)
+ 3 files changed, 84 insertions(+)
 
 diff --git a/drivers/soc/qcom/ice.c b/drivers/soc/qcom/ice.c
 index f9ac45505908fc175f87098e9807c4642c3df321..7d57ca99b92fe0bc0316b025e60446122c0f2e37 100644
@@ -71,7 +71,7 @@ index f9ac45505908fc175f87098e9807c4642c3df321..7d57ca99b92fe0bc0316b025e6044612
  {
  	return ice->hwkm_version == QCOM_ICE_HWKM_V1 ? slot : slot * 2;
 diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
-index a9ee9cd97b524e070c95d76ef67d133cee2f3d0e..90fda3c549adb8222dcf1c47f9f10b67ab6520ae 100644
+index a9ee9cd97b524e070c95d76ef67d133cee2f3d0e..5c6fc65d7e2d28bd69f239693b496c33f6100ac8 100644
 --- a/drivers/ufs/host/ufs-qcom.c
 +++ b/drivers/ufs/host/ufs-qcom.c
 @@ -238,6 +238,24 @@ static inline int ufs_qcom_ice_suspend(struct ufs_qcom_host *host)
@@ -111,7 +111,7 @@ index a9ee9cd97b524e070c95d76ef67d133cee2f3d0e..90fda3c549adb8222dcf1c47f9f10b67
  static void ufs_qcom_config_ice_allocator(struct ufs_qcom_host *host)
  {
  }
-@@ -1950,6 +1973,23 @@ static int ufs_qcom_clk_scale_down_post_change(struct ufs_hba *hba, unsigned lon
+@@ -1950,6 +1973,24 @@ static int ufs_qcom_clk_scale_down_post_change(struct ufs_hba *hba, unsigned lon
  	return ufs_qcom_set_core_clk_ctrl(hba, false, freq);
  }
  
@@ -124,7 +124,8 @@ index a9ee9cd97b524e070c95d76ef67d133cee2f3d0e..90fda3c549adb8222dcf1c47f9f10b67
 +	if (!hba->use_pm_opp)
 +		return false;
 +
-+	opp = dev_pm_opp_find_freq_floor(hba->dev, &max);
++	/* The table has a rate per clock; the first is the one scaled by. */
++	opp = dev_pm_opp_find_freq_floor_indexed(hba->dev, &max, 0);
 +	if (IS_ERR(opp))
 +		return false;
 +	dev_pm_opp_put(opp);
@@ -135,7 +136,7 @@ index a9ee9cd97b524e070c95d76ef67d133cee2f3d0e..90fda3c549adb8222dcf1c47f9f10b67
  static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
  				     unsigned long target_freq,
  				     enum ufs_notify_change_status status)
-@@ -1970,6 +2010,10 @@ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
+@@ -1970,6 +2011,10 @@ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
  		else
  			err = ufs_qcom_clk_scale_down_pre_change(hba);
  
@@ -146,7 +147,7 @@ index a9ee9cd97b524e070c95d76ef67d133cee2f3d0e..90fda3c549adb8222dcf1c47f9f10b67
  		if (err) {
  			ufshcd_uic_hibern8_exit(hba);
  			return err;
-@@ -1986,6 +2030,14 @@ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
+@@ -1986,6 +2031,14 @@ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
  			return err;
  		}
  
