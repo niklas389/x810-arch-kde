@@ -3267,7 +3267,7 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       bus-close error in the trusted app's log, as in every run since
       the first refused read at 16:23 (its "throttled" flag lasts until
       the tablet's next start); 0 failed units, fprintd back in place.
-      NOT seen since: a fingerprint match after this run.
+      Fingerprint unlock after this run: worked (owner, about 17:35).
       NOT yet seen: a read while a wait is pending; whether the wait
       holds other slots too; waits after the seventh failure.
     - Stage 1 was not done by this assistant (its safeguards stopped
