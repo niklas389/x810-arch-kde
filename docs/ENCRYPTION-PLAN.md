@@ -530,6 +530,57 @@ paper: what makes the write answer 100000 without a message to the
 element; and whether anything but the migration commands and a state-1
 write ever creates credential 8.
 
+**Both answered (documents of 12:58, read 2026-12-29; not checked by me).**
+Analysis 3.1 and section 4, build guide 5 and 5.1:
+
+- The write's 100000: the write looks at the slot's state byte; the bytes
+  are zero after the trusted app starts and are filled only from
+  credential 8; zero is none of the states 1 to 4, so the write falls to
+  its default, "Something wrong", and returns before it selects the
+  applet. My guess above was right. That the write got this far also
+  shows the result cache (`0x2735`) was off; with it on the answer would
+  have been 1002.
+- What creates credential 8: only the migration commands `0x2768` /
+  `0x2769`, or a write to a slot already in state 1 or 2. The read has a
+  branch of its own that would set every slot to state 1 when the record
+  is missing, but the loader turns "missing" into 100007 before the read
+  sees it, so that branch never runs. Nothing on the Weaver list can
+  create the record.
+
+Two things in the new text that the tablet's records do not bear out:
+
+- "Both fail before any message reaches the element." True for the write.
+  The read sent three messages (above); that is how it learned the record
+  is missing. They went to the credential applet, none to Weaver.
+- "Consistent with the element's credential store having been cleared
+  when One UI was removed." The store was not cleared: the fingerprint's
+  credentials were read back after the factory reset (STATUS, first start
+  of the fingerprint services) and the boot service still reports its
+  secure cache verified. Only record 8 is missing. Whether One UI ever
+  made it on this tablet, or its reset removed just that one, is not
+  known.
+
+**The guide's three ways on (5.1), as I see them.**
+
+1. Start One UI once so that it makes the record again. One UI is gone:
+   `userdata` is 256 MiB, the storage is Linux's. It would mean undoing
+   the release install and flashing stock images, and the stock package
+   for this tablet in the owner's downloads carries the One UI 9
+   bootloader that must never be flashed. And since it is not known that
+   One UI made the record the first time, it is not known that it would
+   now (it may need a screen lock set there, or more). Not proposed.
+2. Do without Weaver. That is stage 3, the long passphrase, built and
+   waiting. The guide calls it tier B; with a long passphrase instead of a
+   short PIN its weakness (no limit on guesses) does not matter.
+3. Write record 8 ourselves. A write into the applet that holds the
+   fingerprint's credentials, with commands on the never-send list. The
+   guide says the build must not attempt it; so do the rules; so do I.
+
+So stage 4 ends here: nothing more is sent, and the answer for this
+tablet is 2. `0x2766` / `0x2767` stay in the Weaver rule (owner, 2026-12-29:
+they stay); as the tablet stands they answer 100007 and
+100000 and nothing else.
+
 **Where the two documents and this project's rules disagree** (written against the
 earlier versions of the two documents; the rules in
 CLAUDE.md are the owner's and stand; the documents are the other session's):
