@@ -3146,6 +3146,42 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       a finger: none enrolled). Stopped there: these two commands are
       the enhanced path the analysis first said they were, and what
       that path stores where is not known.
+    - Stage 4, third try on the tablet 2026-12-29, 16:14 (build
+      guide of 15:21, section 5: a slot needs a state in the trusted
+      app's memory first; owner: device-encrypted path chosen,
+      `SET_MIGRATION_DATA 0x2769` added to the Weaver rule by name
+      for state 1 on slot 15 or 14, and yes to this run including the
+      record it stores; tablet freshly started at 16:12, fingerprint
+      start "Secure cache verified" before; log
+      `/var/tmp/weaver-probe/s4-161403-seed-write-read.log`):
+      **write and read of slot 15 work.**
+      Seed (`0x2769`, one item `0x020000CF`, 16 bytes, byte 15 = 1):
+      status 0, no message to the element (the trusted app's log
+      names the command `KV1_ENHANCED_SET_MIGRATED`).
+      Write (`0x2767`, slot 15, 32-byte test key and value): status 0,
+      five messages to the element: 37 bytes out and 2 back, 21 out
+      and 34 back, 243 out and 2 back (the first two are the shape of
+      the credential fetch of the second try; the third is the record
+      being stored), then 37 out and 2 back, 87 out and 2 back (the
+      Weaver applet selected, the slot written). One wait extension of
+      60 ms.
+      Read (`0x2766`, same key): status 0, one message (54 out, 35
+      back), value EQUAL to the one written; wait 0, both result
+      items 0 (which of `0x010000CB` / `0x010000CD` is the count of
+      failures is still open; the write's answer carries `CD` only).
+      Wait query after: 0. `KV2_INIT` / `KV2_DEINIT` 0, no kernel
+      messages, 0 failed units, the fingerprint start's service still
+      active.
+      Changed for good by this run: Weaver slot 15 holds a test value
+      under a test key (both random, files `k15` / `v15` in
+      `/var/tmp/weaver-probe`, root only; they protect nothing), and
+      the element's credential store holds a new record, by the
+      guide number 8, next to the fingerprint's credentials. Nothing
+      we may send removes that record.
+      NOT yet seen: the read after a restart without seeding (the
+      record loaded by the read itself); the fingerprint start's
+      restore at the next start with the record present; what a
+      wrong key costs; whether `WEAVER_UPDATE` clears a wait.
     - Stage 1 was not done by this assistant (its safeguards stopped
       that analysis); the owner had it done elsewhere, the answers are
       sections 8 and 9 of docs/ENCRYPTION-PIN-ANALYSIS.md.

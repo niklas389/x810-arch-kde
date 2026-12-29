@@ -701,6 +701,30 @@ Needed from the owner before step 1, by name (the rule): `SET_MIGRATION_DATA
 all bytes zero but byte 15 (or 14), value 1 only; and the yes to the
 first run, which includes record 8 being written by `0x2767`.
 
+**Third try, 2026-12-29, 16:14: it works.** Owner: `SET_MIGRATION_DATA
+0x2769` added to the rule by name, yes to the run and to record 8 being
+stored. Tool: new mode `seed-write-read`, which stops after the seed
+unless it is answered with status 0 and without a message to the element.
+
+- Seed, state 1 for slot 15: status 0, nothing sent to the element. The
+  guide's claim holds (point 1 of the six).
+- Write: status 0; five messages to the element, the third a 243-byte one
+  to the credential applet (the record), the fifth the Weaver write.
+- Read with the same key: status 0, the value written, wait 0.
+- No kernel message, no failed unit, fingerprint service active.
+
+So record 8 is in the credential store now, and slot 15 holds a test
+value. Of the six points, 1 and the first half of 2 are answered. Next,
+each a run of its own with the owner's yes:
+
+a. Restart the tablet; check the fingerprint start's own restore (point
+   3); then a bare read of slot 15, no seed (second half of point 2).
+b. Wrong keys on slot 15: the wait after each, whether a right read
+   clears the count, which result item counts (points 4 and 6). This
+   lengthens the wait on slot 15 for real; how far to go is the owner's
+   call.
+c. With a wait pending: `WEAVER_UPDATE`, then the wait again (point 5).
+
 **Where the two documents and this project's rules disagree** (written against the
 earlier versions of the two documents; the rules in
 CLAUDE.md are the owner's and stand; the documents are the other session's):
