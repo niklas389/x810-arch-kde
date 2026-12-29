@@ -3260,8 +3260,19 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
     install started from a clean image. Put back from the laptop's copy
     (ignored `device/fingerprint-target/`). The overlay reads them when
     it starts: visible after the next login or restart; NOT yet seen by
-    the owner. A reinstall loses them again until they are part of the
-    install steps.
+    the owner.
+  - The same day the owner asked for them to be in the packages. The five files
+    are Android's own: compared with AOSP `frameworks/base`, tag
+    `android-16.0.0_r1`, `packages/SystemUI/res/raw`, the four animations
+    are equal byte for byte and `udfps_lockscreen_fp.json` converts to the
+    very `target.svg` (an older tag, android-15, differs in two layer
+    names only). So `galaxy-companion-gts9p` -27 ships them from AOSP
+    (Apache-2.0, notice in the package), not from the firmware extract;
+    the overlay looks in `/etc` first, then in
+    `/usr/share/gts9p-fingerprint`. Built, installed on the tablet; the
+    hand-placed copies in `/etc` compared equal and were removed. The
+    overlay parses; the symbols with the new package are NOT yet seen by
+    the owner (next login or restart).
   - Automatic brightness, a correction: "Plasma 6.8 has none" (entry of
     2026-12-27) was wrong. KWin 6.8.4 on the tablet reports "Automatic
     brightness: supported, disabled" for the built-in screen
