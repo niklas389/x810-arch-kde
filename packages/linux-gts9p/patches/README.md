@@ -6,7 +6,7 @@ git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git).
 
 `series` lists the patches in order. `tools/build-kernel-series.sh` applies
 them with `git am` (exact match only) and builds with `../config`. The series
-gives tree `f36aa8e39679d259dc7707579e58d6015f0b2fcd`; the script checks that.
+gives tree `91b9c1ab0ba95bc9d1c3dacf7d34369e7ec23959`; the script checks that.
 
 What has run on the tablet is recorded in docs/STATUS.md.
 
@@ -64,6 +64,7 @@ What has run on the tablet is recorded in docs/STATUS.md.
 | 0197 | Ours: the core clock of the UFS inline crypto engine is set to 100 MHz in the device tree. Its driver sets no rate, the clock stayed at the 19.2 MHz of the boot, and the engine, which every request passes, held the storage at 307 MB/s (16 bytes per cycle) | this repository |
 | 0198 | Ours: the crypto engine `1dfa000.crypto` is disabled in the device tree. Its driver cannot be built in this release (`CRYPTO_DEV_QCE` depends on `BROKEN`), and as a device without a driver it kept two interconnect providers from reaching `sync_state`. With the bandwidth monitors built in (`QCOM_ICC_BWMON=y`) the buses can leave the bandwidth of the boot | this repository |
 | 0199 | Ours: the inline crypto engine's core clock follows the UFS controller's clock scaling: its highest rate (403 MHz) once the controller is at its highest operating point, its lowest (100 MHz) before the controller leaves it. The engine has no vote for a power corner, hence the order. Lifts the 1.6 GB/s that 0197's fixed 100 MHz allows | this repository |
+| 0200 | Ours: clock scaling to the highest operating point returns the highest gear host and device share, whatever the UniPro clock rate there is. The driver's table ties HS-G5 to 403 MHz; on SM8550 the clock tops at 300 MHz, so the link, brought up at HS-G5, came back from its first scale-down at HS-G4 | this repository |
 | 0094–0103 | The port's update: Wi-Fi power save and link recovery, audio probe, display idle release, refresh rates, touch | kat1ewolf/fedora-galaxy-tab-s9-plus, commit 200e349 (kernel release 982) |
 
 ### 1. The port (0001–0085)

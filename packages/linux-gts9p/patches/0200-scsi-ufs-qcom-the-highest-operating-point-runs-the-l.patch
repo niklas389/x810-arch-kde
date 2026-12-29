@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] scsi: ufs: qcom: the highest operating point runs the link's
+ highest gear
+
+The link is brought up with the controller at its highest operating
+point and the highest gear host and device share. Clock scaling then
+derives the gear from the UniPro clock of the operating point it scales
+to, with a table that ties HS-G5 to 403 MHz. On SM8550 that clock tops
+at 300 MHz, so a link that started at HS-G5 (a UFS 4.0 device on the
+Galaxy Tab S9+) comes back from its first scale-down at HS-G4 and stays
+there: HS-G4 Rate-A, as Rate-A was chosen for HS-G5 on this controller.
+
+Scaling to the highest operating point returns the highest gear the
+host's parameters and the device's capabilities allow, whatever the
+clock rate there is. The table still serves the points below it.
+---
+ drivers/ufs/host/ufs-qcom.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index 5c6fc65d7e2d28bd69f239693b496c33f6100ac8..8823b2a727e2a0fa449e00c56aeab7ea5e885b6f 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -2587,12 +2587,25 @@ static unsigned long ufs_qcom_opp_freq_to_clk_freq(struct ufs_hba *hba,
+ 
+ static u32 ufs_qcom_freq_to_gear_speed(struct ufs_hba *hba, unsigned long freq)
+ {
++	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+ 	u32 gear = UFS_HS_DONT_CHANGE;
+ 	unsigned long unipro_freq;
+ 
+ 	if (!hba->use_pm_opp)
+ 		return gear;
+ 
++	/*
++	 * The link is brought up at the highest operating point with the
++	 * highest gear host and device share, so scaling back up to that
++	 * point must not leave it below that gear. The table below would: it
++	 * ties HS-G5 to a UniPro clock of 403 MHz, and on controllers whose
++	 * UniPro clock tops at 300 MHz (SM8550) a link that started at HS-G5
++	 * came back from its first scale-down at HS-G4.
++	 */
++	if (ufs_qcom_is_max_opp(hba, freq))
++		return min_t(u32, host->host_params.hs_rx_gear,
++			     hba->max_pwr_info.info.gear_rx);
++
+ 	unipro_freq = ufs_qcom_opp_freq_to_clk_freq(hba, freq, "core_clk_unipro");
+ 	switch (unipro_freq) {
+ 	case 403000000:

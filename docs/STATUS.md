@@ -15,8 +15,9 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   `vbmeta` has verification disabled. `recovery` is TWRP 3.7.1 with our
   device-tree fix.
 - Installed: release image of 2026-12-28 with updates by pacman since.
-  Kernel r56 (linux-gts9p 7.4.0-30, the command line without
-  `pd_ignore_unused` and `regulator_ignore_unused`) since 2026-12-29 20:31.
+  Kernel r57 (linux-gts9p 7.4.0-31: the storage link at gear 5; the command
+  line without `pd_ignore_unused` and `regulator_ignore_unused`) since
+  2026-12-29 21:19.
 - **The root file system is not encrypted yet.**
 - Permission: since 2026-12-29 the owner treats this installation as a test
   system. `boot`, `vendor_boot` and `init_boot` may be written as tests need;
@@ -71,24 +72,25 @@ slots, waits after the seventh failure, overwriting a slot that has been set up.
 
 ## Storage speed, to compare after encrypting
 
-Root file system not encrypted, kernel r56 (linux-gts9p 7.4.0-26), scheduler
-`none`, on battery, logged in to an idle desktop, 2026-12-29 19:56 to 20:00.
-`tools/disk-bench.py /var/tmp [CPUS]`, median of three; in brackets the share
-of all processors that was busy.
+Root file system not encrypted, kernel r57 (linux-gts9p 7.4.0-31, the link at
+HS gear 5 under load), scheduler `none`, on battery, at the login screen,
+2026-12-29 21:22 to 21:26. `tools/disk-bench.py /var/tmp [CPUS]`, median of
+three; in brackets the share of all processors that was busy.
 
 | | not pinned | on cores 3-6 (middle) | on cores 0-2 (small) |
 |---|---|---|---|
-| Sequential write, 1 MiB | 1259 MB/s (6.2 %) | 1194 MB/s (5.7 %) | 894 MB/s (8.0 %) |
-| Sequential read, 1 MiB | 1359 MB/s (5.7 %) | 1379 MB/s (5.7 %) | 939 MB/s (7.5 %) |
-| Random read 4 KiB, depth 1 | 12730 /s (5.3 %) | 13096 /s (6.5 %) | 8106 /s (6.8 %) |
-| Random write 4 KiB, synced | 6342 /s (3.1 %) | 6432 /s (3.0 %) | 4906 /s (7.2 %) |
-| Random read 4 KiB, 4 threads | 57656 /s (13.5 %) | 57664 /s (13.7 %) | 27074 /s (19.7 %) |
+| Sequential write, 1 MiB | 1976 MB/s (7.7 %) | 1983 MB/s (7.8 %) | 1353 MB/s (9.5 %) |
+| Sequential read, 1 MiB | 2144 MB/s (8.0 %) | 2136 MB/s (7.9 %) | 1425 MB/s (8.9 %) |
+| Random read 4 KiB, depth 1 | 13142 /s (5.2 %) | 13253 /s (5.3 %) | 8269 /s (6.8 %) |
+| Random write 4 KiB, synced | 6489 /s (3.1 %) | 6559 /s (3.1 %) | 5013 /s (4.0 %) |
+| Random read 4 KiB, 4 threads | 58681 /s (13.9 %) | 58954 /s (13.5 %) | 27410 /s (19.8 %) |
 
 Every figure depends on the cores the benchmark runs on, so the comparison
 after encrypting needs all three columns again, under the same conditions.
-Raw reads of 64 MiB blocks reach 1.9 GB/s. Earlier kernels, for the record:
-r52 275 MB/s sequential (the engine's clock at 19.2 MHz), r53 1164 and
-1210 MB/s (100 MHz, a run that landed on larger cores).
+Raw reads of 64 MiB blocks reach 2.2 to 2.9 GB/s. Earlier kernels, for the
+record: r52 275 MB/s sequential (the engine's clock at 19.2 MHz); r53 1164
+and 1210 MB/s (100 MHz); r56 1259 and 1359 MB/s not pinned (the clock
+following the controller, the link at gear 4).
 
 ## Logs
 

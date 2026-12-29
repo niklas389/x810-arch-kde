@@ -18,6 +18,8 @@ first.
       small cores: the table in [STATUS.md](STATUS.md).
 - [x] The engine's clock after a sleep: off while the controller sleeps, then
       100 MHz idle and 403 MHz under load as before; 1.8 GB/s read.
+- [x] Storage link at HS gear 5 (linux-gts9p 7.4.0-31, r57): about 2.0 GB/s
+      sequential where gear 4 gave 1.3; the baseline in STATUS.md is r57's.
 - [ ] The login screen after a wake by the power key (gts9p-device -22): to be
       tried by the owner.
 - [x] `pd_ignore_unused` and `regulator_ignore_unused` dropped (linux-gts9p
