@@ -108,7 +108,7 @@ controller. `touch /etc/x810/no-usb-net` turns it off.
 
 ## TWRP for One UI 8/9 firmware
 
-The stock TWRP image resets on this firmware (docs/STATUS.md). The patched one
+The stock TWRP image resets on this firmware (docs/log/2026-12-23.md). The patched one
 is made from it with magiskboot (from the Magisk APK) and
 `tools/patch-twrp-tzfix.py`:
 

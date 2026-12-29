@@ -1,7 +1,11 @@
 # x810-arch-kde
 
-Arch Linux ARM + KDE Plasma for Niklas's Galaxy Tab S9+ Wi-Fi (SM-X810), dual
-boot with One UI. Start with docs/STATUS.md and docs/PLAN.md.
+Arch Linux ARM + KDE Plasma for Niklas's Galaxy Tab S9+ Wi-Fi (SM-X810), the
+only system on it since 2026-12-28. Start with docs/STATUS.md (what holds now)
+and docs/PLAN.md (what comes next).
+
+- New results: a dated entry in docs/log/, and docs/STATUS.md brought up to
+  date. Paraphrase the owner; no verbatim quotes in files or commit messages.
 
 - **Read docs/SAFETY.md before touching the tablet.** Read-only commands are fine.
   Ask before every partition write, reboot into Download Mode or flash, naming
@@ -9,7 +13,7 @@ boot with One UI. Start with docs/STATUS.md and docs/PLAN.md.
 - Never commit firmware, partition dumps, calibration or serial numbers.
   Tablet data goes to `device/` (ignored).
 - "Works" means seen on the tablet. Keep VM, upstream and on-device results
-  apart in docs/STATUS.md.
+  apart in docs/STATUS.md and docs/log/.
 - Upstream clones (in `work/upstream/`, ignored): kat1ewolf/fedora-galaxy-tab-s9-plus (docs/hardware-status.md,
   docs/porting-log.md, configs/twrp/) and iamSlightlyWind/x810-btwdroid.
 - After changing packages or rootfs: rebuild and run rootfs/check-rootfs.sh.

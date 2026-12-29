@@ -1,25 +1,108 @@
 # Plan
 
-1. **Read-only inventory** (laptop + adb): partition table, `abl` version, backups
-   listed in SAFETY.md, `gts9p-firmware-provision --check` against One UI 8.5.
-   Done on 2026-12-23 (STATUS.md, SAFETY.md): One UI 9.0 still has every
-   file, and the backups are on the laptop. Open: the `--check` run itself.
-2. **Boot chain test**: does this `abl` accept TWRP and the unsigned boot set at K6?
-   TWRP: yes (2026-12-23), with the device-tree fix in STATUS.md; stock TWRP V2
-   loops on One UI 9 firmware. Open: the Linux boot set, which needs the same fix.
-3. **Installer**: reuse upstream's TWRP ZIP scripts (`configs/twrp/`). They save
-   Android's boot images, check sizes and read every write back. Put our root
-   filesystem in the ZIP and add user creation (SDDM autologin, no keyboard).
-   Requires the ext4 label of the kernel's command line on partition `linuxroot`
-   (`ARCH_X810`; upstream's `UBTS9U_UFS` until linux-gts9p 7.4.0-17).
-4. **First boot**: SSH in over USB/Wi-Fi, collect logs, go through the hardware list.
-5. **KDE gaps**: fingerprint on the lock screen, auto-brightness, flashlight, S Pen dock.
-6. **Own kernel build**: hardware video decode (from x810-fedroid), then charging.
-7. **Boot splash** (owner, 2026-12-24, for later): Plymouth with a KDE theme
-   (`plymouth`, `breeze-plymouth`). The initial ramdisk is a nine-file stub,
-   so the splash can only start from the root file system; add `splash` back
-   to `packages/linux-gts9p/cmdline.txt`; upstream's
-   `ubuntu-gts9u-refresh-plymouth` already runs after the panel cycle.
+The one list of what comes next, 2026-12-29. Where things stand:
+[STATUS.md](STATUS.md). Rules for the tablet: [SAFETY.md](SAFETY.md), CLAUDE.md.
 
-Upstream updates: bump the RPM names and hashes in the PKGBUILDs, run
-`tools/verify-upstream.sh`, rebuild, run `rootfs/check-rootfs.sh`.
+The first plan (inventory, boot chain, installer, first start, gaps in KDE, own
+kernel, splash) is done; Android is gone.
+
+## 1. Finish the kernel round
+
+Restarts are free only while the root file system is not encrypted: afterwards
+each one stops at the prompt. So everything that needs many restarts comes
+first.
+
+- [x] r56 (linux-gts9p 7.4.0-26): installed; the storage engine's clock follows
+      the controller, 100 to 403 MHz.
+- [ ] Take the storage baseline again: the unpinned run on r56 is missing, and
+      the engine's clock after a sleep has not been read.
+- [ ] `clk_ignore_unused`, `pd_ignore_unused`, `regulator_ignore_unused`: drop
+      one at a time, one start each.
+
+## 2. The secure element before the root file system
+
+Stage 5 of [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md), with the root still plain.
+
+- [ ] The owner's rule for the boot's own Weaver client. Today only
+      `tools/weaver-probe` may send Weaver commands, with test keys.
+- [ ] First build: firmware partition mounted read-only, modules, rail, the
+      read-only configuration query; then one read of slot 15 with the test key.
+- [ ] The fingerprint start after it in the same boot is as before.
+- [ ] Overwriting slot 15 once it has been set up: needed for the real PIN and
+      for every change of it, and never tried.
+
+## 3. Before encrypting
+
+Gaps found in the review of 2026-12-29. None of them is built.
+
+- [ ] A way back that does not lie inside the encrypted volume. The earlier
+      boot images are in `/var/lib/gts9p-kernel/previous`, out of reach when an
+      early boot fails. Write down and rehearse the restore from the laptop
+      through TWRP.
+- [ ] Off-tablet backup of the LUKS header, after every change of its slots.
+- [ ] `init` looks for the root's label before it looks at the partition, and by
+      label again after opening. It should check `PARTLABEL=linuxroot` first and
+      then use `/dev/mapper/root`, so that another file system with the same
+      label cannot stand in.
+- [ ] `init` should accept the recovery key typed in upper case or without
+      dashes; `cryptsetup` itself refuses both.
+- [ ] No battery check before encrypting. Refuse a low battery without charger.
+- [ ] Nothing creates the request `/var/lib/gts9p-arch/encrypt-root`: a command
+      or a button in the Companion.
+- [ ] The notice "up to 40 minutes" is from before the storage fix; measure.
+- [ ] A copy of the owner's data off the tablet.
+
+## 4. Encrypt, then the PIN
+
+1. Encrypt in place with a temporary passphrase.
+2. The owner runs `systemd-cryptenroll --recovery-key` personally and writes the
+   key down.
+3. Cold start with the recovery key alone.
+4. Remove the temporary passphrase **by its slot number**. `--wipe-slot=password`
+   also removes other plain slots (seen on the laptop).
+5. Header backup.
+6. The PIN in Weaver slot 15, as a further key slot. Cold starts with both.
+7. Fresh header backup.
+8. Storage speed again, same script and cores as the baseline.
+
+## 5. Afterwards
+
+- [ ] PIN change and what to do after a lockout, in the Companion.
+- [ ] Encryption progress and long waits in the prompt's own look, dim and
+      moving (OLED).
+- [ ] `super` becomes swap with a fresh key at each boot. First keep what a
+      reinstallation reads from it, in the private local archive.
+- [ ] A new install ZIP; the packing with the changes of 2026-12-28 has not run.
+- [ ] Standby drain (0.85 % per hour) and the 2.7 W of an idle screen.
+- [ ] The stutter while scrolling: the blind comparison that was prepared.
+- [ ] The display that stays dark after the first press of the power key at the
+      login screen, and goes off again with the second.
+
+## Upkeep
+
+- Updates of Arch: `ffmpeg`, `networkmanager` and `kwin` need our packages
+  rebuilt. A signed `[x810]` repository placed before Arch's would keep the
+  patched ones in place. Until then look at the list before `pacman -Syu`.
+- Updates of upstream: new RPM names and hashes in the PKGBUILDs,
+  `tools/verify-upstream.sh`, rebuild, `rootfs/check-rootfs.sh`.
+- The kernel follows mainline through GitHub Actions
+  (`.github/workflows/kernel.yml`). `tools/bundle-kernel.sh` cannot run there
+  while it takes the Bluetooth firmware from the last image build.
+- Releases have no git tags, and r54 as installed matches no single commit.
+  From now on: tag what is installed.
+- A quick CI job for the static checks and the Companion's tests.
+
+## Decisions
+
+| Date | Decision |
+|---|---|
+| 2026-12-25 | First login after a boot takes the password; the finger works from then on |
+| 2026-12-25 | Android goes with the release installation (done 2026-12-28) |
+| 2026-12-25 | Vivid, the uncalibrated panel, stays the default for colours |
+| 2026-12-28 | Firefox stays as it is, with software decoding where it wants it |
+| 2026-12-28 | Plasma's automatic brightness replaces ours if it proves good |
+| 2026-12-29 | Encrypted root with a PIN at boot; device-encrypted Weaver slot |
+| 2026-12-29 | The secure element is brought up before root first, encryption after |
+| 2026-12-29 | Slot 15 is the only slot used |
+| 2026-12-29 | PIN of six digits or more |
+| 2026-12-29 | Recovery key made by `systemd-cryptenroll` |

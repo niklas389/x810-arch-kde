@@ -1,6 +1,6 @@
 # Giving the whole storage to Linux
 
-Done on 2026-12-28 (docs/STATUS.md, "Release installation"); what differed from
+Done on 2026-12-28 (docs/log/2026-12-28.md); what differed from
 this plan is under "As it went". Every write named here needs the owner's yes,
 partition by partition (docs/SAFETY.md).
 

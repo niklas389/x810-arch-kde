@@ -108,9 +108,10 @@ you see a flash.
 | Secure capture/match in TZ | `el721-qtee.c` (QSEE/QTEE); same TrustZone boundary |
 | IPC SystemUI↔HAL | files in `/run/gts9u-fingerprint*` + the `FingerprintTarget1` D-Bus API on `galaxy-companion-hardware` |
 
-Open item on the port side (not a Samsung question): on the KDE **lock screen**
-KWin shows only its greeter, so the overlay must send `kde_lockscreen_overlay_v1`
-`allow(surface)` before mapping — see `docs/STATUS.md` (fingerprint lock screen).
+On the KDE **lock screen** KWin shows only its greeter, so the overlay sends
+`kde_lockscreen_overlay_v1` `allow(surface)` once it has its layer-shell role and
+before the first buffer. Since kernel patches 0114-0129 the panel driver does the
+darkening and the round light itself. See `docs/log/2026-12-25.md`.
 
 ## Samsung's icon / graphics assets (where they live)
 
