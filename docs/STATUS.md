@@ -57,18 +57,24 @@ installation has the same packages. What was not looked at again since is under
   outputs off before a sleep and nothing switches them on afterwards. A sleep
   hook in gts9p-device does that after a wake by the power key. -22 did not
   help (the owner tried it); -23, on the tablet since 2026-12-29 21:00,
-  repeats the request until the panel is on. **Not seen with a real press
-  yet.**
+  repeats the request until the panel is on. Works with a real press
+  (owner, 2026-12-29), but the picture comes about 3 s after the press:
+  to be shortened.
 - Scrolling by finger stutters in some programs. Cause not found.
 - Memory: 10.88 GiB of 12 usable, One UI had 10.92.
 - An idle tablet with the screen on draws about 2.55 W on a still picture
   whatever the brightness (0.2 W more while a text cursor blinks), and
   0.62 W awake with the panel off. The panel's own 60 Hz drive takes it to
-  2.0 W, but tints the picture cyan below WRDISBV 320, so it is not used
-  there; Samsung's gamma offsets arrive in the panel (read back), whether
-  they act is to be looked at with the test switches of r58. Powering down
-  the display link and controller on a still picture works (r58, switches
-  off by default) and saves under 30 mW. In [the log](log/2026-12-29.md).
+  2.0 W. Seen by the owner: against the normal drive it tints the picture
+  at backlight 20, is a little brighter with a slight colour shift at 100,
+  and shows no difference at 400 and 1200; so it is used from WRDISBV 320
+  up only. Samsung's gamma offsets for it arrive in the panel (read back)
+  and are not applied: a row that lowers green changes nothing, at any
+  brightness and with every way of writing that r58 has. What makes the
+  panel use them is open (r59: test files to write the registers by hand).
+  Powering down the display link and controller on a still picture works
+  (r58, switches off by default) and saves under 30 mW. In
+  [the log](log/2026-12-29.md).
 - `systemctl restart plasmalogin.service` can leave a dead login screen
   (frozen last frame, no compositor): stop, wait, start.
 

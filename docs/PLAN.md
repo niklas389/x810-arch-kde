@@ -21,14 +21,20 @@ first.
 - [x] Storage link at HS gear 5 (linux-gts9p 7.4.0-31, r57): about 2.0 GB/s
       sequential where gear 4 gave 1.3; the baseline in STATUS.md is r57's.
 - [ ] Idle power with the screen on (about 2.55 W): the panel's own 60 Hz
-      drive saves 0.55 W but tints the picture at low brightness. With the
-      owner looking at the panel: `ns_glut=3` (do gamma offsets act at
-      all?), then `ns_seq` 0, 2, 4, 6, 7, 15 (which way of writing them
-      removes the tint). The link and controller power-down of r58 works
-      and saves under 30 mW; a collapse of the whole display subsystem is
-      not written and its saving is a guess.
-- [ ] The login screen after a wake by the power key (gts9p-device -22): to be
-      tried by the owner.
+      drive saves 0.55 W but tints the picture at low brightness. The
+      owner looked (r58): Samsung's gamma offsets are stored by the panel
+      and not applied, whatever the brightness and the way of writing.
+      Next, with r59's `panel_cmd` and `panel_reg`: which register makes
+      the drive (60h or B9h, by power), whether 60h takes its value, and
+      with the owner looking: the two selectors (EBh 01/02, 93h 20/24) and
+      the older revisions' update command with a marker row loaded. Then:
+      a refresh rate that follows a still picture, if the switch can be
+      made invisible. The link and controller power-down of r58 works and
+      saves under 30 mW; a collapse of the whole display subsystem is not
+      written and its saving is a guess.
+- [x] The login screen after a wake by the power key (gts9p-device -23):
+      works for the owner; the picture comes about 3 s after the press.
+- [ ] Shorten those 3 s.
 - [x] `pd_ignore_unused` and `regulator_ignore_unused` dropped (linux-gts9p
       7.4.0-30): nothing changed, neither function nor idle power.
       `clk_ignore_unused` stays: without it everything worked, but the idle
