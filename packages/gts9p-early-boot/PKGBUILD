@@ -21,25 +21,26 @@
 # build this package again when one of them had an update that matters.
 pkgname=gts9p-early-boot
 pkgver=0.1.0
-pkgrel=6
+pkgrel=7
 pkgdesc="Initial ramdisks of the Galaxy Tab S9+: init, and the tools that open an encrypted root"
 arch=('aarch64')
 url='https://github.com/niklas389/x810-arch-kde'
 license=('MIT')
 makedepends=('busybox' 'cryptsetup' 'e2fsprogs' 'glib2' 'libinput' 'pkgconf' 'python' 'systemd' 'unl0kr' 'xkeyboard-config')
 options=('!strip' '!debug' '!zipman')
-source=('init' 'make-ramdisks' 'unl0kr.conf' 'gts9p-encrypt-root')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+source=('init' 'make-ramdisks' 'unl0kr.conf' 'gts9p-encrypt-root' 'test-init')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 _repo=${X810_REPO:-/x810}
 _fp=${X810_FINGERPRINT_BUILD:-/home/builder/work/gts9p-fingerprint/src}
 
 build() {
   busybox sh -n "$srcdir/init"
   busybox sh -n "$srcdir/gts9p-encrypt-root"
+  busybox sh "$srcdir/test-init" "$srcdir/init"
   # Every applet the two scripts call is in this busybox.
   local applet
   for applet in sh mkdir mount umount cat grep sed findfs sleep timeout losetup echo printf \
-      tail rm mv cp blockdev switch_root insmod rmmod cut; do
+      tail rm mv cp blockdev switch_root insmod rmmod cut tr mktemp; do
     busybox --list | grep -qx "$applet" || { echo "busybox lacks $applet" >&2; return 1; }
   done
   # The passphrase is in no command line, and a partition's size fits the shell's numbers.

@@ -1,0 +1,203 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Try the early boot in a virtual machine: the tablet's kernel and the two
+# ramdisks of a gts9p-early-boot package under qemu, with made-up disks.
+#
+#   test-vm IMAGE_GZ EARLY_BOOT_PACKAGE WORKDIR [SCENARIO...]
+#
+# Run where qemu-system-aarch64, cryptsetup, e2fsprogs, sfdisk and cpio are
+# (the x86_64 kernel builder: docs/BUILDING.md); nothing here needs root or
+# a tablet.  It tries init's own logic with the real kernel, busybox,
+# cryptsetup and udev.  Not tried here, because the machine has neither: the
+# on-screen keyboard (a stand-in answers from a list), the panel, the
+# battery gauge (test-init has its rule) and the secure element.
+#
+# Each disk has a second one in front of it that carries a file system with
+# the root's label and is not the root: init must never start from it.
+#
+# Scenarios (default: all)
+#   plain      the root partition as it is
+#   fallback   no partition of the expected name: root= by its label
+#   luks       an encrypted root: a wrong passphrase, then the right one
+#   recovery   a recovery key typed in upper case without dashes
+#   encrypt    a request to encrypt: done in place, then started again
+#   declined   a request to encrypt, answered with nothing
+set -euo pipefail
+image=$(realpath "${1:?IMAGE_GZ}"); package=$(realpath "${2:?EARLY_BOOT_PACKAGE}")
+work=${3:?WORKDIR}; shift 3
+scenarios=("$@"); [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain fallback luks recovery encrypt declined)
+mkdir -p "$work"; work=$(cd "$work" && pwd)
+rm -rf "$work/base"; mkdir -p "$work/base"; cd "$work/base"
+
+good='right horse battery'
+key=cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv
+part_mib=300
+
+# The kernel and the two ramdisks, as the bootloader would hand them over.
+gzip -dc "$image" > Image
+bsdtar -xf "$package" usr/lib/gts9p-early-boot
+early=usr/lib/gts9p-early-boot
+(cd "$early/vendor" && find . | LC_ALL=C sort | cpio -o -H newc --quiet) > vendor.cpio
+mkdir busybox && (cd busybox && cpio -id --quiet bin/busybox < "../$early/init-ramdisk.cpio")
+
+# A root file system that says what it was started from and switches off.
+root_tree() {	# DIRECTORY ID
+	mkdir -p "$1"/{bin,dev,proc,sys,run,tmp,etc,usr/lib/systemd,var/lib/gts9p-arch}
+	cp busybox/bin/busybox "$1/bin/busybox"
+	echo "$2" > "$1/etc/vm-id"
+	cat > "$1/usr/lib/systemd/systemd" <<'EOF'
+#!/bin/busybox sh
+b=/bin/busybox
+root=$($b awk '$2 == "/" { device = $1 } END { print device }' /proc/mounts)
+request=gone; [ ! -e /var/lib/gts9p-arch/encrypt-root ] || request=present
+echo "vm-system: started; id $($b cat /etc/vm-id); root $root; request $request" > /dev/kmsg
+$b sync
+$b poweroff -f
+EOF
+	chmod 755 "$1/usr/lib/systemd/systemd"
+}
+
+# The disk in front: a file system with the root's label that is not the root.
+root_tree decoy-tree decoy
+truncate -s 48M decoy.part
+mkfs.ext4 -q -b 4096 -L ARCH_X810 -d decoy-tree decoy.part
+truncate -s 64M decoy.img
+printf 'label: gpt\nstart=2048, size=98304, name=userdata\n' | sfdisk -q decoy.img
+dd if=decoy.part of=decoy.img bs=1M seek=1 conv=notrunc status=none
+
+# The stand-in for the on-screen keyboard: the next line of /vm-answers.
+mkdir -p stub/usr/bin
+cat > stub/usr/bin/unl0kr <<'EOF'
+#!/bin/busybox sh
+n=$(cat /tmp/vm-asked 2>/dev/null || echo 0)
+n=$((n + 1))
+echo $n > /tmp/vm-asked
+answer=$(sed -n "${n}p" /vm-answers)
+echo "vm-unl0kr: asked $n times" > /dev/kmsg
+case "$answer" in
+	'') echo "vm-unl0kr: no answer left" > /dev/kmsg; poweroff -f; sleep 60 ;;
+	'<empty>') ;;
+	*) printf %s "$answer" ;;
+esac
+EOF
+chmod 755 stub/usr/bin/unl0kr
+
+#   disk NAME PARTITION_NAME KIND [REQUEST]
+# KIND plain: the file system fills the partition.  luks: an encrypted
+# volume that opens with $good and with the recovery key $key.
+disk() {
+	local name=$1 label=$2 kind=$3 request=${4:-}
+	rm -rf "$name-tree"; root_tree "$name-tree" real
+	[ -z "$request" ] || : > "$name-tree/var/lib/gts9p-arch/encrypt-root"
+	rm -f "$name.part" "$name.img"
+	if [ "$kind" = luks ]; then
+		truncate -s $((part_mib - 32))M "$name.part"
+		mkfs.ext4 -q -b 4096 -L ARCH_X810 -d "$name-tree" "$name.part"
+		truncate -s ${part_mib}M "$name.part"
+		printf %s "$good" | cryptsetup reencrypt --encrypt --type luks2 --reduce-device-size 32M \
+			--sector-size 4096 --batch-mode --key-file=- --pbkdf argon2id --pbkdf-memory 32768 \
+			--pbkdf-parallel 1 --pbkdf-force-iterations 4 "$name.part" > /dev/null
+		printf %s "$key" > key.new
+		printf %s "$good" | cryptsetup luksAddKey --batch-mode --key-file=- --pbkdf argon2id \
+			--pbkdf-memory 32768 --pbkdf-parallel 1 --pbkdf-force-iterations 4 "$name.part" key.new
+		rm key.new
+	else
+		truncate -s ${part_mib}M "$name.part"
+		mkfs.ext4 -q -b 4096 -L ARCH_X810 -d "$name-tree" "$name.part"
+	fi
+	truncate -s $((part_mib + 2))M "$name.img"
+	printf 'label: gpt\nstart=2048, size=%d, name=%s\n' $((part_mib * 2048)) "$label" | sfdisk -q "$name.img"
+	dd if="$name.part" of="$name.img" bs=1M seek=1 conv=notrunc status=none
+	rm "$name.part"
+}
+
+#   boot NAME LOG ANSWER...
+boot() {
+	local name=$1 log=$2
+	shift 2
+	printf '%s\n' "$@" > stub/vm-answers
+	(cd stub && find . | LC_ALL=C sort | cpio -o -H newc --quiet) > stub.cpio
+	cat "$early/init-ramdisk.cpio" vendor.cpio stub.cpio > initrd
+	timeout 900 qemu-system-aarch64 -M virt -cpu max -smp 4 -m 3072 -nographic -no-reboot \
+		-kernel Image -initrd initrd \
+		-append "console=ttyAMA0 ignore_loglevel root=LABEL=ARCH_X810 rootfstype=ext4 panic=1" \
+		-drive if=none,file=decoy.img,format=raw,id=d0 -device virtio-blk-pci,drive=d0 \
+		-drive if=none,file="$name.img",format=raw,id=d1 -device virtio-blk-pci,drive=d1 \
+		< /dev/null > "$log" 2>&1 || echo "qemu ended with status $?" >> "$log"
+}
+
+failed=0
+#   expect LOG TEXT...   (each a fixed string that the log must hold)
+expect() {
+	local log=$1 text
+	shift
+	for text in "$@"; do
+		if ! grep -qF -- "$text" "$log"; then
+			echo "  MISSING in ${log##*/}: $text"
+			failed=1
+		fi
+	done
+}
+#   never LOG TEXT...
+never() {
+	local log=$1 text
+	shift
+	for text in "$@"; do
+		if grep -qF -- "$text" "$log"; then
+			echo "  UNEXPECTED in ${log##*/}: $text"
+			failed=1
+		fi
+	done
+}
+
+for scenario in "${scenarios[@]}"; do
+	echo "== $scenario"
+	log=$work/$scenario.log
+	case $scenario in
+	plain)
+		disk plain linuxroot plain
+		boot plain "$log"
+		expect "$log" "vm-system: started; id real; root /dev/vdb1; request gone"
+		never "$log" "vm-unl0kr" "id decoy" ;;
+	fallback)
+		disk fallback somethingelse plain
+		boot fallback "$log"
+		# Without the partition's name only the label is left, and two
+		# file systems carry it: whichever it is, init says so.
+		expect "$log" "no partition PARTLABEL=linuxroot; root LABEL=ARCH_X810 is" "vm-system: started"
+		never "$log" "vm-unl0kr" ;;
+	luks)
+		disk luks linuxroot luks
+		boot luks "$log" "wrong horse battery" "$good"
+		expect "$log" "is a LUKS volume; asking for its passphrase" "vm-unl0kr: asked 2 times" \
+			"/dev/vdb1 is open" "vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$log" "vm-unl0kr: asked 3 times" "id decoy" ;;
+	recovery)
+		disk recovery linuxroot luks
+		boot recovery "$log" "$(printf %s "$key" | tr -d - | tr a-z A-Z)"
+		expect "$log" "vm-unl0kr: asked 1 times" "/dev/vdb1 is open" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$log" "vm-unl0kr: asked 2 times" "id decoy" ;;
+	encrypt)
+		disk encrypt linuxroot plain request
+		boot encrypt "$log" "$good" "$good"
+		expect "$log" "/dev/vdb1 is to be encrypted; asking for a new passphrase" \
+			"the battery's level could not be read" "gts9p-encrypt-root: status 0" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$log" "id decoy"
+		boot encrypt "$work/encrypt-again.log" "$good"
+		expect "$work/encrypt-again.log" "/dev/vdb1 is open" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$work/encrypt-again.log" "is to be encrypted" "id decoy" ;;
+	declined)
+		disk declined linuxroot plain request
+		boot declined "$log" "<empty>"
+		expect "$log" "no passphrase was given; not encrypting at this start" \
+			"vm-system: started; id real; root /dev/vdb1; request present"
+		never "$log" "id decoy" ;;
+	*)
+		echo "  no such scenario"; failed=1 ;;
+	esac
+done
+[ $failed = 0 ] && echo "test-vm: all of ${scenarios[*]} as expected" || echo "test-vm: FAILED, logs in $work"
+exit $failed

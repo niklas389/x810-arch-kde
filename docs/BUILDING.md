@@ -91,6 +91,18 @@ x86-64 builder system and packaged afterwards; makepkg does not compile it.
   on Linux 7.2.9 (the kernel of upstream's release 931), kept as the known
   good fallback in `work/kernel-own`.
 
+## The early boot in a virtual machine
+
+    X810_BUILDER=$PWD/work/kbuilder tools/rootless-builder.sh \
+        /x810/packages/gts9p-early-boot/test-vm /kwork74/rNN/out/Image.gz \
+        /out/gts9p-early-boot-VERSION-aarch64.pkg.tar.zst /kwork74/vmtest
+
+The tablet's kernel and both ramdisks under `qemu-system-aarch64` (in the
+kernel builder: `pacman -S qemu-system-aarch64 cpio`), with made-up disks: a
+plain root, an encrypted one, a recovery key typed another way, encrypting
+in place. A few minutes without hardware acceleration. What it cannot show
+is in the script's head.
+
 ## Installation ZIP for TWRP
 
     [ANDROID_PERCENT=50] tools/make-install-zip.sh USER [~/.ssh/id_ed25519.pub]

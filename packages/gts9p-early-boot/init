@@ -10,16 +10,25 @@
 # the on-screen keyboard unl0kr, udev for its touch input) from vendor_boot's,
 # which the bootloader hands to the kernel together with it.
 #
-# A root partition that is a LUKS volume: the on-screen keyboard asks for the
-# passphrase until one opens it.  A root file system that is found as it is
-# (root=LABEL=...) is mounted as before, and nothing else here runs.
+# The root partition is looked up by its name in the partition table
+# (PARTLABEL=linuxroot, or gts9p.cryptroot=).  If it is a LUKS volume, the
+# on-screen keyboard asks for the passphrase until one opens it, and the root
+# file system is the opened volume.  If it is not, it is the root file system
+# itself.  Another file system that carries the root's label cannot stand in
+# for either.  Only when there is no such partition is root= looked up as it
+# is written, as before.
+#
+# A recovery key of systemd-cryptenroll (64 letters in groups of eight) is
+# also taken in upper case, without its dashes or with spaces: what was typed
+# is tried first, then that form of it.
 #
 # Encrypting: if the root file system is found as it is and has the file
 # /var/lib/gts9p-arch/encrypt-root, the keyboard asks for a new passphrase,
 # twice, and the partition is turned into a LUKS volume in place
 # (gts9p-encrypt-root) before the system starts from it.  An empty answer
-# leaves it for the next start.  Interrupted, it goes on at the next start,
-# after the passphrase.
+# leaves it for the next start, and so does a battery below 40 % (15 % with
+# a charger).  Interrupted, it goes on at the next start, after the
+# passphrase, whatever the battery says.
 #
 # Self-test: if the root file system has /var/lib/gts9p-arch/early-unlock-test.luks
 # (a small LUKS volume in a file), the keyboard asks for its passphrase once
@@ -179,20 +188,72 @@ ask_new() {
 	done
 }
 
+# The form in which systemd-cryptenroll prints a recovery key, if $1 is one
+# typed another way (upper case, no dashes, spaces); nothing otherwise.  The
+# text goes through pipes only, never into a command line.
+recovery_form() {
+	local plain
+	plain=$(printf %s "$1" | tr -d ' -' | tr 'A-Z' 'a-z')
+	[ ${#plain} = 64 ] || return 0
+	case "$plain" in *[!a-z]*) return 0 ;; esac
+	plain=$(printf %s "$plain" | sed 's/......../&-/g; s/-$//')
+	[ "$plain" = "$1" ] || printf %s "$plain"
+}
+
+# Whether the battery will carry an encryption: 40 %, or 15 % with a charger
+# connected.  Without a reading (the gauge is given 5 seconds) it is let
+# through, and said.  Sets $battery_note.
+power_supplies=/sys/class/power_supply
+battery_tries=50
+battery_note=
+battery_ok() {
+	local supply level= status= charger= i=0
+	while [ $i -lt $battery_tries ]; do
+		for supply in "$power_supplies"/*; do
+			[ "$(cat "$supply/type" 2>/dev/null)" = Battery ] || continue
+			level=$(cat "$supply/capacity" 2>/dev/null) || level=
+			[ -n "$level" ] || continue
+			status=$(cat "$supply/status" 2>/dev/null)
+			break 2
+		done
+		sleep 0.1
+		i=$((i + 1))
+	done
+	case "$level" in
+		''|*[!0-9]*)
+			battery_note="the battery's level could not be read"
+			return 0 ;;
+	esac
+	case "$status" in Charging|Full) charger=yes ;; esac
+	for supply in "$power_supplies"/*; do
+		[ "$(cat "$supply/type" 2>/dev/null)" != Battery ] || continue
+		[ "$(cat "$supply/online" 2>/dev/null)" != 1 ] || charger=yes
+	done
+	battery_note="battery at $level %${charger:+, charger connected}"
+	[ "$level" -ge 40 ] || { [ -n "$charger" ] && [ "$level" -ge 15 ]; }
+}
+
 encrypt_log=/run/gts9p-encrypt-root.log
 
-# UFS enumerates a few seconds into boot.
+# UFS enumerates a few seconds into boot.  The partition first; root= by
+# itself only when the partition has not come after 10 of the 30 seconds.
 device=
 luks=
 i=0
 while [ $i -lt 300 ]; do
-	device=$(find_device "$root")
-	[ -n "$device" ] && break
-	luks=$(find_device "$crypt")
-	if [ -n "$luks" ] && [ -x /usr/bin/cryptsetup ] && cryptsetup isLuks "$luks" 2>/dev/null; then
+	part=$(find_device "$crypt")
+	if [ -n "$part" ]; then
+		if [ -x /usr/bin/cryptsetup ] && cryptsetup isLuks "$part" 2>/dev/null; then
+			luks=$part
+		else
+			device=$part
+		fi
 		break
 	fi
-	luks=
+	if [ $i -ge 100 ]; then
+		device=$(find_device "$root")
+		[ -z "$device" ] || { log "no partition $crypt; root $root is $device"; break; }
+	fi
 	sleep 0.1
 	i=$((i + 1))
 done
@@ -207,35 +268,41 @@ if [ -z "$device" ] && [ -n "$luks" ]; then
 		ask "$message"
 		message="That did not open it. Enter the passphrase of this tablet"
 		[ -n "$pass" ] || continue
-		if cryptsetup luksDump "$luks" 2>/dev/null | grep -q online-reencrypt; then
-			show ""
-			show "Encrypting this tablet was interrupted and goes on now."
-			show "Do not switch it off."
-			show ""
-			printf %s "$pass" | gts9p-encrypt-root resume "$luks" > /dev/tty0 2>> "$encrypt_log"
-			case $? in
-				0) resumed=yes ;;
-				3) continue ;;
-				*) fail "the encryption of $luks could not be finished; see docs/ENCRYPTION-PLAN.md" ;;
-			esac
-		fi
-		open_volume "$luks" root --allow-discards && break
+		typed=$pass
+		# What was typed, then its recovery-key form if it has one.
+		for pass in "$typed" "$(recovery_form "$typed")"; do
+			[ -n "$pass" ] || continue
+			if cryptsetup luksDump "$luks" 2>/dev/null | grep -q online-reencrypt; then
+				show ""
+				show "Encrypting this tablet was interrupted and goes on now."
+				show "Do not switch it off."
+				show ""
+				printf %s "$pass" | gts9p-encrypt-root resume "$luks" > /dev/tty0 2>> "$encrypt_log"
+				case $? in
+					0) resumed=yes ;;
+					3) continue ;;
+					*) fail "the encryption of $luks could not be finished; see docs/ENCRYPTION-PLAN.md" ;;
+				esac
+			fi
+			open_volume "$luks" root --allow-discards && break 2
+		done
 	done
 	pass=
+	typed=
 	[ -z "$resumed" ] || grow_root /dev/mapper/root
 	udev_stop
 	opened=$luks
 	log "$luks is open"
+	# The opened volume itself, not whatever carries the root's label.
+	device=/dev/mapper/root
 	i=0
-	while [ $i -lt 50 ]; do
-		device=$(find_device "$root")
-		[ -n "$device" ] && break
+	while [ ! -b "$device" ] && [ $i -lt 50 ]; do
 		sleep 0.1
 		i=$((i + 1))
 	done
-	[ -n "$device" ] || fail "the opened volume has no root $root"
+	[ -b "$device" ] || fail "the opened volume $device did not appear"
 fi
-[ -n "$device" ] || fail "root $root did not appear in 30 seconds"
+[ -n "$device" ] || fail "neither the partition $crypt nor root $root appeared in 30 seconds"
 
 mount -t "$fstype" -o ro "$device" /sysroot || fail "cannot mount $device ($root)"
 [ -x /sysroot/usr/lib/systemd/systemd ] || fail "$device has no /usr/lib/systemd/systemd"
@@ -245,15 +312,22 @@ marker=/sysroot/var/lib/gts9p-arch/encrypt-root
 if [ -z "$opened" ] && [ -f "$marker" ] && [ -x /usr/bin/gts9p-encrypt-root ] &&
 		[ "$device" = "$(find_device "$crypt")" ]; then
 	log "$device is to be encrypted; asking for a new passphrase"
-	if ! udev_start; then
+	if ! battery_ok; then
+		show ""
+		show "Not encrypting now: $battery_note."
+		show "It needs 40 %, or 15 % with a charger. Asked again at the next start."
+		show ""
+		sleep 8
+	elif ! udev_start; then
 		log "udev did not start; not encrypting"
 	elif ! ask_new; then
 		log "no passphrase was given; not encrypting at this start"
 		udev_stop
 	else
 		umount /sysroot || fail "cannot unmount $device again"
+		[ -z "$battery_note" ] || log "$battery_note"
 		show ""
-		show "Encrypting this tablet. This takes up to 40 minutes."
+		show "Encrypting this tablet. This takes about 20 minutes."
 		show "Do not switch it off; plugged in is best."
 		show ""
 		printf %s "$pass" | gts9p-encrypt-root encrypt "$device" > /dev/tty0 2>> "$encrypt_log"
@@ -268,8 +342,8 @@ if [ -z "$opened" ] && [ -f "$marker" ] && [ -x /usr/bin/gts9p-encrypt-root ] &&
 			open_volume "$device" root --allow-discards || fail "the encrypted $device does not open"
 			grow_root /dev/mapper/root
 			opened=$device
-			device=$(find_device "$root")
-			[ -n "$device" ] || fail "the encrypted volume has no root $root"
+			device=/dev/mapper/root
+			[ -b "$device" ] || fail "the encrypted volume $device did not appear"
 			show "Done. Starting the system."
 		else
 			show "Not encrypted: $(tail -n 1 "$encrypt_log" 2>/dev/null)"

@@ -57,7 +57,7 @@ Stage 5 of [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md), with the root still plain.
 
 ## 3. Before encrypting
 
-Gaps found in the review of 2026-12-29. None of them is built.
+Gaps found in the review of 2026-12-29.
 
 - [ ] A way back that does not lie inside the encrypted volume. The earlier
       boot images are in `/var/lib/gts9p-kernel/previous`, out of reach when an
@@ -66,18 +66,24 @@ Gaps found in the review of 2026-12-29. None of them is built.
 - [ ] Off-tablet backup of the LUKS header, after every change of its slots.
 - [ ] Nothing creates the request `/var/lib/gts9p-arch/encrypt-root`: a command
       or a button in the Companion.
-- [ ] The notice "up to 40 minutes" is from before the storage fix; measure.
+- [x] The notice "up to 40 minutes" is from before the storage fix: a 4 GiB
+      file on the tablet took 18 s, 17 minutes for the partition at that
+      rate; the notice says about 20.
 - [ ] A copy of the owner's data off the tablet.
 
 Fixes to the early start (`packages/gts9p-early-boot`):
 
-- [ ] `init` looks for the root's label before it looks at the partition, and by
+All three are in gts9p-early-boot -7 (on the tablet as linux-gts9p -36), tried
+in a virtual machine (`packages/gts9p-early-boot/test-vm`) and, the plain
+start only, on the tablet.
+
+- [x] `init` looks for the root's label before it looks at the partition, and by
       label again after opening. It should check `PARTLABEL=linuxroot` first and
       then use `/dev/mapper/root`, so that another file system with the same
       label cannot stand in.
-- [ ] `init` should accept the recovery key typed in upper case or without
+- [x] `init` should accept the recovery key typed in upper case or without
       dashes; `cryptsetup` itself refuses both.
-- [ ] Refuse to encrypt on a low battery without a charger; nothing checks the
+- [x] Refuse to encrypt on a low battery without a charger; nothing checks the
       battery today.
 
 ## 4. Encrypt, then the PIN

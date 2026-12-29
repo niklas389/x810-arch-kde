@@ -1,0 +1,73 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: MIT
+# The parts of init that can be tried without a tablet: its functions
+# recovery_form and battery_ok, cut out of the script itself.
+#   busybox sh test-init INIT
+set -u
+init=${1:?INIT}
+bad=0
+t=$(mktemp -d)
+trap 'rm -r "$t"' EXIT
+for name in recovery_form battery_ok; do
+	sed -n "/^$name() {\$/,/^}\$/p" "$init" > "$t/$name"
+	[ -s "$t/$name" ] || { echo "init has no function $name" >&2; exit 1; }
+	. "$t/$name"
+done
+
+same() {
+	[ "$2" = "$3" ] && return
+	echo "FAIL $1: got '$2', expected '$3'" >&2
+	bad=1
+}
+
+key=cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv
+bare=cbdefghijklnrtuvcbdefghijklnrtuvcbdefghijklnrtuvcbdefghijklnrtuv
+same "as printed: nothing to add" "$(recovery_form "$key")" ""
+same "without dashes" "$(recovery_form "$bare")" "$key"
+same "upper case" "$(recovery_form "$(printf %s "$key" | tr a-z A-Z)")" "$key"
+same "upper case, spaces" "$(recovery_form "$(printf %s "$key" | tr a-z- 'A-Z ')")" "$key"
+same "mixed" "$(recovery_form "CBDEFGHI jklnrtuv-cbdefghijklnrtuv cbdefghi-JKLNRTUV-cbdefghi-jklnrtuv")" "$key"
+same "one letter short" "$(recovery_form "${bare%v}")" ""
+same "one letter long" "$(recovery_form "${bare}c")" ""
+same "a digit in it" "$(recovery_form "${bare%v}7")" ""
+same "a passphrase" "$(recovery_form "correct horse battery staple")" ""
+same "empty" "$(recovery_form "")" ""
+
+# battery_ok against a made-up /sys/class/power_supply.
+power_supplies=$t/ps
+battery_tries=2
+battery_note=
+#   supplies LEVEL STATUS USB_ONLINE   (LEVEL "" = a gauge without a level)
+supplies() {
+	rm -rf "$t/ps"
+	mkdir -p "$t/ps/gts9u-spen" "$t/ps/sm5714-battery" "$t/ps/sm5714-usb"
+	echo Battery > "$t/ps/gts9u-spen/type"
+	echo "Not charging" > "$t/ps/gts9u-spen/status"
+	echo Battery > "$t/ps/sm5714-battery/type"
+	[ -z "$1" ] || echo "$1" > "$t/ps/sm5714-battery/capacity"
+	echo "$2" > "$t/ps/sm5714-battery/status"
+	echo USB > "$t/ps/sm5714-usb/type"
+	echo "$3" > "$t/ps/sm5714-usb/online"
+}
+#   battery WHAT LEVEL STATUS USB_ONLINE EXPECTED_STATUS EXPECTED_NOTE
+battery() {
+	supplies "$2" "$3" "$4"
+	battery_ok
+	same "$1: status" $? "$5"
+	same "$1: note" "$battery_note" "$6"
+}
+battery "half full" 52 Discharging 0 0 "battery at 52 %"
+battery "at the limit" 40 Discharging 0 0 "battery at 40 %"
+battery "below it" 39 Discharging 0 1 "battery at 39 %"
+battery "below it, charging" 39 Charging 0 0 "battery at 39 %, charger connected"
+battery "below it, plugged in, not charging" 20 "Not charging" 1 0 "battery at 20 %, charger connected"
+battery "at the lower limit, charging" 15 Charging 1 0 "battery at 15 %, charger connected"
+battery "too low even with a charger" 14 Charging 1 1 "battery at 14 %, charger connected"
+battery "full" 100 Full 1 0 "battery at 100 %, charger connected"
+battery "no level" "" Discharging 0 0 "the battery's level could not be read"
+battery "not a number" "n/a" Discharging 0 0 "the battery's level could not be read"
+rm -rf "$t/ps"; mkdir "$t/ps"
+battery_ok; same "no supplies at all: status" $? 0
+
+[ $bad = 0 ] && echo "test-init: recovery key forms and the battery rule are as described"
+exit $bad

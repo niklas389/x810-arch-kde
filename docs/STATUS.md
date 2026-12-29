@@ -20,7 +20,8 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   test files for the display's idle power that change nothing by default;
   the command line without `pd_ignore_unused` and
   `regulator_ignore_unused`) since 2026-12-30 00:17; the early boot of
-  -35 (with the Weaver tool for the test of stage 5) since 00:37.
+  -36 (the root by its partition, and the Weaver tool for the test of
+  stage 5, not run yet) since 00:51.
 - **The root file system is not encrypted yet.**
 - Permission: since 2026-12-29 the owner treats this installation as a test
   system. `boot`, `vendor_boot` and `init_boot` may be written as tests need;
@@ -39,7 +40,7 @@ installation has the same packages. What was not looked at again since is under
 |---|---|
 | Desktop | Plasma 6.8 on Wayland, Adreno 740, 120/60/30/24/10 Hz, touch, S Pen with button and hover circle, rounded corners |
 | Boot | The bootloader's picture stays until the splash; 1.7 s kernel, 17.8 s userspace. Password at the first login, finger afterwards |
-| Early boot | Ours: on-screen keyboard and `cryptsetup` before the root file system, tested with a LUKS volume in a file |
+| Early boot | Ours: on-screen keyboard and `cryptsetup` before the root file system, tested on the tablet with a LUKS volume in a file; an encrypted root and encrypting in place only in a virtual machine |
 | Wi-Fi, Bluetooth | Work. In sleep Wi-Fi is off, or stays connected if chosen (15 of 15 sleeps on r40) |
 | Sleep | s2idle, the SoC reaches its deepest state; drain about 0.85 % per hour with Wi-Fi off, cause of the rest unknown |
 | Sound | Speakers with Samsung's tuning, microphones, back after a restart of the audio DSP. The exact port of Samsung's processing is installed but not heard yet |
