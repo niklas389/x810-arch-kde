@@ -1,0 +1,18 @@
+The fingerprint symbols in /usr/share/gts9p-fingerprint come from the Android
+Open Source Project, platform/frameworks/base, tag android-16.0.0_r1 (commit
+99b01a65cc4c104933788b3143285ab6bae65827), packages/SystemUI/res/raw:
+
+  udfps_lockscreen_fp.json                                 target.svg (one frame, converted by lottie2svg.py)
+  fingerprint_dialogue_fingerprint_to_unlock_lottie.json   animations/to-unlock.json
+  fingerprint_dialogue_fingerprint_to_success_lottie.json  animations/to-success.json
+  fingerprint_dialogue_fingerprint_to_error_lottie.json    animations/to-error.json
+  fingerprint_dialogue_error_to_fingerprint_lottie.json    animations/from-error.json
+
+The four animations are unchanged. Licensed under the Apache License,
+Version 2.0 (/usr/share/licenses/spdx/Apache-2.0.txt).
+
+Android Code
+Copyright 2005-2008 The Android Open Source Project
+
+This product includes software developed as part of
+The Android Open Source Project (http://source.android.com).
