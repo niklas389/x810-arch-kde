@@ -478,7 +478,60 @@ commands the rules name as never to be sent. Unless the answers show a
 plain way, stage 3 (the long passphrase, built and waiting) is the end
 state, and Weaver stays a question on paper.
 
-**Where the two documents and this project's rules disagree** (the rules in
+**The documents were rewritten (read 2026-12-29, midday; not checked by
+me).** Both are new texts: the analysis has four sections now, the build
+guide ten. The section numbers used above (6, 7, 10 to 14) are those of the
+earlier versions, which are gone. What the new texts say to the questions
+above, set against the tablet's log:
+
+- Question 4, in part: 100007 is `0x186a7`, the trusted app's answer for "the
+  credential is not there" (analysis, section 4, migration state). That
+  fits the read's log line for line (`6A83`, `Get cred failed`).
+- Question 2: the credential is number 8 in the fingerprint's applet
+  (SECURE_NVM). It is one record for all 16 slots, their "migration state",
+  not a record per slot. So what I wrote above, "for slot 15 does not
+  exist", is too narrow: the record does not exist at all.
+- Question 5: the "raw" claim came from a scan that missed an indirect
+  call. The new text says a slot's state decides: plain, or encrypted with
+  a key derived in the trusted app, the caller seeing plain bytes either
+  way.
+- Questions 1 and 3 are not answered: nothing on the check that answers
+  100000, and no command that reaches the plain Weaver read or write
+  without the state record.
+
+**The new build guide is wrong about this tablet in the one point that
+decides it.** Section 5 says credential 8 "is present" because One UI
+already migrated, and that if it were absent, reads fail with "Get cred
+failed". The tablet's read failed with exactly that. So here credential 8
+is absent. (Why is not known: never created, or gone with Android.) The
+guide's status line, "no write has ever been sent", is also out of date:
+the write request of the second try went to the trusted app and was
+refused with 100000 before anything reached the element. My guess for
+100000, not from the documents: the state bytes are zero after start, are
+never loaded because the record is missing, and zero is none of the
+states 1 to 4.
+
+**What follows.** The same section says of credential 8: "Don't design as
+if it can be re-created by us; it can't, safely." By the guide's own
+account the only things that write it are the migration commands
+`0x2768` / `0x2769` (never to be sent, and they stay so) and the first
+write to a slot in state 1, which puts a record into the applet that holds
+the fingerprint's credentials. Neither is a test with a throw-away slot.
+So on this tablet, under the rules as they are, the short PIN held by
+Weaver is closed, and I do not propose to open it: it would mean a write
+to the fingerprint's applet on the word of an analysis that has now been
+wrong about this tablet four times. Stage 3, the long passphrase, is the
+end state. Section 8 of the guide still proposes "a throwaway write on
+slot 14/15 and observe" (G10, G11); that was done, and the result is
+above.
+
+Left for the other session, if the owner wants the question kept open on
+paper: what makes the write answer 100000 without a message to the
+element; and whether anything but the migration commands and a state-1
+write ever creates credential 8.
+
+**Where the two documents and this project's rules disagree** (written against the
+earlier versions of the two documents; the rules in
 CLAUDE.md are the owner's and stand; the documents are the other session's):
 
 - BUILD, stages 1 and 2, section 5's last line and 7.9 speak of extending
