@@ -651,6 +651,56 @@ element after it; then write, read, compare. The guard would allow
 and only the value 4. The state-1 mode, if ever, after that and as a
 decision of its own.
 
+**The owner's choice, and whether the documents are enough (2026-12-29,
+documents of 15:21).** The owner chose the device-encrypted mode (state 1,
+record 8), and had the internals of Samsung's code taken out of the two
+documents: no more looking into the trusted app than the build needs.
+
+What the documents still do not say is why `0x2769` went from "writes
+record 8" to "sets memory only"; they assert the second. With the owner's
+choice that weighs less than I wrote above: this mode puts record 8 into
+the store on purpose, so if `0x2769` did write it, the result would be
+about what the next command does anyway. And a stock tablet with a screen
+lock and an enrolled finger has record 8 and the fingerprint's
+credentials side by side, made by this same trusted app; that is the
+ordinary state, not an exotic one. I withdraw "I do not propose to open
+it". What stays: the record is written into the store the fingerprint's
+credentials live in, it cannot be removed with anything we may send, and
+the account of this code has been wrong four times. The fingerprint's
+credentials may be the tablet's own and not replaceable. The owner
+decides that risk; I name it.
+
+Is it buildable from the documents as they are, without more analysis?
+Yes, as far as I can see. Everything the tool must send is there:
+`0x2769` with one item `0x020000CF` of 16 bytes (byte 15 = 1), then the
+write and the read the tool already has. What is left open are
+behaviours, and each can be seen on the tablet with a test key instead of
+read out of Samsung's code:
+
+1. Does `0x2769` send anything to the element (the log counts messages)?
+2. Do write and read round-trip, and does the read still work after a
+   restart without seeding?
+3. Is the fingerprint service's restore still clean afterwards (its own
+   read-only check at boot)?
+4. What a wrong key costs: the wait after 1, 2, 3 ... wrong reads, and
+   whether a right read clears the count (G1). This decides whether a
+   short PIN is worth anything; a weak limit would mean the long
+   passphrase after all.
+5. Whether `WEAVER_UPDATE 0x2729` clears a pending wait without the key
+   (G9). If it does, the limit is worthless against someone with the
+   tablet, and the answer is again the long passphrase.
+6. Which of the two result items is the count.
+
+After that the rest is this project's own engineering: the trusted
+environment and the element before the root is mounted (stage 5), no
+analysis of Samsung's code needed. Order of the tests as before: on the
+plain root, with test keys, before anything depends on Weaver.
+
+Needed from the owner before step 1, by name (the rule): `SET_MIGRATION_DATA
+0x2769` on the Weaver list, limited in the guard to one 16-byte item,
+all bytes zero but byte 15 (or 14), value 1 only; and the yes to the
+first run, which includes record 8 being written by `0x2767`.
+
 **Where the two documents and this project's rules disagree** (written against the
 earlier versions of the two documents; the rules in
 CLAUDE.md are the owner's and stand; the documents are the other session's):
