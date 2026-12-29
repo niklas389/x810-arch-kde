@@ -24,14 +24,14 @@ first.
       drive saves 0.55 W but tints the picture at low brightness. The
       owner looked (r58): Samsung's gamma offsets are stored by the panel
       and not applied, whatever the brightness and the way of writing.
-      Next, with r59's `panel_cmd` and `panel_reg`: which register makes
-      the drive (60h or B9h, by power), whether 60h takes its value, and
-      with the owner looking: the two selectors (EBh 01/02, 93h 20/24) and
-      the older revisions' update command with a marker row loaded. Then:
-      a refresh rate that follows a still picture, if the switch can be
-      made invisible. The link and controller power-down of r58 works and
-      saves under 30 mW; a collapse of the whole display subsystem is not
-      written and its saving is a guess.
+      Found with r59's `panel_cmd`: 60h makes the drive, F7h 07 under
+      the F1 key makes the panel use the offsets. Next: the owner's
+      verdict on the drive with the offsets in use, at 20 and 100; if
+      the tint is gone, F7h into the driver's sequence; then a refresh
+      rate that follows a still picture, if the switch is invisible.
+      The link and controller power-down of r58 works and saves under
+      30 mW; a collapse of the whole display subsystem is not written
+      and its saving is a guess.
 - [x] The login screen after a wake by the power key (gts9p-device -23):
       works for the owner; the picture comes about 3 s after the press.
 - [ ] Shorten those 3 s: gts9p-device -24 takes 0.6 s off the hook's part;

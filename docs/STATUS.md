@@ -70,10 +70,11 @@ installation has the same packages. What was not looked at again since is under
   2.0 W. Seen by the owner: against the normal drive it tints the picture
   at backlight 20, is a little brighter with a slight colour shift at 100,
   and shows no difference at 400 and 1200; so it is used from WRDISBV 320
-  up only. Samsung's gamma offsets for it arrive in the panel (read back)
-  and are not applied: a row that lowers green changes nothing, at any
-  brightness and with every way of writing that r58 has. What makes the
-  panel use them is open (r59: test files to write the registers by hand).
+  up only. Register 60h alone makes that drive. The panel uses gamma
+  offsets only after the update command F7h 07 under the F1 key, which
+  our driver does not send (r59, by hand, seen in the power draw). Whether
+  Samsung's offsets then remove the tint is not known: the first look by
+  the owner was a flawed comparison, the second is unanswered.
   Powering down the display link and controller on a still picture works
   (r58, switches off by default) and saves under 30 mW. In
   [the log](log/2026-12-29.md).
