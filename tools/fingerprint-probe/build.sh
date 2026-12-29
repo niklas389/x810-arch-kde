@@ -39,7 +39,14 @@ cp "$here/el721-kv2-probe.c" "$t/"
 
 # Apply the package's patches to the copy (never touches the upstream checkout).
 # Their paths are a/packaging/libfprint/el721-qtee.c; -p3 maps them to el721-qtee.c.
-for p in "$pkg"/000[0-9]-el721-qtee-*.patch; do ( cd "$t" && patch -p3 < "$p" ); done
+# A tree that the package build has patched already (its src/ directory, which
+# has every patch of the package, in its order) is taken as it is.  Either way
+# check-hwvault-commands decides whether the result may be compiled.
+if grep -q 'hwvault_command_allowed' "$t/el721-qtee.c"; then
+	echo "el721-qtee.c is patched already (a package build's tree)"
+else
+	for p in "$pkg"/000[0-9]-el721-qtee-*.patch; do ( cd "$t" && patch -p3 < "$p" ); done
+fi
 "$pkg/check-hwvault-commands" "$t/el721-qtee.c" "$t/el721-kv2-probe.c"
 
 "$CC" -std=c11 -Wall -Wextra -Werror -Wno-unused-function -O2 \

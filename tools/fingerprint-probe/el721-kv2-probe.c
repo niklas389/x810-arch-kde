@@ -14,6 +14,13 @@
  *                             argument "deinit" (at the end) or "reinit"
  *                             (then KV2_INIT and KV2_GET_INFO once more)
  *     KV1_GET_RAMDON 0x2760   one CREATE_NONCE (32 bytes)
+ * With the argument "weaver-info" it sends instead, and nothing else:
+ *     KV2_INIT, KV2_GET_INFO,
+ *     KV2_GET_APP_INFO 0x2778 with channel 1 and type 0: the trusted app
+ *                             selects the element's Weaver applet and asks it
+ *                             for its information (256 bytes), a read
+ *                             (docs/ENCRYPTION-PIN-ANALYSIS.md, section 11),
+ *     KV2_DEINIT.
  * It NEVER sends a write/provision/lock/delete/factory-reset/firmware-update
  * command.  Nothing is enrolled; nothing is written to the secure element.
  *
@@ -26,7 +33,12 @@
 
 #define KV2_TEST_I2C 0x2774U
 #define KV2_GET_INFO 0x2775U
+#define KV2_GET_APP_INFO 0x2778U
 #define KV2_DEINIT 0x277cU
+#define HV_TAG_KV2_CHANNEL 0x01000195U
+#define HV_TAG_KV2_TYPE 0x01000196U
+/* Channel 1 is the Weaver applet's; 0 would reach the credential applet. */
+#define KV2_CHANNEL_WEAVER 1U
 
 static void
 dump_tlv (const char *label, const guint8 *out)
@@ -95,6 +107,31 @@ send_simple (struct qcomtee_object *vault, guint32 cmd, const char *name)
   dump_tlv (name, res);
 }
 
+/* KV2_GET_APP_INFO for the Weaver applet: two integer items, as Samsung's
+ * client builds them.  An answer with status 0 and an item 0x02000191 of 256
+ * bytes: the applet answered.  Status 0 and no item: it could not be selected. */
+static void
+send_weaver_app_info (struct qcomtee_object *vault, guint32 type)
+{
+  g_autofree guint8 *req = g_malloc0 (HWVAULT_WIRE_SIZE);
+  g_autofree guint8 *res = g_malloc0 (HWVAULT_WIRE_SIZE);
+  g_autoptr (GError) e = NULL;
+
+  put_u32 (req, 0, KV2_GET_APP_INFO);
+  put_u32 (req, 4, 16);
+  put_u32 (req, 8, HV_TAG_KV2_CHANNEL);
+  put_u32 (req, 12, KV2_CHANNEL_WEAVER);
+  put_u32 (req, 16, HV_TAG_KV2_TYPE);
+  put_u32 (req, 20, type);
+  if (!hwvault_send (vault, req, 24, res, &e))
+    {
+      g_print ("KV2_GET_APP_INFO (0x%x): send failed: %s\n", KV2_GET_APP_INFO,
+               e ? e->message : "unknown");
+      return;
+    }
+  dump_tlv ("KV2_GET_APP_INFO channel=1 type=0", res);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -140,6 +177,16 @@ main (int argc, char **argv)
       g_print ("hwvault already resident\n");
     }
   s->hwvault = vault;
+
+  if (!strcmp (mode, "weaver-info"))
+    {
+      send_simple (vault, HWVAULT_CMD_KV2_INIT, "KV2_INIT");
+      send_simple (vault, KV2_GET_INFO, "KV2_GET_INFO");
+      send_weaver_app_info (vault, 0);
+      send_simple (vault, KV2_DEINIT, "KV2_DEINIT");
+      rc = 0;
+      goto done;
+    }
 
   /* --- read-only probes --- */
   /* The same KV2_INIT hwvault_kv2_init() sends, with its answer shown. */

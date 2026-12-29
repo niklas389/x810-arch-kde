@@ -16,6 +16,13 @@ Sends only these HwVault commands, all read-only:
 | `KV2_GET_INFO` | `0x2775` | fw/hw/bootloader versions |
 | `KV1_GET_RAMDON` | `0x2760` | one 32-byte CREATE_NONCE |
 
+With the argument `weaver-info` it sends `KV2_INIT`, `KV2_GET_INFO`,
+`KV2_GET_APP_INFO` (`0x2778`, channel 1, type 0: the trusted app selects the
+element's Weaver applet and reads its 256 bytes of information) and
+`KV2_DEINIT`, and nothing else. The element takes one `KV2_INIT` per power-on:
+switch its rail off and on before (`modprobe -r gts9p_k250a_power`, `modprobe
+gts9p_k250a_power`), and keep fprintd from running meanwhile.
+
 It **never** sends a write/provision/lock/delete/factory-reset/firmware-update
 command. It does not enrol, and writes nothing to the secure element. The hard
 blocklist of destructive command IDs is in the findings doc.
