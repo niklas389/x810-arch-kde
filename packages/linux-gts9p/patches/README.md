@@ -6,7 +6,7 @@ git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git).
 
 `series` lists the patches in order. `tools/build-kernel-series.sh` applies
 them with `git am` (exact match only) and builds with `../config`. The series
-gives tree `912dd55c302c67fc83ce8c2ecf0c19ab23b196df`; the script checks that.
+gives tree `4362f9a56f57293af3fb99171061ecedeccb9b48`; the script checks that.
 
 What has run on the tablet is recorded in docs/STATUS.md.
 
@@ -61,6 +61,7 @@ What has run on the tablet is recorded in docs/STATUS.md.
 | 0161–0194 | Not ours: fixes to the Iris video decoder driver. `UPSTREAM:` 0161 and 0165–0168 are mainline commits after v7.4 (the colour format kept over a restart, OPP votes released when power-on fails, the PAS id, a revert of the refusal of `open()` at the session limit, a runtime PM count). `FROMLIST:` 0162–0164 are "Fix issues exposed during decoder seek" v4 and 0169–0194 are "fix decoder firmware crashes and stalls" v2, both from the linux-media list and taken whole, also the parts for other chips (Gen1 firmware, Agatti). With them a stop and restart of the queues (a seek in GStreamer) resumes for VP9, AV1 and 2160p HEVC, a change of the frame size inside a stream ends in neither an early end nor a second "last" buffer, old reference frames are kept until the firmware no longer reads them, and the interrupt thread leaves the registers alone after power-off. Each patch names its commit or its message on the list. Drop them as they reach the base release. On the tablet (r51): see docs/STATUS.md | mainline; linux-media list |
 | 0195 | Ours: when the capture queue restarts for a change of size while the bitstream queue is stopped, the driver no longer hands the firmware the decoder's internal input buffers; the bitstream queue's own start does that. Before, the firmware got two sets and ended the session with a fatal error. GStreamer does this when a seek arrives while a change of size is pending (H.264 and VP9 streams that change their size, "Could not read from resource"). Written against the two list series above | this repository |
 | 0196 | Ours: with `msm.dpu_idle_release` the display clock, its power corner and the bus votes are released only when the picture has been still for `msm.dpu_idle_release_ms` (60 ms by default; 0: after every frame, as before). Samsung's kernel waits 58 ms before its idle power collapse. Seen on the tablet: the clock stays up while frames follow each other and drops about 70 ms after the last; fewer missed refreshes while scrolling are not shown | this repository |
+| 0197 | Ours: the core clock of the UFS inline crypto engine is set to 100 MHz in the device tree. Its driver sets no rate, the clock stayed at the 19.2 MHz of the boot, and the engine, which every request passes, held the storage at 307 MB/s (16 bytes per cycle) | this repository |
 | 0094–0103 | The port's update: Wi-Fi power save and link recovery, audio probe, display idle release, refresh rates, touch | kat1ewolf/fedora-galaxy-tab-s9-plus, commit 200e349 (kernel release 982) |
 
 ### 1. The port (0001–0085)

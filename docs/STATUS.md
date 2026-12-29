@@ -3311,6 +3311,73 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       `algif_skcipher` (cryptsetup itself works without it, as the
       tests above showed). To repeat after encrypting, same script,
       same conditions.
+      **Superseded the same evening by the baseline with kernel r53
+      below: this one was taken with the storage held at 307 MB/s.**
+    - Storage was held at 307 MB/s; found and fixed (kernel r53,
+      linux-gts9p 7.4.0-23, patch 0197; owner asked whether the storage can be
+      faster). Seen first, read-only:
+      275 to 307 MB/s whatever was tried (one reader or four, 1 MiB or
+      64 MiB requests, clock scaling held at the top), with the link at
+      HS gear 4 on two lanes, write booster on under load, AXI and
+      UniPro clocks at 300 MHz. Cause: every request passes the
+      controller's inline crypto engine, whose driver enables its core
+      clock and sets no rate; it stayed at the 19.2 MHz of the boot,
+      and 19.2 MHz times 16 bytes is 307.2 MB/s. Ruled out on the way:
+      the chip's current level (`active_icc_level` is 0 because the
+      kernel wants three supplies and UFS 4.0 has two, but the chip's
+      table of levels is all zeros). 0197 sets the clock to 100 MHz in
+      the device tree (lowest rate of its table; the engine has no
+      power vote of its own).
+      On the tablet (installed 18:23, wrote `boot` and `vendor_boot`,
+      up 18:24:10, 0 failed units, fingerprint start ready at 32.0 s):
+      the clock reads 100000000; raw reads of the partition 1.2 GB/s
+      with 1 MiB requests and **1.6 GB/s** with 64 MiB ones, which is
+      the engine's new limit (100 MHz times 16 bytes).
+      **New baseline on the plain root** (`tools/disk-bench.py
+      /var/tmp`, 18:26, on battery at 86 %, after one `fstrim`):
+
+      | | mq-deadline (default) | processors | none | before (r52) |
+      |---|---|---|---|---|
+      | sequential write, 1 MiB | 1164 MB/s | 4.7 %, 0.35 s/GiB | 1170 | 275 |
+      | sequential read, 1 MiB | 1210 MB/s | 5.0 %, 0.35 s/GiB | 1205 | 276 |
+      | random read 4 KiB, depth 1 | 12350 /s | 5.4 %, 9.0 s/GiB | 13070 | 10626 |
+      | random write 4 KiB, synced | 6396 /s | 3.1 %, 10.0 s/GiB | 6392 | 5912 |
+      | random read 4 KiB, 4 threads | 55317 /s | 14.0 %, 5.0 s/GiB | 57627 | 48040 |
+
+      Boot: 1.7 s kernel + 17.8 s userspace (before 1.8 + 18.0).
+      NOT seen: the clock's rate after a sleep (the power domain goes
+      off; nothing sets the rate again); more than 100 MHz (the
+      engine's clock scaled with the controller's, up to 403 MHz, is
+      driver work); HS gear 5, which the chip (UFS 4.0) has and the
+      device tree's clock table does not reach.
+      The same kernel has `FONT_TER16x32` (owner's stopgap for the
+      small console text); NOT seen: no console is bound in the running
+      system, it shows at the next early-boot prompt.
+    - Other misses looked for the same evening (owner asked for a search for
+      similar misses; a read-only sweep of
+      the running tablet, not a review of every driver):
+      - Freed blocks were never told to the storage (no `discard`, the
+        weekly `fstrim.timer` off). The image enables the timer now
+        (`rootfs/check-rootfs.sh` checks it); on the tablet enabled and
+        run once: 199.3 GiB trimmed in 3 s.
+      - Three interconnect providers never reach `sync_state` and hold
+        their buses at the maximum: they wait for the two bandwidth
+        monitors (`24091000.pmu`, `240b6400.pmu`; `QCOM_ICC_BWMON=m`
+        but not in the installed module set) and for the crypto engine
+        `1dfa000.crypto` (no driver configured). Costs power awake, not
+        speed. OPEN: next kernel build.
+      - The command line has `clk_ignore_unused pd_ignore_unused
+        regulator_ignore_unused`. Costs power; any of the three may be
+        what keeps a device working. OPEN: one at a time.
+      - Scheduler `none` against `mq-deadline`: 4 to 6 % more small
+        random reads, nothing else. OPEN: a udev rule in gts9p-device.
+      - Fine: all three processor clusters reach their top frequency
+        (md5 on one core: 343, 605, 649 MB/s for A510, A715, X3); one
+        core copies memory at 22 GB/s; the GPU reaches 680 MHz; Wi-Fi
+        160 MHz HE at 1.4 to 1.9 Gbit/s with power save, its PCIe link
+        at 5 GT/s x1 with ASPM; AES-XTS 5 GB/s on the X3; the other
+        clocks at 19.2 MHz are ones that belong there.
+      - Not checkable now: USB speeds, the SD slot, the camera path.
     - Stage 1 was not done by this assistant (its safeguards stopped
       that analysis); the owner had it done elsewhere, the answers are
       sections 8 and 9 of docs/ENCRYPTION-PIN-ANALYSIS.md.

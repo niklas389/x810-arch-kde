@@ -137,6 +137,14 @@ The base for everything after, and the recovery path for good.
   again afterwards: reading and writing a large file past the page cache,
   small random reads and writes, the time of a boot, `cryptsetup
   benchmark` for what the processor does with the cipher.
+  Taken 2026-12-29 with `tools/disk-bench.py`, twice: the first showed
+  the storage held at 307 MB/s by a clock (fixed in kernel r53), the
+  second is the baseline to compare with: 1164 MB/s written, 1210 read,
+  12350 and 6396 small random reads and writes a second
+  (docs/STATUS.md). `cryptsetup benchmark` needs a module the kernel
+  package does not ship; `openssl` gives 5 GB/s for AES-XTS on one core.
+  Owner, the same day: the other findings of that evening's sweep are
+  fixed before the partition is encrypted.
 - This stage can be released alone (long passphrase at boot).
 
 **4. Weaver in the running system.** The first write-class commands.

@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] arm64: dts: qcom: sm8550-samsung-gts9pwifi: give the UFS
+ inline crypto engine a clock rate
+
+The inline crypto engine is in the data path of the UFS host controller
+for every request, encrypted or not. Its driver (drivers/soc/qcom/ice.c)
+enables the core clock and never sets a rate, and nothing else does on
+SM8550, where the engine is a device of its own and the clock is not in
+the controller's scaling table. So the clock keeps the 19.2 MHz it has
+at boot.
+
+On the tablet the storage read and wrote 275 to 307 MB/s whatever was
+tried: one reader or four, 1 MiB or 64 MiB requests, clock scaling on or
+held at the top, with the link at HS-G4 on two lanes, the write booster
+on, the controller's AXI and UniPro clocks at 300 MHz and the
+interconnect votes as the driver's table has them. 19.2 MHz times the
+16 bytes of an AES block is 307.2 MB/s.
+
+Set the clock to 100 MHz from the device tree, the lowest rate of
+gcc_ufs_phy_ice_core_clk_src's table (100, 201.5, 403 MHz). The engine
+has no vote of its own for a power corner, and the controller's clock
+scaling lowers the corner when the storage is idle, so a fixed setting
+takes the rate that needs the least. It allows 1.6 GB/s. Scaling the
+clock with the controller's, up to 403 MHz, is the driver's work and
+not done here.
+---
+ .../boot/dts/qcom/sm8550-samsung-gts9pwifi.dts   | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+index 8cdfa3b559d73d2555705bea5cab72371f8b14a0..f5959bc5b40c6460ceee99f067304c163c979a54 100644
+--- a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
++++ b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+@@ -2097,6 +2097,22 @@ &ufs_mem_phy {
+ 	status = "okay";
+ };
+ 
++/*
++ * The inline crypto engine is in the data path of the UFS controller whether
++ * a request is encrypted or not, and passes 16 bytes per cycle of its core
++ * clock.  Its driver enables that clock and sets no rate, so it stayed at
++ * the 19.2 MHz it has at boot: 307 MB/s, which is what the storage read and
++ * wrote at any depth with the link at HS-G4 on two lanes.  100 MHz is the
++ * lowest rate of the clock's table: the engine has no vote of its own for a
++ * power corner, and the controller's clock scaling lowers the corner when
++ * the storage is idle, so the highest rates are not for a fixed setting.
++ * It allows 1.6 GB/s.
++ */
++&ice {
++	assigned-clocks = <&gcc GCC_UFS_PHY_ICE_CORE_CLK>;
++	assigned-clock-rates = <100000000>;
++};
++
+ /*
+  * ADSP (audio DSP) — step 1 of internal audio.  Uses Samsung's own signed
+  * firmware (adsp.mdt + adsp_dtb.mdt + segments, extracted from apnhlos) because

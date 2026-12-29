@@ -50,6 +50,7 @@ inroot systemd-analyze verify $(cd "$new/usr/lib/systemd/system" && ls | grep -E
 for u in galaxy-companion-boot-capture galaxy-companion-charge-limit galaxy-companion-spen-pairing; do
   [ -L "$new/etc/systemd/system/multi-user.target.wants/$u.service" ] || err "$u.service is not enabled"
 done
+[ -L "$new/etc/systemd/system/timers.target.wants/fstrim.timer" ] || err "fstrim.timer is not enabled (freed blocks are never told to the storage)"
 # Ours: the panel recovery waits for Bluetooth, Bluetooth stops after the
 # sessions, and the screen corners start with every graphical session.
 [ -x "$new/usr/libexec/gts9p-wait-bluetooth" ] && [ -f "$new/usr/lib/systemd/system/ubuntu-gts9u-panel-coldboot-recover.service.d/20-gts9p-bluetooth.conf" ] || err "the panel recovery does not wait for Bluetooth"
