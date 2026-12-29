@@ -279,8 +279,21 @@ For stage 4, not needed yet:
 
 Done on the tablet, 2026-12-29: the applet answered (status 0, its
 256-byte item with a version of its own; docs/STATUS.md). The questions of
-this section are answered in section 11 of the analysis. Next is stage 2,
-which needs the rule changed for its two commands.
+this section are answered in section 11 of the analysis.
+
+Stage 2 done on the tablet, 2026-12-29 (rule in CLAUDE.md, tool
+`tools/weaver-probe`): 16 slots, 32-byte keys, 32-byte values; the throttle
+query answers 0. Both queries select the applet themselves and send no
+commit (docs/STATUS.md). Next is stage 4, the first commands that change a
+slot; before it:
+
+- the owner adds `WEAVER_WRITE 0x2728` and `WEAVER_READ 0x2727` to the
+  Weaver rule by name, for slot 15 only;
+- from Samsung's files: what the throttle query's number is (a wait pending
+  now, in which unit, for which slot?), since it is not a longest wait;
+  what the commit after a write (`81 DF`) is known to do; what a read of a
+  slot that was never written answers; whether the count of wrong guesses
+  and the wait are kept per slot.
 
 ## What I would decide now
 

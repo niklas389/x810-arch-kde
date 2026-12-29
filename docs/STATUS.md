@@ -3082,8 +3082,29 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       A first run sent nothing: the probe wanted the interrupt
       listener, which the secure owner holds; "weaver-info" now talks
       to the loaded trusted app without it.
-      NOT known yet: whether the fingerprint still unlocks after this
-      second `KV2_INIT` in the same boot (owner to try).
+      NOT known yet: whether the fingerprint path still works after a
+      second `KV2_INIT` in the same boot (no finger is enrolled; it
+      shows at the next enrolment, or a restart before it avoids the
+      question).
+    - Stage 2, on the tablet 2026-12-29 (owner: rule accepted, yes to the run;
+      `tools/weaver-probe`, a tool with its own allowlist,
+      rule in CLAUDE.md; fprintd, idle, stopped for the run and
+      started again; rail cycled; log
+      `/var/tmp/weaver-probe/config-031633.log`):
+      `WEAVER_GET_CONFIG` 0 with `10 20 20`: **16 slots, keys of 32
+      bytes, values of 32 bytes**. `WEAVER_GET_THROTTLE_TIME` 0 with
+      the value 0. `KV2_INIT`, `KV2_DEINIT` 0. No second run with a
+      select first was needed.
+      Read from the trusted app's own log lines in the answers, which
+      differ in detail from section 11.5 of the analysis: the config
+      query sends two messages to the element, the first of the same
+      size and answer as the select in the app-info probe (37 bytes
+      out, 2 back), then the query (21 out, 5 back); the throttle
+      query runs `grdg_iweaverInit` ("weaver is already activated")
+      and sends one message (20 out, 6 back), which the element
+      answers after asking for more time once. Neither sends a
+      further message, so no commit. What the 0 means (no wait
+      pending now, more likely than a longest wait of zero) is open.
     - Stage 1 was not done by this assistant (its safeguards stopped
       that analysis); the owner had it done elsewhere, the answers are
       sections 8 and 9 of docs/ENCRYPTION-PIN-ANALYSIS.md.
