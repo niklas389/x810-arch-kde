@@ -15,9 +15,10 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   `vbmeta` has verification disabled. `recovery` is TWRP 3.7.1 with our
   device-tree fix.
 - Installed: release image of 2026-12-28 with updates by pacman since.
-  Kernel r57 (linux-gts9p 7.4.0-31: the storage link at gear 5; the command
-  line without `pd_ignore_unused` and `regulator_ignore_unused`) since
-  2026-12-29 21:19.
+  Kernel r58 (linux-gts9p 7.4.0-32: r57, the storage link at gear 5, plus
+  switches for the display's idle power that are all off; the command line
+  without `pd_ignore_unused` and `regulator_ignore_unused`) since
+  2026-12-29 21:52.
 - **The root file system is not encrypted yet.**
 - Permission: since 2026-12-29 the owner treats this installation as a test
   system. `boot`, `vendor_boot` and `init_boot` may be written as tests need;
@@ -60,12 +61,13 @@ installation has the same packages. What was not looked at again since is under
   yet.**
 - Scrolling by finger stutters in some programs. Cause not found.
 - Memory: 10.88 GiB of 12 usable, One UI had 10.92.
-- An idle tablet with the screen on draws about 2.65 W whatever the
-  brightness, and 0.62 W awake with the panel off: 2 W is the display path
-  running, not the light. Leads, none of them worked on yet, in
-  [the log](log/2026-12-29.md): the panel's 120 Hz drive at low brightness,
-  no power-down of the display controller on a still picture, about eleven
-  redraws a second at the login screen.
+- An idle tablet with the screen on draws about 2.5 W on a still picture
+  whatever the brightness (2.65 to 2.75 W while the login screen's password
+  field shows: two picture updates a second), and 0.62 W awake with the
+  panel off: 2 W is the display path running, not the light. Under way, in
+  [the log](log/2026-12-29.md): the panel's own 60 Hz drive at low
+  brightness and a power-down of the display link and controller on a still
+  picture (kernel r58, switches off by default).
 
 Weaver, not seen: a read while a wait is pending, whether a wait holds other
 slots, waits after the seventh failure, overwriting a slot that has been set up.

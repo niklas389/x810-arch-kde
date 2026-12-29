@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: 91b9c1ab0ba95bc9d1c3dacf7d34369e7ec23959
+# tree: 4fa88db9f28d3773bacf6c2ff8ea284574e50418
 #
 # 1. Port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased from v7.2.9
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -239,3 +239,11 @@
 0199-scsi-ufs-qcom-scale-the-inline-crypto-engine-s-clock.patch
 # 23. Ours: scaling to the highest operating point returns the link's highest gear (HS-G5 on this tablet, where the table said HS-G4)
 0200-scsi-ufs-qcom-the-highest-operating-point-runs-the-l.patch
+# 24. Ours, off by default (msm.dpu_idle_pm): the display controller is runtime-suspended while a command-mode picture is still
+0201-drm-msm-dpu-suspend-the-DPU-while-a-command-mode-dis.patch
+# 25. Ours, off by default (msm.dsi_idle_link_off): the DSI link clocks and their PLL are off while the picture is still
+0202-drm-msm-dsi-gate-the-link-clocks-while-a-command-mod.patch
+# 26. Ours, off by default (msm.dsi_idle_ulps, with 25): the idle lanes go into ULPS
+0203-drm-msm-dsi-idle-lanes-into-ULPS.patch
+# 27. Ours, test switches, no change by default: the panel's 60 Hz drive below its brightness threshold, written as Samsung writes it, and read back
+0204-drm-panel-samsung-ana38407-switches-to-test-the-60-H.patch

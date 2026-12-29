@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm/dsi: idle lanes into ULPS
+
+On top of msm.dsi_idle_link_off, and only with it: with msm.dsi_idle_ulps
+(default: off) the lanes go into the ultra low power state before the
+clocks go, and leave it once they are back.  The sequence is that of
+msm_mdss_park_boot_link(); the way out is the existing one.  If the lanes
+are not in the stop state, or do not arrive in ULPS, the clocks stay on.
+---
+ drivers/gpu/drm/msm/dsi/dsi.h             |  1 +
+ drivers/gpu/drm/msm/dsi/dsi_host.c        | 31 +++++++++++++++++++++++
+ drivers/gpu/drm/msm/dsi/phy/dsi_phy.c     |  8 ++++++
+ drivers/gpu/drm/msm/dsi/phy/dsi_phy.h     |  1 +
+ drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c | 31 +++++++++++++++++++++++
+ 5 files changed, 72 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/dsi/dsi.h b/drivers/gpu/drm/msm/dsi/dsi.h
+index caeaa570c8006d08d1c6c7e3e8cf88d8d8090184..0df40439afab03742ac4ba63fc969e518ce6adce 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi.h
++++ b/drivers/gpu/drm/msm/dsi/dsi.h
+@@ -152,6 +152,7 @@ void msm_dsi_phy_pll_save_state(struct msm_dsi_phy *phy);
+ int msm_dsi_phy_pll_restore_state(struct msm_dsi_phy *phy);
+ void msm_dsi_phy_snapshot(struct msm_disp_state *disp_state, struct msm_dsi_phy *phy);
+ bool msm_dsi_phy_set_continuous_clock(struct msm_dsi_phy *phy, bool enable);
++int msm_dsi_phy_ulps_enter(struct msm_dsi_phy *phy);
+ void msm_dsi_phy_ulps_exit(struct msm_dsi_phy *phy);
+ 
+ #endif /* __DSI_CONNECTOR_H__ */
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+index 0bb67ea83743c40952271b60c7d0cc1e3a4f4785..6f730c74be6b6b75c8287abcd75dfda46c2a8b79 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -114,6 +114,16 @@ static int dsi_get_version(const void __iomem *base, u32 *major, u32 *minor)
+ 		DSI_CLK_CTRL_BYTECLK_ON | DSI_CLK_CTRL_ESCCLK_ON | \
+ 		DSI_CLK_CTRL_FORCE_ON_DYN_AHBM_HCLK)
+ 
++/*
++ * With the clocks off the lanes rest in LP-11, driven high by the PHY.  ULPS
++ * puts them low and lets the panel's receiver sleep as well; coming back
++ * costs a good millisecond.
++ */
++static bool dsi_idle_ulps;
++module_param(dsi_idle_ulps, bool, 0644);
++MODULE_PARM_DESC(dsi_idle_ulps,
++		 "With dsi_idle_link_off: put the idle lanes into ULPS first (default: off, under test)");
++
+ struct msm_dsi_host {
+ 	struct mipi_dsi_host base;
+ 
+@@ -165,6 +175,8 @@ struct msm_dsi_host {
+ 	struct mutex link_lock;
+ 	bool link_idle;		/* the DPU needs no link */
+ 	bool link_off;		/* the reference of power_on is dropped */
++	bool link_ulps;		/* the lanes are in ULPS */
++	struct msm_dsi_phy *phy;	/* from power_on */
+ 	unsigned int link_xfers;	/* panel commands under way */
+ 	struct delayed_work link_off_work;
+ 
+@@ -1606,6 +1618,18 @@ static void dsi_link_off(struct msm_dsi_host *msm_host)
+ 		return;
+ 	}
+ 
++	if (READ_ONCE(dsi_idle_ulps)) {
++		int ret = msm_dsi_phy_ulps_enter(msm_host->phy);
++
++		/* lanes in an unknown state: leave the clocks on */
++		if (ret && ret != -EOPNOTSUPP) {
++			dev_warn_ratelimited(&msm_host->pdev->dev,
++					     "no ULPS on the idle link: %d\n", ret);
++			return;
++		}
++		msm_host->link_ulps = !ret;
++	}
++
+ 	/* the PLL going away is not an error */
+ 	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_ERROR, 0);
+ 
+@@ -1633,6 +1657,11 @@ static int dsi_link_on(struct msm_dsi_host *msm_host)
+ 
+ 	msm_host->link_off = false;
+ 
++	if (msm_host->link_ulps) {
++		msm_dsi_phy_ulps_exit(msm_host->phy);
++		msm_host->link_ulps = false;
++	}
++
+ 	/* forget what the PLL left behind when it went away */
+ 	dsi_write(msm_host, REG_DSI_CLK_STATUS,
+ 		  dsi_read(msm_host, REG_DSI_CLK_STATUS) &
+@@ -2657,6 +2686,7 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
+ 	}
+ 
+ 	msm_host->byte_intf_clk_div_2 = phy_shared_timings->byte_intf_clk_div_2;
++	msm_host->phy = phy;
+ 
+ 	msm_dsi_sfpb_config(msm_host, true);
+ 
+@@ -2731,6 +2761,7 @@ int msm_dsi_host_power_off(struct mipi_dsi_host *host)
+ 	if (!msm_host->link_off)
+ 		cfg_hnd->ops->link_clk_disable(msm_host);
+ 	msm_host->link_off = false;
++	msm_host->link_ulps = false;
+ 	msm_host->link_idle = false;
+ 	mutex_unlock(&msm_host->link_lock);
+ 	pm_runtime_put(&msm_host->pdev->dev);
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
+index 1796f58a7bed5591575e3cff0a026f201d10c1b0..32992a85560f021f74fef110b49ca1de5bccc7ca 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
+@@ -872,6 +872,14 @@ bool msm_dsi_phy_set_continuous_clock(struct msm_dsi_phy *phy, bool enable)
+ 	return phy->cfg->ops.set_continuous_clock(phy, enable);
+ }
+ 
++int msm_dsi_phy_ulps_enter(struct msm_dsi_phy *phy)
++{
++	if (!phy || !phy->cfg->ops.ulps_enter || !phy->cfg->ops.ulps_exit)
++		return -EOPNOTSUPP;
++
++	return phy->cfg->ops.ulps_enter(phy);
++}
++
+ void msm_dsi_phy_ulps_exit(struct msm_dsi_phy *phy)
+ {
+ 	if (phy && phy->cfg->ops.ulps_exit)
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
+index 8335b01111dca5ce6e261d9f761d7b3a584a4eee..8c96fc9263850b7cadccc18457da6db9efd1443e 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
+@@ -21,6 +21,7 @@ struct msm_dsi_phy_ops {
+ 	void (*save_pll_state)(struct msm_dsi_phy *phy);
+ 	int (*restore_pll_state)(struct msm_dsi_phy *phy);
+ 	bool (*set_continuous_clock)(struct msm_dsi_phy *phy, bool enable);
++	int (*ulps_enter)(struct msm_dsi_phy *phy);
+ 	void (*ulps_exit)(struct msm_dsi_phy *phy);
+ 	int (*parse_dt_properties)(struct msm_dsi_phy *phy);
+ };
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+index dc357d10a68bb29c8fa1ecf8c457d1964934bbc6..08b39dd87edd9b1efad2d736e8e315f7e15c823a 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -1216,6 +1216,36 @@ static void dsi_7nm_ulps_exit(struct msm_dsi_phy *phy)
+ 	usleep_range(100, 110);
+ }
+ 
++/*
++ * All lanes into ULPS, as msm_mdss_park_boot_link() does with the bootloader's
++ * link.  The link clocks have to run.  On an error the lanes are, or are
++ * again, in the stop state as far as this can tell.
++ */
++static int dsi_7nm_ulps_enter(struct msm_dsi_phy *phy)
++{
++	void __iomem *base = phy->base;
++	u32 status;
++	int ret;
++
++	ret = readl_poll_timeout(base + REG_DSI_7nm_PHY_CMN_LANE_STATUS1, status,
++				 (status & DSI_7NM_LANES) == DSI_7NM_LANES,
++				 10, 1000);
++	if (ret)
++		return ret;
++
++	writel(DSI_7NM_LANES, base + REG_DSI_7nm_PHY_CMN_LANE_CTRL1);
++	usleep_range(100, 110);
++
++	/* a lane in ULPS reads 0 */
++	status = readl(base + REG_DSI_7nm_PHY_CMN_LANE_STATUS0);
++	if (status & DSI_7NM_LANES) {
++		dsi_7nm_ulps_exit(phy);
++		return -EIO;
++	}
++
++	return 0;
++}
++
+ static bool dsi_7nm_set_continuous_clock(struct msm_dsi_phy *phy, bool enable)
+ {
+ 	void __iomem *base = phy->base;
+@@ -1508,6 +1538,7 @@ const struct msm_dsi_phy_cfg dsi_phy_4nm_8550_cfgs = {
+ 		.save_pll_state = dsi_7nm_pll_save_state,
+ 		.restore_pll_state = dsi_7nm_pll_restore_state,
+ 		.set_continuous_clock = dsi_7nm_set_continuous_clock,
++		.ulps_enter = dsi_7nm_ulps_enter,
+ 		.ulps_exit = dsi_7nm_ulps_exit,
+ 	},
+ 	.min_pll_rate = 600000000UL,
