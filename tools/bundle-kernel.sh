@@ -67,7 +67,7 @@ unpack_bootimg --boot_img $old/vendor_boot.img --out vb >/dev/null
 bsdtar -xf $early -C early usr/lib/gts9p-early-boot
 e=early/usr/lib/gts9p-early-boot
 cp -a $e/vendor/. ov/
-for f in usr/bin/cryptsetup usr/bin/unl0kr usr/bin/udevadm lib/ld-linux-aarch64.so.1; do
+for f in usr/bin/cryptsetup usr/bin/unl0kr usr/bin/udevadm usr/bin/resize2fs usr/bin/gts9p-encrypt-root lib/ld-linux-aarch64.so.1; do
 	[ -e ov/$f ] || { echo "$early lacks $f" >&2; exit 1; }
 done
 lz4 -l -12 --favor-decSpeed -f -q $e/init-ramdisk.cpio ramdisk-init

@@ -3014,8 +3014,39 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       on the tablet: picture, touch through udev and libinput,
       cryptsetup with argon2id at 1 GiB, dm-crypt. What is NOT shown
       yet: a root partition that is itself a LUKS volume.
-    - Stage 1 (reading Samsung's trusted app for the Weaver questions)
-      was NOT done: the assistant's safeguards stopped that analysis.
+    - Encrypting the root partition in place (-4, 2026-12-29). The
+      release installer stays as it is; the partition is turned into a
+      LUKS2 volume at a start of the tablet instead, the same way for
+      a fresh install and for one in use: the file
+      `/var/lib/gts9p-arch/encrypt-root` asks for it, the early boot
+      asks for a new passphrase twice (empty: not now), then
+      `gts9p-encrypt-root` checks the file system, takes 32 MiB off
+      it, and `cryptsetup reencrypt --encrypt` does the rest with the
+      progress on the console; the volume is opened with discards
+      allowed, the file system grown again, the request removed.
+      Interrupted, it goes on at the next start after the passphrase.
+      The ramdisk got e2fsck, resize2fs and dumpe2fs for it (403
+      files, 31.7 MiB).
+      On the tablet, in the running system, on images in files and
+      with the ramdisk's own programs in a chroot, NOT yet in the
+      early boot and not on a partition: a 4 GiB file system with
+      1.5 GiB in it encrypted in one go (about 110 MiB/s through the
+      loop device; the partition reads 296 MB/s), 4096-byte sectors,
+      every file's checksum as before; killed after 14 s, refused a
+      wrong passphrase, repaired and resumed, checksums as before; a
+      mounted file system is refused. Encrypting while mounted also
+      works (first rehearsal) but is not used. The real root could
+      shrink to 22.8 GiB by resize2fs's estimate; it has to give up
+      32 MiB.
+      linux-gts9p 7.4.0-21 with -4 is installed (wrote `init_boot`
+      and `vendor_boot`). The test volume now holds an ext4 and stays
+      open at the next start (`early-unlock-test.keep`): that start
+      shows whether the system knows a volume opened in the early
+      boot, and whether console text reaches the panel. NOT started
+      with it yet.
+    - Stage 1 was not done by this assistant (its safeguards stopped
+      that analysis); the owner had it done elsewhere, the answers are
+      sections 8 and 9 of docs/ENCRYPTION-PIN-ANALYSIS.md.
   - Automatic brightness, a correction: "Plasma 6.8 has none" (entry of
     2026-12-27) was wrong. KWin 6.8.4 on the tablet reports "Automatic
     brightness: supported, disabled" for the built-in screen

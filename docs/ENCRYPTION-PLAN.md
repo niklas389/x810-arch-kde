@@ -116,9 +116,12 @@ The base for everything after, and the recovery path for good.
   `vendor_boot` (and `init_boot` if `init` changes): asked for each time.
 - Shown here: picture and touch before root, the ramdisk size `abl` takes,
   time added to the boot, the keyboard on this panel.
-- Then the installer: LUKS2 on the root partition, the recovery passphrase
-  set at install; a static `cryptsetup` for TWRP; swap, when `super` becomes
-  swap, with a fresh key each boot.
+- Then the root partition itself. Not in the installer: TWRP would need its
+  own `cryptsetup` and a way to type. The partition is encrypted in place
+  at a start of the tablet (`gts9p-encrypt-root` in the early boot, asked
+  for by `/var/lib/gts9p-arch/encrypt-root`), the same for a fresh install
+  and one in use; the passphrase chosen there is the recovery passphrase.
+  Swap, when `super` becomes swap, with a fresh key each boot.
 - This stage can be released alone (long passphrase at boot).
 
 **4. Weaver in the running system.** The first write-class commands.
@@ -182,6 +185,33 @@ Android's `vendor` partition inside the backup of `super`
    of the replies to `KV2_GET_INFO 0x2775` and `KV2_GET_APP_INFO 0x2778`:
    do they name the Weaver applet, its version or state? Those two may be
    sent today, so this would be the first fact from the tablet itself.
+
+## What the answers change (2026-12-29)
+
+The answers are sections 8 and 9 of docs/ENCRYPTION-PIN-ANALYSIS.md; they
+are the other session's reading of Samsung's files, not checked by me.
+
+- Stage 2 can go ahead once the rule allows its two commands:
+  `WEAVER_GET_CONFIG 0x2726` and `0x2730`, which is the global
+  longest-wait query and takes no slot and no key.
+- One UI used the **enhanced** pair (`0x2766`/`0x2767`) on this tablet,
+  never the legacy read and write. The legacy pair is what this plan builds
+  on (it needs neither SPU nor an authsecret nor files outside the
+  element), but nobody has seen it run here. So stage 4 begins with one
+  legacy write and read on a slot nothing depends on, and stops there if
+  that does not work as the parsers say.
+- Wrong guesses only lengthen the wait; nothing is erased by them, in the
+  trusted app or in Samsung's service.
+- Whether the element keeps its count across power-off and whether a
+  command without the key resets it is still only answered on the tablet
+  (stage 4), as before.
+- `KV2_GET_APP_INFO 0x2778`, on today's allowlist, selects the Weaver
+  applet and returns 256 bytes of its own. One question back before it is
+  used for that: its handler runs `grdg_iweaverInit`; is that what
+  `WEAVER_INIT` runs too (section 8.3 leaves open what that does in the
+  element), and does it write anything? Today no slot holds anything of
+  ours; later one will, and this command is allowed to anything that talks
+  to the trusted app.
 
 ## What I would decide now
 

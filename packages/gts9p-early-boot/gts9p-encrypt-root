@@ -1,0 +1,124 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: MIT
+#
+# Turn a partition with an ext4 file system into a LUKS2 volume that holds the
+# same file system, in place; or finish that after an interruption.
+#
+#   gts9p-encrypt-root encrypt DEVICE
+#   gts9p-encrypt-root resume DEVICE
+#
+# The passphrase is read from standard input, all of it but newlines at its
+# end.  DEVICE must not be mounted or open.  Progress goes to standard
+# output, what went wrong to standard error.
+#
+# encrypt: the file system is checked and made 32 MiB smaller, which is the
+# room cryptsetup needs for the header and for moving the data; then every
+# block of the partition is read, encrypted and written back.  cryptsetup
+# keeps a record of where it is in the header, so that a power cut loses
+# nothing: "resume" goes on from there.  Afterwards the volume is 16 MiB
+# smaller than the partition and the file system can grow by the other 16.
+#
+# Exit status
+#   0  DEVICE is a finished LUKS2 volume
+#   1  DEVICE is not a LUKS volume: nothing was encrypted
+#   2  the encryption has begun and is not finished; "resume" continues it
+#   3  resume: the passphrase is not the volume's
+set -u
+PATH=/bin:/usr/bin
+
+room=$((32 * 1024 * 1024))
+
+note() {
+	echo "$*"
+	echo "gts9p-encrypt-root: $*" >&2
+}
+
+[ $# = 2 ] && [ -b "$2" ] || { echo "usage: gts9p-encrypt-root encrypt|resume DEVICE" >&2; exit 1; }
+action=$1
+device=$2
+
+# All of standard input, to hand it to more than one cryptsetup.
+pass=$(cat)
+
+case "$action" in
+resume)
+	cryptsetup isLuks "$device" || { note "$device is not a LUKS volume"; exit 1; }
+	# After a stop in the middle of a step cryptsetup first puts that step
+	# right ("repair"), which also needs the passphrase.
+	try=1
+	while :; do
+		printf %s "$pass" | cryptsetup reencrypt --resume-only --batch-mode --key-file=- \
+			--progress-frequency 10 "$device"
+		rc=$?
+		case $rc in
+			0) note "the encryption of $device is finished"; exit 0 ;;
+			2) note "that passphrase is not the one of $device"; exit 3 ;;
+		esac
+		[ $try = 1 ] || break
+		try=2
+		note "putting the interrupted step right"
+		printf %s "$pass" | cryptsetup repair --batch-mode --key-file=- "$device"
+		rc=$?
+		case $rc in
+			0) ;;
+			2) note "that passphrase is not the one of $device"; exit 3 ;;
+			*) break ;;
+		esac
+	done
+	note "cryptsetup could not go on with $device (status $rc)"
+	exit 2 ;;
+encrypt) ;;
+*)
+	echo "usage: gts9p-encrypt-root encrypt|resume DEVICE" >&2
+	exit 1 ;;
+esac
+
+if cryptsetup isLuks "$device" 2>/dev/null; then
+	note "$device is a LUKS volume already"
+	exit 2
+fi
+if grep -q "^$device " /proc/mounts; then
+	note "$device is mounted"
+	exit 1
+fi
+head=$(dumpe2fs -h "$device" 2>/dev/null) || { note "$device has no ext4 file system"; exit 1; }
+block=$(echo "$head" | sed -n 's/^Block size: *//p')
+blocks=$(echo "$head" | sed -n 's/^Block count: *//p')
+bytes=$(blockdev --getsize64 "$device")
+case "$block:$blocks:$bytes" in
+	*[!0-9:]*|:*|*::*|*:) note "cannot read the sizes of $device"; exit 1 ;;
+esac
+[ $((bytes % 4096)) = 0 ] || { note "$device is not a whole number of 4096-byte sectors"; exit 1; }
+want=$(((bytes - room) / block))
+
+note "checking the file system"
+e2fsck -f -p "$device"
+rc=$?
+if [ $rc -gt 1 ]; then
+	note "e2fsck found errors it does not repair by itself (status $rc); not encrypting"
+	exit 1
+fi
+
+if [ "$blocks" -gt "$want" ]; then
+	note "making room: the file system gives up $(((blocks - want) * block / 1048576)) MiB"
+	if ! resize2fs "$device" "$want"; then
+		note "the file system cannot be made smaller; not encrypting"
+		exit 1
+	fi
+fi
+
+note "encrypting $((bytes / 1073741824)) GiB; do not switch off"
+printf %s "$pass" | cryptsetup reencrypt --encrypt --type luks2 --reduce-device-size 32M \
+	--sector-size 4096 --batch-mode --key-file=- --progress-frequency 10 "$device"
+rc=$?
+if [ $rc = 0 ]; then
+	note "the encryption of $device is finished"
+	exit 0
+fi
+if cryptsetup isLuks "$device" 2>/dev/null; then
+	note "cryptsetup stopped (status $rc); the encryption is not finished"
+	exit 2
+fi
+note "cryptsetup did not start (status $rc); nothing is encrypted"
+resize2fs "$device" >/dev/null 2>&1
+exit 1

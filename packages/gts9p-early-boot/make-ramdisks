@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: MIT
 """Make the two initial ramdisks of the Galaxy Tab S9+ from the system this runs in.
 
-    make-ramdisks INIT UNL0KR_CONF OUT
+    make-ramdisks INIT UNL0KR_CONF ENCRYPT_ROOT OUT
 
 OUT/init-ramdisk.cpio   init_boot's: INIT as /init, busybox, /dev/console.
-OUT/vendor/             vendor_boot's, as a tree: cryptsetup, dmsetup, unl0kr
-                        and udev with the libraries they are linked against,
-                        and the data files they read.
+OUT/vendor/             vendor_boot's, as a tree: cryptsetup, dmsetup, unl0kr,
+                        udev and the ext4 tools with the libraries they are
+                        linked against, the data files they read, and
+                        ENCRYPT_ROOT as /usr/bin/gts9p-encrypt-root.
 
 The bootloader hands both to the kernel one after the other, and the kernel
 unpacks them into the same root.  The programs are copied from this system
@@ -21,7 +22,9 @@ import shutil
 import struct
 import sys
 
-PROGRAMS = ['/usr/bin/cryptsetup', '/usr/bin/dmsetup', '/usr/bin/unl0kr', '/usr/bin/udevadm']
+PROGRAMS = ['/usr/bin/cryptsetup', '/usr/bin/dmsetup', '/usr/bin/unl0kr', '/usr/bin/udevadm',
+            # for encrypting a root partition in place: check, shrink, grow
+            '/usr/bin/e2fsck', '/usr/bin/resize2fs', '/usr/bin/dumpe2fs']
 # Loaded by name at run time, so no ELF file names them: glibc wants libgcc_s
 # when a thread is cancelled or exits.
 EXTRA_LIBRARIES = ['libgcc_s.so.1']
@@ -127,7 +130,7 @@ def cpio(entries):
     return bytes(out) + b'\0' * (-len(out) % 512)
 
 
-def main(init, conf, out):
+def main(init, conf, encrypt_root, out):
     vendor = os.path.join(out, 'vendor')
     if os.path.exists(vendor):
         sys.exit('%s exists already' % vendor)
@@ -139,6 +142,8 @@ def main(init, conf, out):
         os.chmod(place, 0o755 if os.access(source, os.X_OK) else 0o644)
     os.makedirs(os.path.join(vendor, 'etc'), exist_ok=True)
     shutil.copyfile(conf, os.path.join(vendor, 'etc/unl0kr.conf'))
+    shutil.copyfile(encrypt_root, os.path.join(vendor, 'usr/bin/gts9p-encrypt-root'))
+    os.chmod(os.path.join(vendor, 'usr/bin/gts9p-encrypt-root'), 0o755)
     for link, target in SYMLINKS.items():
         place = os.path.join(vendor, link)
         os.makedirs(os.path.dirname(place), exist_ok=True)
@@ -162,10 +167,10 @@ def main(init, conf, out):
         f.write(cpio(entries))
     size = sum(os.path.getsize(os.path.join(d, n)) for d, _, ns in os.walk(vendor) for n in ns
                if not os.path.islink(os.path.join(d, n)))
-    print('%d files, %.1f MiB in the vendor ramdisk' % (len(files) + 1, size / 2 ** 20))
+    print('%d files, %.1f MiB in the vendor ramdisk' % (len(files) + 2, size / 2 ** 20))
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 4:
+    if len(sys.argv) != 5:
         sys.exit(__doc__)
     main(*sys.argv[1:])

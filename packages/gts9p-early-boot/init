@@ -14,10 +14,19 @@
 # passphrase until one opens it.  A root file system that is found as it is
 # (root=LABEL=...) is mounted as before, and nothing else here runs.
 #
+# Encrypting: if the root file system is found as it is and has the file
+# /var/lib/gts9p-arch/encrypt-root, the keyboard asks for a new passphrase,
+# twice, and the partition is turned into a LUKS volume in place
+# (gts9p-encrypt-root) before the system starts from it.  An empty answer
+# leaves it for the next start.  Interrupted, it goes on at the next start,
+# after the passphrase.
+#
 # Self-test: if the root file system has /var/lib/gts9p-arch/early-unlock-test.luks
 # (a small LUKS volume in a file), the keyboard asks for its passphrase once
 # the root is mounted, twice at most and for 90 seconds each, and the
 # system starts whatever comes of it.  The kernel log says how it went.
+# With early-unlock-test.keep next to it the volume stays open, to see what
+# the system makes of a volume opened here.
 #
 # On failure it says why on the screen and the kernel log, then exits: init
 # exiting panics the kernel, and panic=10 on the command line reboots.
@@ -42,6 +51,12 @@ fail() {
 	say "$*"
 	say "rebooting in 10 seconds"
 	exit 1
+}
+
+# Text on the panel, for the minutes in which no keyboard is shown.
+show() {
+	log "$*"
+	echo "  $*" > /dev/tty0 2>/dev/null
 }
 
 root=
@@ -92,21 +107,55 @@ udev_stop() {
 	udevadm control --exit --timeout=10 2>/dev/null
 }
 
-# Ask for a passphrase on the screen and open a LUKS volume with it.
-#   ask_and_open DEVICE NAME MESSAGE [SECONDS]
-# The passphrase goes from the keyboard's output into cryptsetup and nowhere
-# else.  With SECONDS (the self-test), the keyboard is given up after that
-# time, says in the kernel log what it found, and the volume is opened for
-# reading only.
-ask_and_open() {
-	if [ -n "${4:-}" ]; then
-		timeout "$4" unl0kr -v -n -m "$3" 2>/dev/kmsg |
-			cryptsetup open --type luks2 --readonly --key-file=- "$1" "$2" 2>/dev/kmsg
-	else
-		unl0kr -n -m "$3" 2>/dev/kmsg |
-			cryptsetup open --type luks2 --key-file=- "$1" "$2" 2>/dev/kmsg
-	fi
+# The passphrase is kept in $pass from the keyboard's answer until the volume
+# is open, and handed to cryptsetup on its standard input (printf is the
+# shell's own, so it is in no command line).
+pass=
+ask() {
+	pass=$(unl0kr -n -m "$1" 2>/dev/kmsg)
 }
+
+#   open_volume DEVICE NAME [OPTION...]
+open_volume() {
+	local device=$1 name=$2
+	shift 2
+	printf %s "$pass" | cryptsetup open --type luks2 --key-file=- "$@" "$device" "$name" 2>/dev/kmsg
+}
+
+# The self-test's: the keyboard is given up after SECONDS, says in the kernel
+# log what it found, and the volume is opened for reading only.
+#   ask_and_open DEVICE NAME MESSAGE SECONDS
+ask_and_open() {
+	timeout "$4" unl0kr -v -n -m "$3" 2>/dev/kmsg |
+		cryptsetup open --type luks2 --readonly --key-file=- "$1" "$2" 2>/dev/kmsg
+}
+
+# The file system of a volume that was just encrypted takes the 16 MiB that
+# the encryption needed only while it ran.
+grow_root() {
+	e2fsck -f -p "$1" > /dev/kmsg 2>&1
+	[ $? -le 1 ] || fail "the file system on $1 has errors that need a person (e2fsck)"
+	resize2fs "$1" > /dev/kmsg 2>&1 || log "the file system on $1 was not grown"
+}
+
+# A new passphrase, typed twice alike, in $pass.  Fails on an empty answer.
+ask_new() {
+	local first message="Encrypt this tablet: choose a passphrase (leave empty for not now)"
+	while :; do
+		ask "$message"
+		[ -n "$pass" ] || return 1
+		if [ ${#pass} -lt 8 ]; then
+			message="At least 8 characters. Choose a passphrase (leave empty for not now)"
+			continue
+		fi
+		first=$pass
+		ask "Enter the same passphrase once more"
+		[ "$pass" = "$first" ] && return 0
+		message="The two were not the same. Choose a passphrase (leave empty for not now)"
+	done
+}
+
+encrypt_log=/run/gts9p-encrypt-root.log
 
 # UFS enumerates a few seconds into boot.
 device=
@@ -124,14 +173,34 @@ while [ $i -lt 300 ]; do
 	i=$((i + 1))
 done
 
+opened=
 if [ -z "$device" ] && [ -n "$luks" ]; then
 	log "$luks ($crypt) is a LUKS volume; asking for its passphrase"
 	udev_start || fail "udev did not start; cannot ask for the passphrase"
 	message="Enter the passphrase of this tablet"
-	until ask_and_open "$luks" root "$message"; do
+	resumed=
+	while :; do
+		ask "$message"
 		message="That did not open it. Enter the passphrase of this tablet"
+		[ -n "$pass" ] || continue
+		if cryptsetup luksDump "$luks" 2>/dev/null | grep -q online-reencrypt; then
+			show ""
+			show "Encrypting this tablet was interrupted and goes on now."
+			show "Do not switch it off."
+			show ""
+			printf %s "$pass" | gts9p-encrypt-root resume "$luks" > /dev/tty0 2>> "$encrypt_log"
+			case $? in
+				0) resumed=yes ;;
+				3) continue ;;
+				*) fail "the encryption of $luks could not be finished; see docs/ENCRYPTION-PLAN.md" ;;
+			esac
+		fi
+		open_volume "$luks" root --allow-discards && break
 	done
+	pass=
+	[ -z "$resumed" ] || grow_root /dev/mapper/root
 	udev_stop
+	opened=$luks
 	log "$luks is open"
 	i=0
 	while [ $i -lt 50 ]; do
@@ -147,6 +216,65 @@ fi
 mount -t "$fstype" -o ro "$device" /sysroot || fail "cannot mount $device ($root)"
 [ -x /sysroot/usr/lib/systemd/systemd ] || fail "$device has no /usr/lib/systemd/systemd"
 
+# Encrypting the root partition in place, if the system asked for it.
+marker=/sysroot/var/lib/gts9p-arch/encrypt-root
+if [ -z "$opened" ] && [ -f "$marker" ] && [ -x /usr/bin/gts9p-encrypt-root ] &&
+		[ "$device" = "$(find_device "$crypt")" ]; then
+	log "$device is to be encrypted; asking for a new passphrase"
+	if ! udev_start; then
+		log "udev did not start; not encrypting"
+	elif ! ask_new; then
+		log "no passphrase was given; not encrypting at this start"
+		udev_stop
+	else
+		umount /sysroot || fail "cannot unmount $device again"
+		show ""
+		show "Encrypting this tablet. This takes up to 40 minutes."
+		show "Do not switch it off; plugged in is best."
+		show ""
+		printf %s "$pass" | gts9p-encrypt-root encrypt "$device" > /dev/tty0 2>> "$encrypt_log"
+		rc=$?
+		log "gts9p-encrypt-root: status $rc"
+		if [ $rc = 2 ]; then
+			printf %s "$pass" | gts9p-encrypt-root resume "$device" > /dev/tty0 2>> "$encrypt_log" ||
+				fail "the encryption of $device stopped; it goes on at the next start"
+			rc=0
+		fi
+		if [ $rc = 0 ]; then
+			open_volume "$device" root --allow-discards || fail "the encrypted $device does not open"
+			grow_root /dev/mapper/root
+			opened=$device
+			device=$(find_device "$root")
+			[ -n "$device" ] || fail "the encrypted volume has no root $root"
+			show "Done. Starting the system."
+		else
+			show "Not encrypted: $(tail -n 1 "$encrypt_log" 2>/dev/null)"
+			show "Starting the system as it was."
+			sleep 5
+		fi
+		pass=
+		udev_stop
+		mount -t "$fstype" -o ro "$device" /sysroot || fail "cannot mount $device ($root)"
+		# Said once: the request is taken back, with what happened next to it.
+		if mount -o remount,rw /sysroot; then
+			if [ -n "$opened" ]; then
+				rm -f "$marker"
+				cp "$encrypt_log" "$marker.log"
+			else
+				mv "$marker" "$marker.failed"
+				cp "$encrypt_log" "$marker.failed"
+			fi
+			mount -o remount,ro /sysroot
+		fi
+	fi
+fi
+# After an interruption the request is still there, inside the volume.
+if [ -n "$opened" ] && [ -f "$marker" ] && mount -o remount,rw /sysroot; then
+	rm -f "$marker"
+	[ ! -f "$encrypt_log" ] || cp "$encrypt_log" "$marker.log"
+	mount -o remount,ro /sysroot
+fi
+
 # The self-test.  Nothing in it may keep the system from starting.
 selftest=/sysroot/var/lib/gts9p-arch/early-unlock-test.luks
 if [ -f "$selftest" ] && [ -x /usr/bin/cryptsetup ] && [ -x /usr/bin/unl0kr ]; then
@@ -158,7 +286,15 @@ if [ -f "$selftest" ] && [ -x /usr/bin/cryptsetup ] && [ -x /usr/bin/unl0kr ]; t
 		while [ $try -le 2 ]; do
 			if ask_and_open "$loop" gts9p-selftest "$message" 90; then
 				log "self-test: opened at try $try"
-				cryptsetup close gts9p-selftest 2>/dev/kmsg
+				show ""
+				show "Self-test: opened. This text tests the console; the system starts in 5 seconds."
+				sleep 5
+				if [ -f "${selftest%.luks}.keep" ]; then
+					log "self-test: the volume stays open"
+					loop=
+				else
+					cryptsetup close gts9p-selftest 2>/dev/kmsg
+				fi
 				break
 			fi
 			log "self-test: try $try did not open it"
@@ -169,7 +305,7 @@ if [ -f "$selftest" ] && [ -x /usr/bin/cryptsetup ] && [ -x /usr/bin/unl0kr ]; t
 	else
 		log "self-test: could not be set up"
 	fi
-	losetup -d "$loop" 2>/dev/null
+	[ -z "$loop" ] || losetup -d "$loop" 2>/dev/null
 	log "self-test: done"
 fi
 
