@@ -560,6 +560,18 @@ Two things in the new text that the tablet's records do not bear out:
   made it on this tablet, or its reset removed just that one, is not
   known.
 
+(Both were corrected in the documents of 13:04: the read's three messages
+are now named, select of the credential applet, a nonce, the request for
+record 8; and the store is called intact but for record 8.)
+
+What of this is measured and what is read from the code: the tablet's log
+shows that the read asks the element for a credential, is told `6A83`
+(not found) and stops, and that the write stops with "Something wrong"
+without a message. That the credential is number 8, that the states come
+from it, and that read and write would work once it exists, is the other
+session's reading of the trusted app; the log names no number, and nobody
+has seen these commands work on this tablet.
+
 **The guide's three ways on (5.1), as I see them.**
 
 1. Start One UI once so that it makes the record again. One UI is gone:
