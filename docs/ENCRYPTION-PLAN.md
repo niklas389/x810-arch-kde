@@ -200,6 +200,12 @@ are the other session's reading of Samsung's files, not checked by me.
   element), but nobody has seen it run here. So stage 4 begins with one
   legacy write and read on a slot nothing depends on, and stops there if
   that does not work as the parsers say.
+  A second question back, because this tablet did migrate under One UI:
+  what do `WEAVER_MIGRATION 0x2768` and `SET_MIGRATED 0x2769` leave behind,
+  and where (trusted app, element, or only hermesd's flag files)? Does the
+  legacy read or write check it, or act differently on a slot that holds an
+  enhanced value? If legacy is closed after migration, this plan's stages
+  4 to 6 have to be built on the enhanced pair, with all it needs.
 - Wrong guesses only lengthen the wait; nothing is erased by them, in the
   trusted app or in Samsung's service.
 - Whether the element keeps its count across power-off and whether a
