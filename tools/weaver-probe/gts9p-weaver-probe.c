@@ -554,8 +554,8 @@ main (int argc, char **argv)
        * as an early boot would have it.  Only when asked to, with the
        * directory of the tablet's own signed files; loading is the app
        * loader's business (load_ta() of el721-qtee.c) and sends the trusted
-       * app nothing.  Whether it stays loaded after this program ends is
-       * not seen yet. */
+       * app nothing.  It is unloaded when this program ends (seen on the
+       * tablet: the next run had to load it again). */
       const char *directory = g_getenv ("WEAVER_HWVAULT_DIR");
 
       if (!directory || !*directory)
