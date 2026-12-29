@@ -21,7 +21,7 @@ from tests.fake_tablet import (FakeBoot, FakeFingerprintManager, FakeHardwareCli
                                FakeTablet, application, pause, sensor_stream, settle, wait_for,
                                wait_until)
 from tests import upstream_source
-from tests.test_display import FakeBrightness, FakeColour
+from tests.test_display import FakeBrightness, FakeColour, FakeRefresh
 from tests.test_hardware import DOCKED
 from tests.test_system import FakeTorchService
 
@@ -219,8 +219,9 @@ class Window(unittest.TestCase):
         cls.sensors = SensorsBridge(app, stream=sensor_stream, light=FakeLight)
         cls.pen = PenBridge(hardware, settings, app)
         cls.brightness = FakeBrightness()
+        cls.refresh = FakeRefresh()
         cls.display = DisplayBridge(app, privileged=cls.tablet.privileged, colour=FakeColour(),
-                                    brightness=cls.brightness)
+                                    brightness=cls.brightness, refresh=cls.refresh)
         main.register({
             "App": cls.app_bridge,
             "Preferences": SettingsBridge(settings, app),
@@ -463,6 +464,15 @@ class Window(unittest.TestCase):
         self.assertEqual(self.brightness.factor, 1.0)
         self.assertTrue(self.shown("Nothing learned: the built-in levels are in use."))
         self.assertFalse(self.control("Forget the learned brightness").property("enabled"))
+        self.assert_no_messages()
+
+    def test_the_power_saving_refresh_rate_is_a_switch(self):
+        self.show("display")
+        self.tap(self.control("Power-saving 60 Hz"))
+        self.assertTrue(self.refresh.on)
+        self.assertTrue(self.display.savingRefresh)
+        self.tap(self.control("Power-saving 60 Hz"))
+        self.assertFalse(self.refresh.on)
         self.assert_no_messages()
 
     def test_double_tap_to_wake_is_with_the_touchscreen(self):

@@ -85,7 +85,7 @@ pages say so when it does not run, and what does not work without it.
 | S Pen | Picture and state of the pen, its information and battery, touch rejection and digitizer switches, remote features and mode, an action for the button and each air gesture, pointer mode, and a box to try the pen in (pressure, tilt, button) |
 | Cover keyboard | The connected cover, the compatible covers, "Forget" for a remembered cover, an action for every special key, "Restore defaults" |
 | Sound & vibration | Equalizer presets and bands, speaker protection status, vibration for notifications |
-| Display & touch | Automatic brightness (`gts9p-auto-brightness`) and forgetting the level it learned from brightness set by hand, screen colours (Vivid or Natural, with `gts9p-display-calibration`), increased touch sensitivity, double tap to wake. Not a page of upstream's: upstream has touch sensitivity on System and double tap on Battery |
+| Display & touch | Automatic brightness (`gts9p-auto-brightness`) and forgetting the level it learned from brightness set by hand, the refresh rate (120 Hz, or 60 Hz in the panel's power-saving drive, a mode KWin is asked for through `kscreen-doctor`), screen colours (Vivid or Natural, with `gts9p-display-calibration`), increased touch sensitivity, double tap to wake. Not a page of upstream's: upstream has touch sensitivity on System and double tap on Battery |
 | System | Torch and its brightness, an action for a double press and a hold of each hardware button, USB data |
 | Dualboot | The saved systems with "On next restart" / "Restart now" / "Keep this system", the storage shares, restart into recovery or Download mode, switching without the password, factory reset |
 | Fingerprint | The fingers fprintd has, adding one (it becomes "Fingerprint N"; progress, cancel), an optional name of one's own for each, testing, deleting, the diagnostics log, the overlay switch |
@@ -195,7 +195,7 @@ replaced here.
 | The service's default key actions | `org.gnome.Settings.desktop`, `org.gnome.Nautilus.desktop`, upstream's own desktop entry | The defaults of Settings and Fn + F1 name applications the image does not have, and the Galaxy AI key opens the GTK window; choose others on the Cover keyboard page |
 | The service's notification vibration | `eavesdrop='true'` on `org.freedesktop.Notifications` | dbus-broker, Arch's bus, does not deliver eavesdropped calls: probably no vibration |
 | `galaxy-companion-factory-reset` | `/usr/libexec/gnome-initial-setup` | Refuses to schedule a reset; the row is hidden |
-| `idle_refresh.py`, `galaxy-companion-idle-refresh` (1.1.0): 30 Hz while the screen is idle | `org.gnome.Mutter.IdleMonitor`, `org.gnome.Mutter.DisplayConfig`, `org.gnome.SessionManager` | Not ported; the Arch package leaves the service out. The kernel side (`msm.seamless_refresh`) is there, and KWin switches between the panel's refresh rates itself |
+| `idle_refresh.py`, `galaxy-companion-idle-refresh` (1.1.0): 30 Hz while the screen is idle | `org.gnome.Mutter.IdleMonitor`, `org.gnome.Mutter.DisplayConfig`, `org.gnome.SessionManager` | Not ported: a switch for 60 Hz on Display & touch in its place; the Arch package leaves the service out. The kernel side (`msm.seamless_refresh`) is there, and KWin switches between the panel's refresh rates itself |
 | The session service's slower poll with the display off (1.1.0) | `org.gnome.Mutter.DisplayConfig` `PowerSaveMode` | Stays at once a second on Plasma |
 
 ## Tests

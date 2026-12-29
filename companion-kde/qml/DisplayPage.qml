@@ -45,6 +45,24 @@ FormCard.FormCardPage {
     }
 
     FormCard.FormHeader {
+        visible: Display.features.refreshRate
+        title: "Refresh rate"
+    }
+
+    FormCard.FormCard {
+        visible: Display.features.refreshRate
+
+        FormCard.FormSwitchDelegate {
+            icon.name: "battery-profile-powersave-symbolic"
+            text: "Power-saving 60 Hz"
+            description: "The built-in screen at 60 Hz in place of 120 Hz. "
+                + "The tablet draws about 0.6 W less; motion is less smooth."
+            checked: Display.savingRefresh
+            onToggled: Display.setSavingRefresh(checked)
+        }
+    }
+
+    FormCard.FormHeader {
         visible: Display.features.displayColour
         title: "Screen colours"
     }

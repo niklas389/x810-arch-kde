@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""Display & touch: automatic brightness and the screen's colours, which
-upstream does not have, and upstream's touch sensitivity (the System page of
+"""Display & touch: automatic brightness, the screen's refresh rate and its
+colours, which upstream does not have, and upstream's touch sensitivity (the System page of
 its window.py).  Double tap to wake, on the same page, is the Battery
 bridge's: upstream keeps it with the charge settings."""
 from PySide6.QtCore import Property, QObject, Signal, Slot
@@ -9,6 +9,7 @@ from galaxy_companion import double_tap, touch_sensitivity
 
 from .auto_brightness import AutoBrightness
 from .display_colour import DisplayColour
+from .display_refresh import DisplayRefresh
 from .helper import Refused, run_privileged
 
 # Upstream's battery helper keeps this choice too and applies it at boot.
@@ -17,12 +18,13 @@ TOUCH_HELPER = "/usr/libexec/galaxy-companion-charge-limit"
 NO_FACTOR = 0.02
 
 
-def available(colour=None, brightness=None):
+def available(colour=None, brightness=None, refresh=None):
     """Whether the page has anything to show."""
     colour = colour if colour is not None else DisplayColour()
     brightness = brightness if brightness is not None else AutoBrightness()
+    refresh = refresh if refresh is not None else DisplayRefresh()
     return (touch_sensitivity.available() or double_tap.available()
-            or colour.available() or brightness.available())
+            or colour.available() or brightness.available() or refresh.available())
 
 
 def learned_text(gain):
@@ -39,9 +41,11 @@ class DisplayBridge(QObject):
     touchSensitivityChanged = Signal()
     displayColourChanged = Signal()
     autoBrightnessChanged = Signal()
+    refreshChanged = Signal()
     changeFailed = Signal(str)
 
-    def __init__(self, parent=None, privileged=run_privileged, colour=None, brightness=None):
+    def __init__(self, parent=None, privileged=run_privileged, colour=None, brightness=None,
+                 refresh=None):
         super().__init__(parent)
         self._privileged = privileged
         self._colour = colour if colour is not None else DisplayColour()
@@ -49,9 +53,12 @@ class DisplayBridge(QObject):
         self._brightness = brightness if brightness is not None else AutoBrightness()
         self._auto_brightness = False
         self._gain = 1.0
+        self._refresh = refresh if refresh is not None else DisplayRefresh()
+        self._saving = False
         self._features = {"touchSensitivity": touch_sensitivity.available(),
                           "displayColour": self._colour.available(),
-                          "autoBrightness": self._brightness.available()}
+                          "autoBrightness": self._brightness.available(),
+                          "refreshRate": self._refresh.available()}
         self._touch = {"enabled": touch_sensitivity.available() and touch_sensitivity.enabled(),
                        "busy": False}
 
@@ -74,6 +81,9 @@ class DisplayBridge(QObject):
             self.displayColourChanged.emit()
         if self._features["autoBrightness"]:
             self._read_brightness()
+        if self._features["refreshRate"]:
+            self._saving = self._refresh.saving()
+            self.refreshChanged.emit()
 
     def _read_brightness(self):
         self._auto_brightness = self._brightness.enabled()
@@ -110,6 +120,22 @@ class DisplayBridge(QObject):
             return
         reason = self._brightness.reset()
         self._read_brightness()
+        if reason is not None:
+            self.changeFailed.emit(reason)
+
+    @Property(bool, notify=refreshChanged)
+    def savingRefresh(self):
+        """60 Hz, in the panel's slower drive, in place of 120 Hz."""
+        return self._saving
+
+    @Slot(bool)
+    def setSavingRefresh(self, wanted):
+        if not self._features["refreshRate"] or wanted == self._saving:
+            return
+        reason = self._refresh.set_saving(wanted)
+        # Whatever happened: show what KWin has now.
+        self._saving = self._refresh.saving()
+        self.refreshChanged.emit()
         if reason is not None:
             self.changeFailed.emit(reason)
 
