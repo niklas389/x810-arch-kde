@@ -3194,8 +3194,40 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       screen's check at 16:22 matched it (`verify result=0`, one
       candidate). Seen in fprintd's log; the unlock itself the owner
       saw. Not yet repeated after a further restart.
-      NOT yet seen: what a wrong key costs; whether `WEAVER_UPDATE`
-      clears a wait; which result item counts failures.
+      Wrong keys (owner's yes: up to 10 wrong reads or a wait over
+      five minutes, one right read in between, one `WEAVER_UPDATE`
+      with a wait pending; 16:22 to 16:24, each read a run of its own
+      with the rail cycled; logs `s4-1622*` to `s4-1624*`):
+      - `0x010000CB` is the count of failures, `0x010000CD` the
+        result: 0 right key, 2 wrong key, 3 throttled.
+      - Wrong read: count 1. Right read after it: value EQUAL, count
+        0. Wrong reads again: count 1, 2, 3, 4, each with wait 0; the
+        fifth in a row: result 3, **wait 54000**. Six wrong reads in
+        all.
+      - `WEAVER_UPDATE` with the wait pending: status 0, one message
+        to the element, and **the wait stays** (53950 before, 53850
+        at the next run's query). The query in the same run right
+        after the update failed inside the trusted app (the element
+        answered `6986`) and reported 0; that 0 is not a wait.
+      - The wait does not run down with the clock: 54000, 53950,
+        53950, 53850, 53800 over about 45 s, 50 to 100 less per run.
+        Each run has the element in a session for well under a
+        second, so it seems to count only then. Switching the
+        element's power off and on (every run) does not clear it.
+      - While a wait is pending and has been queried, the trusted
+        app keeps a "throttled" flag in memory, closes its connection
+        to the element after every command, and `KV2_DEINIT` then
+        answers status `0xffffffff` (its close fails, already
+        closed). `WEAVER_UPDATE` clears the flag, a query sets it
+        again.
+      Left on the tablet: a wait of about 53800 pending and a count
+      of 5 on slot 15 (whether the wait holds the other slots too is
+      not known); the trusted app's "throttled" flag set until the
+      next start. 0 failed units, no kernel message, fingerprint
+      service active.
+      NOT yet seen: how the wait is run down here (a session kept
+      open?), the waits after the first, a read while a wait is
+      pending, the fingerprint in this state.
     - Stage 1 was not done by this assistant (its safeguards stopped
       that analysis); the owner had it done elsewhere, the answers are
       sections 8 and 9 of docs/ENCRYPTION-PIN-ANALYSIS.md.

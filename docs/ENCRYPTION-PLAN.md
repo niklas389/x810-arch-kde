@@ -729,6 +729,35 @@ b. Wrong keys on slot 15: the wait after each, whether a right read
    call.
 c. With a wait pending: `WEAVER_UPDATE`, then the wait again (point 5).
 
+**Wrong keys, 2026-12-29, 16:22 (b and c above; details in STATUS).**
+
+- The count is item `0x010000CB`, the result `0x010000CD` (0, 2 wrong
+  key, 3 throttled). Point 6.
+- A right read clears the count. Five wrong reads in a row bring a wait
+  of 54000 (milliseconds by the guide). Point 4, first level only.
+- `WEAVER_UPDATE` does not clear the wait. Point 5: the limit cannot be
+  talked away with that command.
+- The wait does not run down by the clock here. It lost 50 to 100 per
+  run, and a run has the element in a session for a fraction of a second:
+  it seems to count only while a session is open. Good against someone
+  who cuts the power between guesses (the power was cut in every run and
+  the wait stayed). But it means our boot code must keep the session open
+  for the whole wait, or a user who mistypes five times never gets
+  another try without the recovery passphrase.
+
+What this is worth, if the waits do not grow: five guesses in 54 s is a
+six-digit PIN's whole space in about 125 days of running the tablet, an
+eight-digit one's in about 34 years. Whether the waits grow with the
+count is the next thing to see.
+
+Next, each needing the owner's yes: a mode of the tool that keeps one
+session open and asks for the wait every few seconds until it is 0 (the
+read-only query only, no new command), then a right read; then the
+remaining four wrong reads of the ten, each waited out the same way, to
+see the waits after the first. A slot or the applet stays throttled
+meanwhile; the lock screen's fingerprint check is held off while a
+session is open.
+
 **Where the two documents and this project's rules disagree** (written against the
 earlier versions of the two documents; the rules in
 CLAUDE.md are the owner's and stand; the documents are the other session's):
