@@ -13,7 +13,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 UPSTREAM=${UPSTREAM:?set UPSTREAM to the patched tree of a gts9p-fingerprint build}
-QTEE=${QTEE:?set QTEE to that build's qtee prefix}
+QTEE=${QTEE:?set QTEE to the qtee prefix of that build}
 pkg=$here/../../packages/gts9p-fingerprint
 CC=${CC:-gcc}
 
