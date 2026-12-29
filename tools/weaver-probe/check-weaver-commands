@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: MIT
-"""Fail unless the Weaver tool can only send the commands of its allowlist.
+"""Fail unless the Weaver tool can only send what the Weaver rule allows.
 
 The HwVault trusted app takes commands 0x27xx. Among them are the ones that
 write or delete Weaver slots, credentials, or lock the secure element's key
@@ -8,10 +8,16 @@ material for good (docs/FINGERPRINT-TODO.md). The Weaver tool has a list of
 its own, apart from the fingerprint driver's (CLAUDE.md, "Weaver"). This
 checks, before anything is compiled:
 
-  * no number in the command range appears in the tool except that list;
-  * weaver_send() refuses other commands before it invokes the trusted app;
-  * weaver_send() is the only place in the tool that sends to it, and the
-    tool does not use the driver's sender hwvault_send().
+  * no number in the command range appears in the tool except that list,
+    and the names of the listed commands stand for their own numbers;
+  * weaver_send() asks weaver_request_allowed() before it invokes the
+    trusted app, and that refuses commands off the list, a read or a write
+    without exactly one slot item naming slot 14 or 15, and an update
+    unless a wait is pending;
+  * "a wait is pending" is set in one place only, in weaver_send(), after
+    an answer;
+  * weaver_send() is the only place in the tool that sends to the trusted
+    app, and the tool does not use the driver's sender hwvault_send().
 
 usage: check-weaver-commands gts9p-weaver-probe.c [MORE.c|.h ...]
 """
@@ -21,17 +27,32 @@ from pathlib import Path
 
 ALLOWED = {
     0x2726: 'WEAVER_GET_CONFIG',
+    0x2727: 'WEAVER_READ',
+    0x2728: 'WEAVER_WRITE',
+    0x2729: 'WEAVER_UPDATE',
     0x2730: 'WEAVER_GET_THROTTLE_TIME',
     0x2778: 'KV2_GET_APP_INFO',
     0x277b: 'KV2_INIT',
     0x277c: 'KV2_DEINIT',
 }
+SLOTS = {14, 15}
 RANGE = range(0x2700, 0x2800)
 NUMBER = re.compile(r'\b(0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*\b')
 COMMENT = re.compile(r'/\*.*?\*/|//[^\n]*', re.S)
 STRING = re.compile(r'"(?:\\.|[^"\\])*"')
-GUARD = re.compile(r'weaver_send \([^{]*\{.*?weaver_command_allowed \(get_u32 \(request, 0\)\).*?'
+GUARD = re.compile(r'weaver_send \([^{]*\{.*?'
+                   r'if \(!weaver_request_allowed \(request, request_size\)\)\s*\{.*?'
                    r'return FALSE;.*?qcomtee_object_invoke', re.S)
+REQUEST = (
+    (r'command = get_u32 \(request, 0\);\s*if \(!weaver_command_allowed \(command\)\)\s*return FALSE;',
+     'does not refuse commands off the list'),
+    (r'case WEAVER_READ:\s*case WEAVER_WRITE:.*?if \(tag == HV_TAG_WEAVER_SLOT_ID\)\s*\{\s*'
+     r'if \(!weaver_slot_allowed \(v\)\)\s*return FALSE;\s*slots\+\+;.*?'
+     r'return off == request_size && slots == 1;',
+     'does not hold a read or a write to one allowed slot'),
+    (r'case WEAVER_UPDATE:\s*return request_size == 8 && wait_pending;',
+     'does not hold an update to a pending wait'),
+)
 
 
 def code(text):
@@ -39,6 +60,12 @@ def code(text):
     def blank(match):
         return re.sub(r'[^\n]', ' ', match.group())
     return STRING.sub(blank, COMMENT.sub(blank, text))
+
+
+def body(text, head):
+    """The body of the function whose definition starts with head."""
+    match = re.search(re.escape(head) + r'[^;{]*\{(.*?)\n\}', text, re.S)
+    return match.group(1) if match else ''
 
 
 def main(paths):
@@ -56,13 +83,33 @@ def main(paths):
     if tool is None:
         errors.append('gts9p-weaver-probe.c was not given')
     else:
+        for value, name in ALLOWED.items():
+            defined = re.findall(rf'#define {name} (\S+)', tool)
+            if len(defined) != 1 or int(defined[0].rstrip('uUlL'), 0) != value:
+                errors.append(f'{name} is not defined once as {value:#x}')
         if not GUARD.search(tool):
-            errors.append('weaver_send() does not check the allowlist before it '
+            errors.append('weaver_send() does not ask weaver_request_allowed() before it '
                           'invokes the trusted app')
-        table = re.search(r'weaver_command_allowed \(guint32 command\)\s*\{(.*?)\n\}', tool, re.S)
-        cases = {int(c, 16) for c in re.findall(r'case (0x[0-9a-fA-F]+)U?:', table.group(1))} if table else set()
+        cases = {int(c, 16) for c in re.findall(
+            r'case (0x[0-9a-fA-F]+)U?:', body(tool, 'weaver_command_allowed (guint32 command)'))}
         if cases != set(ALLOWED):
             errors.append('the allowlist in weaver_command_allowed() differs from this check')
+        slots = {int(c) for c in re.findall(
+            r'case ([0-9]+)U?:', body(tool, 'weaver_slot_allowed (guint32 slot)'))}
+        if slots != SLOTS:
+            errors.append('the slots in weaver_slot_allowed() differ from this check')
+        request = body(tool, 'weaver_request_allowed (const guint8 *request')
+        for pattern, what in REQUEST:
+            if not re.search(pattern, request, re.S):
+                errors.append(f'weaver_request_allowed() {what}')
+        sets = [m.start() for m in re.finditer(r'\bwait_pending\s*(?:[-+|&^]?=)(?!=)', tool)]
+        send = re.search(r'\nweaver_send \(.*?qcomtee_object_invoke(.*?)\n\}', tool, re.S)
+        if len(sets) != 1 or not send or not (send.start(1) < sets[0] < send.end(1)):
+            errors.append('"a wait is pending" is not set in weaver_send() alone, after the answer')
+        elif not re.search(r'if \(answer_has_wait \(output\)\)\s*wait_pending = TRUE;', send.group(1)):
+            errors.append('"a wait is pending" is set without an answer that carries a wait')
+        if re.search(r'(?<!&)&\s*wait_pending|\bwait_pending\s*(?:\+\+|--)|(?:\+\+|--)\s*wait_pending', tool):
+            errors.append('"a wait is pending" is changed or handed out by its address')
         if len(re.findall(r'qcomtee_object_invoke\s*\(', tool)) != 1:
             errors.append('the tool invokes the trusted app in more or fewer places than weaver_send()')
         if re.search(r'\bhwvault_send\s*\(', tool):
@@ -70,7 +117,7 @@ def main(paths):
     for error in errors:
         print(f'check-weaver-commands: {error}', file=sys.stderr)
     if not errors:
-        print(f'check-weaver-commands: {len(paths)} file(s), only the Weaver allowlist')
+        print(f'check-weaver-commands: {len(paths)} file(s), only what the Weaver rule allows')
     return 1 if errors else 0
 
 

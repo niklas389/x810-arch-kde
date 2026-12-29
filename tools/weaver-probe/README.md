@@ -1,23 +1,33 @@
-# Weaver: read-only questions to the secure element
+# Weaver: questions to the secure element, and the slot tests
 
-`gts9p-weaver-probe` asks the Weaver applet of the K250A secure element two
-things, through the HwVault trusted app: how many slots it has and how long
-keys and values are, and the longest wait it imposes after wrong guesses.
-Stage 2 of `docs/ENCRYPTION-PLAN.md`; the layouts are from sections 8 and 11
-of `docs/ENCRYPTION-PIN-ANALYSIS.md`.
+`gts9p-weaver-probe` talks to the Weaver applet of the K250A secure element
+through the HwVault trusted app. Stages 2 and 4 of `docs/ENCRYPTION-PLAN.md`;
+the layouts are from sections 8, 11 and 13 of
+`docs/ENCRYPTION-PIN-ANALYSIS.md`.
 
 | Command | ID | |
 |---|---|---|
 | `KV2_INIT` | `0x277b` | the trusted app's session with the element |
 | `KV2_GET_APP_INFO` | `0x2778` | only with `select`: channel 1, type 0; selects the applet |
 | `WEAVER_GET_CONFIG` | `0x2726` | slots, key size, value size |
-| `WEAVER_GET_THROTTLE_TIME` | `0x2730` | the longest wait; no slot, no key |
+| `WEAVER_GET_THROTTLE_TIME` | `0x2730` | the wait pending now; no slot, no key |
 | `KV2_DEINIT` | `0x277c` | ends the session |
+| `WEAVER_WRITE` | `0x2728` | slots 15 and 14 only; overwrites, needs no key |
+| `WEAVER_READ` | `0x2727` | slots 15 and 14 only; a wrong key is a counted guess |
+| `WEAVER_UPDATE` | `0x2729` | only after the same run saw a wait pending |
 
-That is its whole allowlist (`CLAUDE.md`, "Weaver"). It reads no slot, writes
-none and sends no key. `weaver_send()` refuses every other command, and
-`check-weaver-commands` refuses to let anything else be compiled. The
-fingerprint driver's allowlist is a different one and is not touched.
+That is its whole allowlist (`CLAUDE.md`, "Weaver"). `weaver_send()` refuses
+everything else, `check-weaver-commands` refuses to let anything else be
+compiled, and `test-guard` tries the guard with every command and many slots
+before the tool is linked. The fingerprint driver's allowlist is a different
+one and is not touched.
+
+Modes: none (config and wait), `select`, `throttle` (the wait only),
+`write SLOT KEYFILE VALUEFILE`, `read SLOT KEYFILE [VALUEFILE]` (then the
+wait), `write-read ...`, `update` (wait, update, wait). The files hold 1 to
+32 raw bytes; a value read is compared with VALUEFILE and never printed. Each
+answer ends with the number of messages the trusted app's log shows going to
+the element: a read can be answered from the trusted app's memory.
 
 Build: `UPSTREAM=... QTEE=... ./build.sh`, with the tree of a
 `gts9p-fingerprint` package build (see the script).
@@ -29,5 +39,4 @@ Run, on the tablet, as root, with the owner's yes each time:
   unmask afterwards);
 - the element takes one `KV2_INIT` per power-on: `modprobe -r
   gts9p_k250a_power`, `modprobe gts9p_k250a_power` right before;
-- `gts9p-weaver-probe`, and only if the applet says that none is selected,
-  once more (after another rail cycle) as `gts9p-weaver-probe select`.
+- one mode per run.

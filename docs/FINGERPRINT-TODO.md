@@ -41,10 +41,13 @@ decompiled — do not send it until confirmed.
 **The Weaver tool has a list of its own** (owner, 2026-12-29; the rule is in
 `CLAUDE.md`, "Weaver"). `tools/weaver-probe` alone may also send
 `WEAVER_GET_CONFIG` (`0x2726`) and `WEAVER_GET_THROTTLE_TIME` (`0x2730`), both
-read-only (handlers read in `docs/ENCRYPTION-PIN-ANALYSIS.md`, sections 8 and
-11). They are not in the table above: the driver, the secure owner and the
-fingerprint probe still refuse them. That tool has its own sender
-(`weaver_send()`) and its own check (`tools/weaver-probe/check-weaver-commands`).
+read-only, and for the slot tests of `docs/ENCRYPTION-PLAN.md`, stage 4:
+`WEAVER_WRITE` (`0x2728`) and `WEAVER_READ` (`0x2727`) for slots 15 and 14
+only, and `WEAVER_UPDATE` (`0x2729`) only while a wait is pending. For
+everything else in this file these stay what the tables say: the driver, the
+secure owner and the fingerprint probe refuse them. That tool has its own
+sender (`weaver_send()`) and its own check
+(`tools/weaver-probe/check-weaver-commands`).
 
 **Enforced twice**, so that a mistake cannot reach TrustZone:
 
