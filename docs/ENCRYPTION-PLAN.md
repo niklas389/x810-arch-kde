@@ -1,0 +1,159 @@
+# Encrypted system with a PIN at boot: review and plan
+
+2026-12-29. A review of docs/ENCRYPTION-PIN-ANALYSIS.md and
+docs/ENCRYPTION-PIN-BUILD.md (another session's laptop analysis) against this
+repository, and a plan in stages. Nothing here has been built or run; nothing
+was sent to the tablet's secure element. Every stage that touches the tablet
+names what the owner has to allow first.
+
+The aim: the whole system encrypted, opened at boot with a short PIN on the
+screen, wrong guesses limited by the secure element (Weaver), as Android does
+it; a long recovery passphrase as the second key.
+
+## Review: what holds
+
+- The order of the tiers, and that a key the hardware releases by itself is
+  worth nothing on an unlocked tablet.
+- A short PIN is only safe with a limit on guesses that the thief cannot
+  reset, and the secure element is the only place for one here.
+- The recovery passphrase comes first, is tested, and is never left out.
+- The limit of all of it: someone who has the tablet twice can change `boot`
+  or `vendor_boot` in between and catch the PIN. It protects a tablet that is
+  lost or stolen while off. A sleeping tablet has its key in memory.
+
+## Review: what is different from the documents
+
+1. **No helper partition is needed.** `init_boot` is 8 MiB, but `vendor_boot`
+   is 96 MiB with 0.3 MiB used, and its ramdisk already reaches the kernel
+   together with `init_boot`'s (the Bluetooth firmware travels that way). The
+   early-boot programs can go there. Not known: how large a ramdisk `abl`
+   accepts; to be tried with a padded one.
+2. **Touch and panel need no modules.** `TOUCHSCREEN_STM_FTS1BA90A`, the pen
+   and the panel driver are built in, as are `DRM_SIMPLEDRM` and the
+   bootloader's framebuffer. Only the TEE side is modules (`qcomtee`,
+   `qcom_spss`, `spss_utils`).
+3. **The 32 s are ours.** The secure transport is ready 32 s after boot
+   because our timer starts it at 25 s (STATUS, 2026-12-25); the bring-up
+   itself took about 6 s. How long it takes from an initial ramdisk is not
+   known, but it is not half a minute by nature.
+4. **"Read each slot's status" is not read-only.** The command map has no
+   status command. A Weaver read with a wrong key is a failed guess and
+   counts in the element. Truly read-only are only `WEAVER_GET_CONFIG` and
+   the timeout query. The documents also mix two things under `0x2730`
+   (`GET_THROTTLE_TIME` in the table, "max timeout" in the text; the max
+   timeout is its own APDU, `81 E1`): which command reaches which is open.
+5. **The claim everything rests on is an inference.** "The failure counter
+   and the waiting time live in the element" is read from strings; the TA
+   also keeps a "slot cache" that a right key resets. A thief with this
+   tablet can load the same TA and send *any* command, also the ones we
+   forbid ourselves. So Tier C is only worth building if all of this is
+   true, and none of it is shown yet:
+   - the counter survives power-off, a TA reload and another system;
+   - no command gives a slot's value or resets its counter without the key
+     (to check: `WEAVER_INIT 0x2725`, `WEAVER_UPDATE 0x2729`, the migration
+     pair `0x2768/0x2769`, `KV2_INIT/DEINIT`);
+   - the schedule is strict enough for the PIN length wanted.
+   An overwrite by a thief (`WEAVER_WRITE` needs no key) only destroys the
+   secret; the recovery passphrase covers that.
+6. **Request layouts must be certain before a write-class command is sent.**
+   The tag numbers marked "(confirm)" cannot be confirmed by trying them on
+   the element. They have to come out of the decompiled parsers.
+7. **The recovery passphrase needs a full keyboard at boot**, not only a
+   PIN pad.
+8. **A cheaper variant the documents do not have:** Weaver at the login
+   screen instead of in the initial ramdisk. The system partition stays
+   readable, the home directory (and what else is private) is opened after a
+   normal boot, when the TEE is up anyway. It needs none of stage 5. It
+   leaves Wi-Fi passwords, fingerprint templates and logs to be moved or
+   left readable. A fallback if stage 5 fails, not the aim.
+
+## The rule that stands in the way
+
+CLAUDE.md and docs/FINGERPRINT-TODO.md: only the allowlisted read-only
+commands may ever be sent to HwVault; `0x2728` is on the never-send list by
+number; every unlisted command counts as forbidden. `WEAVER_READ` and
+`WEAVER_WRITE` are not read-only. So stages 2 and 4 cannot start by a "yes"
+in a conversation alone: the owner changes the rule in both files first, in
+their own words, command by command. The fingerprint package's allowlist
+patch and `check-hwvault-commands` stay as they are; a Weaver tool gets its
+own list and its own checker of the same kind.
+
+Never, in any stage: `0x277E`, any firmware update, any factory reset, any
+credential or root-of-trust write, the enhanced writes and migration,
+relocking the bootloader (the list in docs/ENCRYPTION-PIN-BUILD.md, section
+7, stands).
+
+## Stages
+
+Each stage ends with a decision; the early ones are useful even if the later
+ones are never done.
+
+**1. Laptop: close the open questions in the TA.** No tablet.
+- The exact request and reply layouts of `0x2726`, `0x2727`, `0x2728`,
+  `0x2730` from their parsers; which command sends `81 E1`.
+- Where the failure counter is kept and what the "slot cache" is.
+- Whether any command returns a value or clears a counter without the key.
+- What `KV2_INIT`/`KV2_DEINIT` and the fingerprint's use of the same session
+  do to Weaver, and the other way round.
+- Result: a go or no-go for stage 2, written into the analysis document.
+
+**2. Tablet: two read-only questions to the element.**
+Needs: the owner adds `WEAVER_GET_CONFIG 0x2726` and the timeout query to
+the rule. A small probe tool with its own allowlist sends `KV2_INIT`, those
+two, `KV2_DEINIT`. Answers: may Linux talk to Weaver at all; slots, sizes,
+longest wait. Then the fingerprint is checked to work as before.
+
+**3. Encrypted root with a passphrase at boot (no secure element).**
+The base for everything after, and the recovery path for good.
+- An early-boot environment in `vendor_boot`'s ramdisk: `cryptsetup`, an
+  on-screen keyboard and PIN pad on the framebuffer (`unl0kr`, packaged by
+  us; not in Arch's repositories), the busybox `init` extended.
+- Kernel: nothing for dm-crypt. `CRYPTO_USER_API_SKCIPHER` built in or
+  loaded early if `cryptsetup` needs it for the chosen cipher.
+- Developed without touching the installed system: the new `init` asks for
+  the passphrase of a small test volume (a file or a USB stick), opens it,
+  and then starts the unencrypted root as today. Each try is a write of
+  `vendor_boot` (and `init_boot` if `init` changes): asked for each time.
+- Shown here: picture and touch before root, the ramdisk size `abl` takes,
+  time added to the boot, the keyboard on this panel.
+- Then the installer: LUKS2 on the root partition, the recovery passphrase
+  set at install; a static `cryptsetup` for TWRP; swap, when `super` becomes
+  swap, with a fresh key each boot.
+- This stage can be released alone (long passphrase at boot).
+
+**4. Weaver in the running system.** The first write-class commands.
+Needs: stage 1 says go, stage 2 worked, the owner adds `WEAVER_READ 0x2727`
+and `WEAVER_WRITE 0x2728` to the rule, and a backup of what matters exists.
+- A slot other than the low ones Android will have used is written with a
+  test key and a random value, read back, and overwritten at the end.
+- The test that decides Tier C: wrong keys on our own slot; the counter and
+  the wait read after a reboot, after a TA reload, and from a second system
+  started from a stick. How the wait grows.
+- Fingerprint checked after each step.
+- If the limit can be reset or is too soft: stop. Stage 3 with a long
+  passphrase is then the end state, and the cheaper variant (point 8 of the
+  review) falls with it.
+
+**5. The TEE and the secure element before root.**
+- `qcomtee`, SPSS and the TA with its firmware in the ramdisk; the Weaver
+  client; argon2id for PIN to key, the salt in the ramdisk.
+- `init`: pad, PIN, key, Weaver read, secret, `cryptsetup open`; the wait
+  shown when the element asks for one; "use the recovery passphrase" always
+  offered, and used by itself when the TEE does not come up in time.
+- Measured: seconds until the pad can answer.
+
+**6. Provisioning and release.**
+- Order as in docs/ENCRYPTION-PIN-BUILD.md, section 4: recovery key slot
+  first and tested, then the slot, then the second key slot, then cold
+  boots with both.
+- Changing the PIN, and what to do after a lockout, in the Companion.
+- A new install ZIP; the install erases the tablet.
+- The enhanced path only after all of this, and only if a read-only probe
+  shows the TA derives keys for us.
+
+## What I would decide now
+
+- Start stage 1 (laptop only) and stage 3's early-boot work; neither needs a
+  rule change, and both are needed whatever stage 4 shows.
+- Decide on Weaver after stage 4's test, not before: until then it is not
+  known whether the element's limit is worth a short PIN.
