@@ -287,27 +287,86 @@ query answers 0. Both queries select the applet themselves and send no
 commit (docs/STATUS.md). Next is stage 4, the first commands that change a
 slot; before it:
 
-- the owner adds `WEAVER_WRITE 0x2728` and `WEAVER_READ 0x2727` to the
-  Weaver rule by name, for slot 15 only;
-- what section 12 of the analysis (written after these runs) settles and
-  leaves: the throttle query's number is a wait pending now; the query, read
-  and write handlers do select the applet (as the tablet showed); **a
-  legacy write is not followed by the commit `81 DF`**, which only
-  `WEAVER_INIT` and `WEAVER_UPDATE` send. So whether a written slot lasts
-  across power-off without `WEAVER_UPDATE 0x2729` is a question for the
-  tablet, and the first one of stage 4: write, restart, read back. If it
-  does not last, the plan needs a command whose effect in the element
-  nobody has read, and stops there until that is understood.
-- still from Samsung's files, for the two commands and before the tool is
-  written: each one's whole chain from its handler down to the message to
-  the element (the analysis's own method note, after it missed a wrapper);
-  what a read of a slot that was never written answers.
-- for the tablet only: whether the count of wrong guesses and the wait are
-  kept per slot or for all sixteen. Until that is known, wrong keys are
-  sent to slot 15 only in small numbers, with the wait read after each.
+What the analysis says after these runs (its sections 12 and 13, and the
+reworked docs/ENCRYPTION-PIN-BUILD.md; read 2026-12-29, not checked by me):
 
-Note on section 12: it says the fingerprint was fine after the runs. That
-was not tested; no finger is enrolled.
+- The throttle query's number is a wait pending now. The query, read and
+  write handlers select the applet themselves (as the tablet showed).
+- **Nothing commits a write.** The commit `81 DF` is sent only by
+  `WEAVER_INIT 0x2725` and `WEAVER_UPDATE 0x2729`; neither the trusted app's
+  write path nor One UI's service followed a write with it. So write,
+  restart, read back is expected to pass; if it does not, stop.
+- **`WEAVER_UPDATE` is the open danger (the analysis's G9).** It carries no
+  slot, no key and no data, the trusted app clears its own "throttled" flag
+  after it, and One UI sent it from its read handler. What the element does
+  on it is not in any file. If it shortens or clears a pending wait, anyone
+  holding the tablet can clear the wait between guesses (the bootloader is
+  open, the trusted app answers any system), and a short PIN is worth
+  nothing. Only the tablet can say.
+- The read path asks the trusted app's own memory first
+  (`wv_get_cached_value`) and may answer "still throttled, wait N" without
+  asking the element. Each read's answer therefore has to be read together
+  with the trusted app's log lines in it: was a message sent to the element
+  or not. That memory is gone when the trusted app is reloaded; what counts
+  is the element's answer.
+- A write needs no key and is a plain overwrite. It destroys the value, so
+  it opens nothing; but whether it resets a count or a wait is not known.
+- Not answered: what a read of a never-written slot answers; whether count
+  and wait are per slot or for all sixteen; which of `0x010000CB` and
+  `0x010000CD` is the result and which the count.
+
+Two more ways around the wait that stage 4 has to try, mine, not from the
+analysis: a correct read of a second slot the holder wrote themselves (if
+the wait or the count is shared, that could reset it), and a keyless write
+to another slot while a wait is pending.
+
+**Stage 4, the order I propose.** One slot (15) holds a random test key and
+value that protect nothing; a second (14) is needed for one test only.
+
+1. Write slot 15, read it with the right key, in one session. Shows whether
+   the element takes the legacy pair at all on this migrated tablet, and
+   which tag is which.
+2. Restart; read again with the right key. Shows that a write lasts.
+3. Wrong keys on slot 15, one per session, count and wait read after each,
+   stopping at the first wait that is not zero and at six guesses at most.
+   Whether the element ever locks a slot for good is not known: slot 15
+   may be lost by this, and if the count is shared, all of Weaver.
+4. With a wait pending, one question per raised wait: is it still there
+   after the trusted app's memory is gone (rail cycled, app reloaded); after
+   a restart; after `WEAVER_UPDATE` (G9); after a correct read of slot 14;
+   after a keyless write to slot 14.
+5. The right key after the wait has passed: value back, count reset.
+6. At the end both slots overwritten with new random bytes.
+
+If any of 4 lets the wait go: stop. Stage 3 with a long passphrase is then
+the end state.
+
+**Needed first, from the owner** (the Weaver rule names commands one by
+one): `WEAVER_WRITE 0x2728` and `WEAVER_READ 0x2727` for slots 15 and 14
+only; `WEAVER_UPDATE 0x2729` for the G9 test only, sent only while a wait is
+pending on our own slot. Still never: `WEAVER_INIT 0x2725`, the enhanced
+pair, migration.
+
+**Where the two documents and this project's rules disagree** (the rules in
+CLAUDE.md are the owner's and stand; the documents are the other session's):
+
+- BUILD, stages 1 and 2, section 5's last line and 7.9 speak of extending
+  the fingerprint probe or `el721-qtee.c` and of the fingerprint's three
+  lists. The owner's Weaver rule says the opposite: only
+  `tools/weaver-probe`, its own three places.
+- BUILD 7.8 and 7.10: no write and no lockout test before the root is
+  encrypted with a tested recovery passphrase and a backup. That is right
+  for the slot that will hold the real secret. For a throw-away slot it is
+  the wrong way round: nothing depends on Weaver now, the root is plain
+  and can be reinstalled, so a surprise costs least before encryption. The
+  owner decides the order.
+- BUILD, stage 3 describes a helper partition and an 8 MiB `init_boot`.
+  What is built is different (tools in `vendor_boot`'s ramdisk, stage 3
+  above).
+- ANALYSIS 11.7 says a second run with an explicit select "changed
+  nothing". There was no second run; it was not needed. Section 12 names
+  `tools/fingerprint-probe` for all of it; the config and throttle queries
+  were sent by `tools/weaver-probe` in a run of their own.
 
 ## What I would decide now
 
