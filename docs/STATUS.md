@@ -2992,8 +2992,22 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       `work/kernel-series.pkg18`). A 32 MiB test volume is in
       `/var/lib/gts9p-arch/early-unlock-test.luks` (LUKS2, argon2id with
       1 GiB, passphrase `test1234`, nothing in it).
-    - NOT yet started with it. Not known: whether `abl` takes a ramdisk
-      of this size, whether the keyboard shows and takes touch.
+    - First start with it (owner: the bootloader's picture stayed for more than
+      15 s before the prompt came; the prompt went away during typing, then
+      Linux started normally). `abl` takes the ramdisk
+      ("Freeing initrd memory: 14328K"). The kernel log: `/init` at
+      1.5 s, the keyboard started at 1.7 s, both tries ended after their
+      60 s without a passphrase, then the system started; 0 failed
+      units, so handing udev's records over in `/run` does no harm.
+      Cause of the late and frozen picture: the panel takes a picture
+      only when one is sent, and writing into the framebuffer's memory
+      sends none (msm's fbdev emulation tracks no mmap writes); the
+      first picture came when something else set the mode again, about
+      11.5 s into the kernel. -3 sets unl0kr's own switch for this
+      (`fbdev_force_refresh`), makes the self-test say more, and gives
+      it 90 s a try. linux-gts9p 7.4.0-20 with it is installed (wrote
+      `init_boot` and `vendor_boot` again). NOT yet started with -3;
+      whether touch reaches the keyboard is still not known.
     - Stage 1 (reading Samsung's trusted app for the Weaver questions)
       was NOT done: the assistant's safeguards stopped that analysis.
   - Automatic brightness, a correction: "Plasma 6.8 has none" (entry of

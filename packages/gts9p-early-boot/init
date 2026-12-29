@@ -16,7 +16,7 @@
 #
 # Self-test: if the root file system has /var/lib/gts9p-arch/early-unlock-test.luks
 # (a small LUKS volume in a file), the keyboard asks for its passphrase once
-# the root is mounted, twice at most and for 60 seconds each, and the
+# the root is mounted, twice at most and for 90 seconds each, and the
 # system starts whatever comes of it.  The kernel log says how it went.
 #
 # On failure it says why on the screen and the kernel log, then exits: init
@@ -95,11 +95,12 @@ udev_stop() {
 # Ask for a passphrase on the screen and open a LUKS volume with it.
 #   ask_and_open DEVICE NAME MESSAGE [SECONDS]
 # The passphrase goes from the keyboard's output into cryptsetup and nowhere
-# else.  With SECONDS, the keyboard is given up after that time and the
-# volume is opened for reading only.
+# else.  With SECONDS (the self-test), the keyboard is given up after that
+# time, says in the kernel log what it found, and the volume is opened for
+# reading only.
 ask_and_open() {
 	if [ -n "${4:-}" ]; then
-		timeout "$4" unl0kr -n -m "$3" 2>/dev/kmsg |
+		timeout "$4" unl0kr -v -n -m "$3" 2>/dev/kmsg |
 			cryptsetup open --type luks2 --readonly --key-file=- "$1" "$2" 2>/dev/kmsg
 	else
 		unl0kr -n -m "$3" 2>/dev/kmsg |
@@ -155,7 +156,7 @@ if [ -f "$selftest" ] && [ -x /usr/bin/cryptsetup ] && [ -x /usr/bin/unl0kr ]; t
 		message="Self-test: enter the test passphrase"
 		try=1
 		while [ $try -le 2 ]; do
-			if ask_and_open "$loop" gts9p-selftest "$message" 60; then
+			if ask_and_open "$loop" gts9p-selftest "$message" 90; then
 				log "self-test: opened at try $try"
 				cryptsetup close gts9p-selftest 2>/dev/kmsg
 				break
