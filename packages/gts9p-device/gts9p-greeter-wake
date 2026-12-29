@@ -14,6 +14,14 @@
 # unit of its own: hooks run while the user's processes are still frozen,
 # the compositor among them.  A wake by anything but the power key (the
 # clock, the network) leaves the display off.
+# The built-in panel, as the kernel reports it.
+panel_on() {
+	for f in /sys/class/drm/card*-DSI-*/dpms /sys/class/drm/card*-eDP-*/dpms; do
+		[ -r "$f" ] && [ "$(cat "$f")" = On ] && return 0
+	done
+	return 1
+}
+
 case "${1:-}" in
 post)
 	irq=$(cat /sys/power/pm_wakeup_irq 2>/dev/null) || exit 0
@@ -27,12 +35,21 @@ on)
 	[ "$(loginctl show-session "$session" -p Class --value)" = greeter ] || exit 0
 	uid=$(loginctl show-session "$session" -p User --value)
 	user=$(loginctl show-session "$session" -p Name --value)
-	for sock in "/run/user/$uid"/wayland-[0-9]*; do
-		case "$sock" in *.lock) continue ;; esac
-		[ -S "$sock" ] || continue
-		runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
-			WAYLAND_DISPLAY="${sock##*/}" QT_QPA_PLATFORM=wayland \
-			timeout 15 kscreen-doctor --dpms on >/dev/null 2>&1 && exit 0
+	# Right after a wake the compositor accepts the request and does
+	# nothing (seen: ignored 0.2 s after the wake, obeyed some seconds
+	# later).  So ask until the panel says it is on, for 20 s at most.
+	try=0
+	while [ "$try" -lt 40 ]; do
+		panel_on && exit 0
+		for sock in "/run/user/$uid"/wayland-[0-9]*; do
+			case "$sock" in *.lock) continue ;; esac
+			[ -S "$sock" ] || continue
+			runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
+				WAYLAND_DISPLAY="${sock##*/}" QT_QPA_PLATFORM=wayland \
+				timeout 5 kscreen-doctor --dpms on >/dev/null 2>&1 && break
+		done
+		sleep 0.5
+		try=$((try + 1))
 	done
 	;;
 esac
