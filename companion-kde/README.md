@@ -88,7 +88,7 @@ pages say so when it does not run, and what does not work without it.
 | Display & touch | Automatic brightness (`gts9p-auto-brightness`) and forgetting the level it learned from brightness set by hand, screen colours (Vivid or Natural, with `gts9p-display-calibration`), increased touch sensitivity, double tap to wake. Not a page of upstream's: upstream has touch sensitivity on System and double tap on Battery |
 | System | Torch and its brightness, an action for a double press and a hold of each hardware button, USB data |
 | Dualboot | The saved systems with "On next restart" / "Restart now" / "Keep this system", the storage shares, restart into recovery or Download mode, switching without the password, factory reset |
-| Fingerprint | The fingers fprintd has, adding one (finger chooser, progress, cancel), testing, deleting, the diagnostics log, the overlay switch |
+| Fingerprint | The fingers fprintd has, adding one (it becomes "Fingerprint N"; progress, cancel), an optional name of one's own for each, testing, deleting, the diagnostics log, the overlay switch |
 | Battery | Level and readings, charger, fast charging, charge limit, Wi-Fi in sleep, details |
 | Sensors | Compass, accelerometer, gyroscope, magnetometer and ambient light, read while the page is on screen |
 | Developer | USB and wireless debugging with the allowed computers, revoking them, deep sleep |

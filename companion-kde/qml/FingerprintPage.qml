@@ -22,6 +22,7 @@ FormCard.FormCardPage {
     // Without a reader there is nothing to list, test or add.
     readonly property bool usable: saved.error.length === 0
     property string fingerToDelete
+    property string fingerToName
 
     function toneColor(tone) {
         if (tone === "success") {
@@ -53,7 +54,7 @@ FormCard.FormCardPage {
             enabled: page.saved.canAdd
             icon.name: "list-add-symbolic"
             text: App.tr("Add fingerprint")
-            onTriggered: fingerDialog.open()
+            onTriggered: Fingerprint.add()
         }
     }
 
@@ -93,6 +94,23 @@ FormCard.FormCardPage {
                         visible: savedPrint.modelData.matched
                         source: "emblem-ok-symbolic"
                         color: Kirigami.Theme.positiveTextColor
+                    }
+
+                    QQC2.ToolButton {
+                        enabled: page.saved.canDelete
+                        icon.name: "document-edit-symbolic"
+                        text: App.tr("Name")
+                        display: QQC2.AbstractButton.IconOnly
+                        onClicked: {
+                            page.fingerToName = savedPrint.modelData.finger;
+                            nameField.text = savedPrint.modelData.name;
+                            nameField.placeholderText = savedPrint.modelData.defaultLabel;
+                            nameDialog.open();
+                        }
+
+                        QQC2.ToolTip.text: text
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     }
 
                     QQC2.ToolButton {
@@ -237,29 +255,40 @@ FormCard.FormCardPage {
         }
     }
 
+    // A name of the owner's own for a saved print.  Empty: "Fingerprint N".
     Kirigami.Dialog {
-        id: fingerDialog
+        id: nameDialog
 
-        title: App.tr("Add fingerprint")
-        padding: 0
+        function save() {
+            Fingerprint.rename(page.fingerToName, nameField.text);
+            close();
+        }
+
+        title: App.tr("Name")
+        padding: Kirigami.Units.largeSpacing
         preferredWidth: Kirigami.Units.gridUnit * 20
+        standardButtons: Kirigami.Dialog.NoButton
+        showCloseButton: false
+        onOpened: nameField.forceActiveFocus()
 
-        ListView {
-            implicitWidth: Kirigami.Units.gridUnit * 20
-            implicitHeight: contentHeight
-            model: page.saved.free
-
-            delegate: QQC2.ItemDelegate {
-                required property var modelData
-
-                width: ListView.view.width
-                text: modelData.label
-                icon.name: "fingerprint-symbolic"
-                onClicked: {
-                    fingerDialog.close();
-                    Fingerprint.enroll(modelData.finger);
-                }
+        customFooterActions: [
+            Kirigami.Action {
+                text: App.tr("Cancel")
+                icon.name: "dialog-cancel"
+                onTriggered: nameDialog.close()
+            },
+            Kirigami.Action {
+                text: App.tr("Save")
+                icon.name: "dialog-ok"
+                onTriggered: nameDialog.save()
             }
+        ]
+
+        QQC2.TextField {
+            id: nameField
+
+            maximumLength: 40
+            onAccepted: nameDialog.save()
         }
     }
 

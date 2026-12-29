@@ -545,7 +545,7 @@ class Window(unittest.TestCase):
     def test_without_a_reader_the_page_says_so(self):
         self.show("fingerprint", prints=None)
         self.assertTrue(self.shown("fprintd found no fingerprint reader on this device."))
-        for gone in ("Saved fingerprints", "Left thumb", "Test fingerprints", "Reader", "Ready"):
+        for gone in ("Saved fingerprints", "Fingerprint 4", "Test fingerprints", "Reader", "Ready"):
             self.assertFalse(self.shown(gone), gone)
         # The overlay's switch is a setting, reader or not.
         self.assertTrue(self.shown("Show the target on other desktops"))
@@ -553,27 +553,52 @@ class Window(unittest.TestCase):
 
     def test_deleting_a_fingerprint_asks_first(self):
         self.show("fingerprint")
-        self.tap(self.control("Delete Left thumb"))
-        self.assertTrue(self.shown("Delete Left thumb?"))
+        self.assertTrue(self.shown("Fingerprint 4"))
+        self.tap(self.control("Delete Fingerprint 4"))
+        self.assertTrue(self.shown("Delete Fingerprint 4?"))
         self.tap(self.control("Cancel"))
         self.assertEqual(self.fingerprint._manager.started[-1], ("list", None))
-        self.tap(self.control("Delete Left thumb"))
+        self.tap(self.control("Delete Fingerprint 4"))
         self.tap(self.control("Delete"))
         self.assertEqual(self.fingerprint._manager.started[-1], ("delete", "left-thumb"))
         self.assert_no_messages()
 
     def test_enrolling_shows_only_the_reader(self):
         self.show("fingerprint")
+        # No question which finger: the lowest free number.
         self.tap(self.control("Add fingerprint"))
-        self.tap(self.control("Right thumb"))
         manager = self.fingerprint._manager
-        self.assertEqual(manager.started[-1], ("enroll", "right-thumb"))
+        self.assertEqual(manager.started[-1], ("enroll", "right-index-finger"))
         manager.event(event="ready", stages=18)
         pause(100)
-        self.assertTrue(self.shown("Registering Right thumb"))
+        self.assertTrue(self.shown("Registering Fingerprint 1"))
         self.assertFalse(self.shown("Test fingerprints"))
         self.tap(self.control("Cancel"))
         self.assertEqual(manager.stopped, 1)
+        self.assert_no_messages()
+
+    def test_naming_a_fingerprint(self):
+        self.show("fingerprint")
+        self.addCleanup(self.fingerprint.rename, "left-thumb", "")
+        self.tap(self.control("Name"))
+        field = self.control("Fingerprint 4", "placeholderText")
+        self.assertEqual(field.property("text"), "")
+        field.setProperty("text", "Left thumb")
+        self.tap(self.control("Cancel"))
+        self.assertTrue(self.shown("Fingerprint 4"))
+        self.tap(self.control("Name"))
+        self.control("Fingerprint 4", "placeholderText").setProperty("text", "Left thumb")
+        self.tap(self.control("Save"))
+        self.assertTrue(self.shown("Left thumb"))
+        self.assertFalse(self.shown("Fingerprint 4"))
+        self.assertEqual(self.control("Delete Left thumb").property("text"), "Delete Left thumb")
+        # The field starts from the name; emptied, the number is back.
+        self.tap(self.control("Name"))
+        field = self.control("Fingerprint 4", "placeholderText")
+        self.assertEqual(field.property("text"), "Left thumb")
+        field.setProperty("text", "")
+        self.tap(self.control("Save"))
+        self.assertTrue(self.shown("Fingerprint 4"))
         self.assert_no_messages()
 
     def test_the_pen_draws_in_its_box(self):

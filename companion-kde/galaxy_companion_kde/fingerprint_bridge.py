@@ -6,7 +6,18 @@ All of it goes through upstream's FingerprintManager, which runs upstream's
 fprintd client (net.reactivated.Fprint on the system bus) in a process of its
 own and reports each step.  Nothing here reads a template or talks to the
 reader itself.
+
+fprintd keeps a print under the name of a finger ("right-index-finger").
+The page does not ask which finger it is: a new print takes the first of
+fprintd's ten names that is free and is shown as "Fingerprint N", N being
+that name's place in the list, so the lowest free number, as on Android.
+The owner may give a print a name of their own; those are kept in
+~/.config/galaxy-companion-kde/fingerprint-names.json and nowhere else.
 """
+import json
+import os
+from pathlib import Path
+
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from galaxy_companion import device
@@ -25,12 +36,47 @@ READER_ICON = "fingerprint-symbolic"
 READINGS_PER_FINGER = 17
 
 
-def finger_label(finger):
-    names = dict(zip(FINGERS, (
-        _("Right index finger"), _("Left index finger"), _("Right thumb"), _("Left thumb"),
-        _("Right middle finger"), _("Left middle finger"), _("Right ring finger"),
-        _("Left ring finger"), _("Right little finger"), _("Left little finger"))))
-    return names.get(finger, _("Fingerprint"))
+NAME_LENGTH = 40
+
+
+def names_file():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return Path(base) / "galaxy-companion-kde" / "fingerprint-names.json"
+
+
+def read_names(path):
+    """{fprintd's finger name: the owner's name for it}; {} for no file or a
+    file that is not that."""
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {finger: name[:NAME_LENGTH] for finger, name in data.items()
+            if finger in FINGERS and isinstance(name, str) and name.strip()}
+
+
+def write_names(path, names):
+    path = Path(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + ".new")
+        temporary.write_text(json.dumps(names, indent=1, sort_keys=True) + "\n")
+        temporary.replace(path)
+    except OSError:
+        pass    # the names are a convenience; the prints themselves are fprintd's
+
+
+def default_label(finger):
+    """"Fingerprint 3" for the third of fprintd's names."""
+    if finger in FINGERS:
+        return f"{_('Fingerprint')} {FINGERS.index(finger) + 1}"
+    return _("Fingerprint")
+
+
+def finger_label(finger, names=None):
+    return (names or {}).get(finger) or default_label(finger)
 
 
 def error_text(error):
@@ -75,13 +121,14 @@ def progress(state):
     ).format(stages=state["stages"], total=state["total_stages"], retries=state["retries"])
 
 
-def operation(state, busy):
+def operation(state, busy, names=None):
     """The Reader group for one state of an enrolment, a test or a deletion."""
     status = state["status"]
     enrolling = state["mode"] == "enroll"
     title = {
         "starting": _("Preparing reader…"),
-        "running": (_("Registering {finger}").format(finger=finger_label(state.get("finger")))
+        "running": (_("Registering {finger}").format(
+                        finger=finger_label(state.get("finger"), names))
                     if enrolling else _("Reading fingerprint…")),
         "stopping": _("Stopping safely…"),
         "completed": _("Fingerprint registered"),
@@ -139,9 +186,11 @@ class FingerprintBridge(QObject):
     changed = Signal()
     logChanged = Signal()
 
-    def __init__(self, parent=None, manager=FingerprintManager):
+    def __init__(self, parent=None, manager=FingerprintManager, names_path=None):
         super().__init__(parent)
         self._manager = manager(self._updated, self._finished)
+        self._names_path = names_path or names_file()
+        self._names = read_names(self._names_path)
         self._prints = []
         self._loaded = False
         self._list_error = ""
@@ -172,11 +221,11 @@ class FingerprintBridge(QObject):
             "error": self._list_error,
             "description": _("{count} of {maximum} fingerprints registered").format(
                 count=len(self._prints), maximum=MAX_PRINTS) if self._loaded else "",
-            "prints": [{"finger": finger, "label": finger_label(finger),
+            "prints": [{"finger": finger, "label": finger_label(finger, self._names),
+                        "name": self._names.get(finger, ""),
+                        "defaultLabel": default_label(finger),
                         "matched": finger == self._matched} for finger in self._prints],
-            "free": [{"finger": finger, "label": finger_label(finger)}
-                     for finger in FINGERS if finger not in self._prints],
-            "canAdd": idle and len(self._prints) < MAX_PRINTS,
+            "canAdd": idle and self._next_free() is not None,
             "canTest": idle and bool(self._prints),
             "canDelete": idle,
         }
@@ -205,9 +254,39 @@ class FingerprintBridge(QObject):
         self._manager.start(mode, finger)
         self.changed.emit()
 
-    @Slot(str)
-    def enroll(self, finger):
-        self._begin("enroll", finger)
+    def _next_free(self):
+        """The first of fprintd's names without a print, in a list that was
+        read; None before that or with all ten taken."""
+        if not self._loaded or len(self._prints) >= MAX_PRINTS:
+            return None
+        return next((finger for finger in FINGERS if finger not in self._prints), None)
+
+    @Slot()
+    def add(self):
+        """Enrol a new print; which of fprintd's names it gets is not asked."""
+        finger = self._next_free()
+        if finger is not None and not self._manager.running:
+            # A name left over for this place belongs to a print that is gone.
+            self._set_name(finger, "")
+            self._begin("enroll", finger)
+
+    @Slot(str, str)
+    def rename(self, finger, name):
+        """The owner's name for a saved print; an empty one brings back
+        "Fingerprint N"."""
+        if finger in self._prints:
+            self._set_name(finger, name)
+            self.changed.emit()
+
+    def _set_name(self, finger, name):
+        name = " ".join(name.split())[:NAME_LENGTH]
+        if name == self._names.get(finger, ""):
+            return
+        if name:
+            self._names[finger] = name
+        else:
+            del self._names[finger]
+        write_names(self._names_path, self._names)
 
     @Slot()
     def test(self):
@@ -224,7 +303,7 @@ class FingerprintBridge(QObject):
 
     def _updated(self, state):
         if state["mode"] != "list":
-            self._operation = operation(state, self._manager.running)
+            self._operation = operation(state, self._manager.running, self._names)
             if state["status"] == "matched":
                 self._matched = state.get("matched_finger")
             line = (f"{state['status']} · {state.get('last_result', '')} · {state['coverage']}% · "
@@ -241,6 +320,9 @@ class FingerprintBridge(QObject):
             if self._loaded:
                 self._prints = state["prints"]
                 self._list_error = ""
+                # A print deleted here or anywhere else takes its name along.
+                for finger in [f for f in self._names if f not in self._prints]:
+                    self._set_name(finger, "")
             else:
                 # What was listed before says nothing about now.
                 self._prints = []

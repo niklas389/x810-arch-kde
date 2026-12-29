@@ -27,7 +27,7 @@ from galaxy_companion import spen_info, touch_sensitivity, usb_data, wifi_sleep
 from galaxy_companion.fingerprint_state import FingerprintState
 from galaxy_companion.hardware import HardwareState
 
-from galaxy_companion_kde import battery_bridge, dualboot_bridge
+from galaxy_companion_kde import battery_bridge, dualboot_bridge, fingerprint_bridge
 from galaxy_companion_kde.settings_bridge import SCHEMA
 
 BATTERY = {
@@ -319,6 +319,7 @@ class FakeTablet:
         self.reset_helper.touch()
         self.reset_setup = root / "gnome-initial-setup"
         self.reset_setup.touch()
+        self.finger_names = root / "config/fingerprint-names.json"
         patches = (
             (battery_info, "read", partial(battery_info.read, root=root / "power_supply")),
             (charge_limit, "load", partial(charge_limit.load, path=self.limit_state)),
@@ -359,6 +360,8 @@ class FakeTablet:
             (spen_info, "info", lambda: dict(DIGITIZER)),
             (dualboot_bridge, "FACTORY_RESET_HELPER", str(self.reset_helper)),
             (dualboot_bridge, "FACTORY_RESET_SETUP", str(self.reset_setup)),
+            # Not the names whoever runs the tests gave their own fingers.
+            (fingerprint_bridge, "names_file", lambda: self.finger_names),
         )
         for module, name, replacement in patches:
             self._stack.enter_context(mock.patch.object(module, name, replacement))
