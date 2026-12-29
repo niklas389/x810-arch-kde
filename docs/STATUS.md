@@ -61,13 +61,16 @@ installation has the same packages. What was not looked at again since is under
   yet.**
 - Scrolling by finger stutters in some programs. Cause not found.
 - Memory: 10.88 GiB of 12 usable, One UI had 10.92.
-- An idle tablet with the screen on draws about 2.5 W on a still picture
-  whatever the brightness (2.65 to 2.75 W while the login screen's password
-  field shows: two picture updates a second), and 0.62 W awake with the
-  panel off: 2 W is the display path running, not the light. Under way, in
-  [the log](log/2026-12-29.md): the panel's own 60 Hz drive at low
-  brightness and a power-down of the display link and controller on a still
-  picture (kernel r58, switches off by default).
+- An idle tablet with the screen on draws about 2.55 W on a still picture
+  whatever the brightness (0.2 W more while a text cursor blinks), and
+  0.62 W awake with the panel off. The panel's own 60 Hz drive takes it to
+  2.0 W, but tints the picture cyan below WRDISBV 320, so it is not used
+  there; Samsung's gamma offsets arrive in the panel (read back), whether
+  they act is to be looked at with the test switches of r58. Powering down
+  the display link and controller on a still picture works (r58, switches
+  off by default) and saves under 30 mW. In [the log](log/2026-12-29.md).
+- `systemctl restart plasmalogin.service` can leave a dead login screen
+  (frozen last frame, no compositor): stop, wait, start.
 
 Weaver, not seen: a read while a wait is pending, whether a wait holds other
 slots, waits after the seventh failure, overwriting a slot that has been set up.

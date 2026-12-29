@@ -20,6 +20,13 @@ first.
       100 MHz idle and 403 MHz under load as before; 1.8 GB/s read.
 - [x] Storage link at HS gear 5 (linux-gts9p 7.4.0-31, r57): about 2.0 GB/s
       sequential where gear 4 gave 1.3; the baseline in STATUS.md is r57's.
+- [ ] Idle power with the screen on (about 2.55 W): the panel's own 60 Hz
+      drive saves 0.55 W but tints the picture at low brightness. With the
+      owner looking at the panel: `ns_glut=3` (do gamma offsets act at
+      all?), then `ns_seq` 0, 2, 4, 6, 7, 15 (which way of writing them
+      removes the tint). The link and controller power-down of r58 works
+      and saves under 30 mW; a collapse of the whole display subsystem is
+      not written and its saving is a guess.
 - [ ] The login screen after a wake by the power key (gts9p-device -22): to be
       tried by the owner.
 - [x] `pd_ignore_unused` and `regulator_ignore_unused` dropped (linux-gts9p
