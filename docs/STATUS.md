@@ -59,52 +59,12 @@ installation has the same packages. What was not looked at again since is under
   yet.**
 - Scrolling by finger stutters in some programs. Cause not found.
 - Memory: 10.88 GiB of 12 usable, One UI had 10.92.
-- An idle tablet with a nearly dark screen draws about 2.7 W. Not examined.
-  One lead: without `clk_ignore_unused` it is about 3.0 W, with six more
-  clocks off, four of them the display's ([log](log/2026-12-29.md)).
-- USB data to a computer right after a stick or a monitor does not always
-  start; turning the plug helps. Patch 0143 is in the kernel, its plug test is
-  not done.
-- USB controller power saving is off on purpose: it broke the controller after
-  a monitor.
-- No 4K at 120 Hz over USB-C (neither did One UI).
-- GStreamer: one seek case fails, and AV1 loses its first frame. Two resets of
-  2026-12-28 during decoder tests came back on no later kernel; unexplained.
-- Videos inside Proton games are not played. Steam's default Proton on a new
-  installation is the x86 one, which fails under FEX; choose the ARM64 one.
-- Battery health has no true figure until a measured discharge has run.
-- The boot picture, the unlock warning and the open bootloader stay. Whoever
-  has the tablet twice can change the early boot in between.
-- Packages of ours that an ordinary system update can replace or break:
-  `ffmpeg` and `networkmanager` (Arch's newer version replaces the patched
-  one), `gts9p-pen-cursor` (built for exactly one KWin version).
-
-## Open checks
-
-One list, so that nothing has to be searched for in the logs.
-
-Needs the owner's eyes, ears or hands:
-
-- [ ] Speakers with the exact port of Samsung's processing, against before
-- [ ] Sound after a sleep and after a restart of the DSP
-- [ ] Fingerprint symbols from the package; the Companion's fingerprint page
-      and an enrolment through it; a finger in a Plasma password dialog
-- [ ] "Natural" screen colours; rounded corners at scale 2.15
-- [ ] Plasma's automatic brightness by day and in the dark. If it is good,
-      `gts9p-auto-brightness` goes
-- [ ] S Pen side button in the Companion's test box and in other programs
-- [ ] Laptop right after a monitor, right after a stick, with a turned plug
-- [ ] Release installation: cameras, monitor, USB, sleep over a night
-- [ ] The larger console font at the next early-boot prompt
-- [ ] GPS outdoors, microSD card, keyboard cover, a PPS charger
-
-Needs time or measuring:
-
-- [ ] A night asleep with Wi-Fi connected, and with a monitor
-- [ ] `gts9p-battery-measure`: one discharge, for a true capacity
-- [ ] The storage engine's clock after a sleep
-- [ ] Video: a real web site, long playback, sleep during playback, encoder
-- [ ] A real hang ended by the watchdog
+- An idle tablet with the screen on draws about 2.65 W whatever the
+  brightness, and 0.62 W awake with the panel off: 2 W is the display path
+  running, not the light. Leads, none of them worked on yet, in
+  [the log](log/2026-12-29.md): the panel's 120 Hz drive at low brightness,
+  no power-down of the display controller on a still picture, about eleven
+  redraws a second at the login screen.
 
 Weaver, not seen: a read while a wait is pending, whether a wait holds other
 slots, waits after the seventh failure, overwriting a slot that has been set up.
