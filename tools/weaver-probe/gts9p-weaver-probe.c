@@ -550,8 +550,27 @@ main (int argc, char **argv)
     }
   if (result || vault == QCOMTEE_OBJECT_NULL)
     {
-      g_print ("hwvault is not loaded (the fingerprint start has not run): nothing sent\n");
-      goto done;
+      /* Stage 5: the trusted app without the fingerprint start around it,
+       * as an early boot would have it.  Only when asked to, with the
+       * directory of the tablet's own signed files; loading is the app
+       * loader's business (load_ta() of el721-qtee.c) and sends the trusted
+       * app nothing.  Whether it stays loaded after this program ends is
+       * not seen yet. */
+      const char *directory = g_getenv ("WEAVER_HWVAULT_DIR");
+
+      if (!directory || !*directory)
+        {
+          g_print ("hwvault is not loaded (the fingerprint start has not run): nothing sent\n");
+          goto done;
+        }
+      vault = QCOMTEE_OBJECT_NULL;
+      if (!load_ta (s, directory, "hwvault", &vault, &error) ||
+          vault == QCOMTEE_OBJECT_NULL)
+        {
+          g_print ("hwvault could not be loaded from %s: nothing sent\n", directory);
+          goto done;
+        }
+      g_print ("hwvault was not loaded: loaded here from %s\n", directory);
     }
   g_print ("hwvault is loaded; mode %s%s%s\n", mode, slot >= 0 ? ", slot " : "",
            slot >= 0 ? argv[2] : "");

@@ -129,6 +129,8 @@ The base for everything after, and the recovery path for good.
   fed from `cryptsetup --progress-json`) instead of console text; until
   then at least a larger console font in the next kernel build
   (`FONT_TER16x32`).
+  The same screens fall under the OLED rule of stage 5: console text
+  standing for the minutes of an encryption is what it forbids.
 - This stage can be released alone (long passphrase at boot).
 
 **4. Weaver in the running system.** The first write-class commands.
@@ -151,6 +153,17 @@ and `WEAVER_WRITE 0x2728` to the rule, and a backup of what matters exists.
   shown when the element asks for one; "use the recovery passphrase" always
   offered, and used by itself when the TEE does not come up in time.
 - Measured: seconds until the pad can answer.
+- The panel is an OLED (owner, 2026-12-29: burn-in has to be avoided, in long
+  waits after a wrong PIN and during long encryption or decryption).
+  Nothing on these screens may stand still and bright for minutes. For
+  every screen that can last: the pad while nobody types, the wait after
+  wrong PINs (up to 13.5 minutes seen, and it has to be served with the
+  tablet on), and the minutes of encrypting or decrypting in stage 3.
+  What that means: low brightness from the start; after a short time
+  without a touch the panel goes off, and a touch or the power button
+  brings it back (the wait and the work go on meanwhile); what is shown
+  during a long wait is dim, small, and moves to another place every so
+  often; no white backgrounds.
 
 **6. Provisioning and release.**
 - Order as in docs/ENCRYPTION-PIN-BUILD.md, section 4: recovery key slot
@@ -812,6 +825,43 @@ CLAUDE.md are the owner's and stand; the documents are the other session's):
   nothing". There was no second run; it was not needed. Section 12 names
   `tools/fingerprint-probe` for all of it; the config and throttle queries
   were sent by `tools/weaver-probe` in a run of their own.
+
+## Stage 5, first look (2026-12-29)
+
+Stage 4 is done (docs/STATUS.md). The owner agreed to the order: the
+element before root first, with the root still plain; encrypting
+`linuxroot` after the boot tests, because an encrypted root stops every
+restart at the prompt.
+
+What the running system does to reach the trusted app today, read from
+upstream's start (`ubuntu-gts9u-fingerprint-secure`, a Python script) and
+measured on the tablet (read-only):
+
+- It loads the secure processor's modules, starts two of Android's
+  daemons from the tablet's own files under Android's linker, waits for
+  the secure processor's applications, then starts upstream's owner
+  program, which prepares the keymaster trusted app and loads `hwvault`.
+  Started at 26.7 s, ready at 32.1 s: 5.4 s of its own.
+- Sizes: the daemons and their libraries 34 MiB, the firmware directory
+  24 MiB; `hwvault` alone 1.2 MB in 9 files; `qcomtee.ko` 21 kB, the
+  element's power module 0.3 MB.
+- The secure processor can be started once per boot ("expected one
+  offline SPSS processor"; "full reboot required"). If the ramdisk had to
+  start all of it, it would also have to hand it over to the system that
+  follows, running.
+
+So the first question of stage 5 is which of this Weaver needs: only the
+trusted app and the element's rail (1.5 MB in the ramdisk, nothing to
+hand over), or the whole start. Not known; the documents do not say, and
+it is not for me to read out of the trusted app. It can be asked of the
+tablet without building a ramdisk: one boot with the fingerprint start
+kept off, the tool loading `hwvault` by itself (`WEAVER_HWVAULT_DIR`, new
+in the tool; loading sends the trusted app nothing), then the read-only
+`config`, then one read of slot 15 with the right key. If the trusted
+app's key for the slot depends on what the start prepares, that read is
+answered as a wrong key: one counted failure, cleared by the next right
+read in a normal boot, and no wait before the fifth. Needs the owner's
+yes; not run yet.
 
 ## What I would decide now
 

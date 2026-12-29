@@ -56,6 +56,10 @@ Build: `UPSTREAM=... QTEE=... ./build.sh`, with the tree of a
 Run, on the tablet, as root, with the owner's yes each time:
 
 - the fingerprint start must have run (the trusted app is loaded);
+  for stage 5 only, `WEAVER_HWVAULT_DIR=<the tablet's firmware directory>`
+  makes the tool load the trusted app itself when the start has not run
+  (a boot with the fingerprint service kept off); whether the app stays
+  loaded after the tool ends is not seen yet;
 - keep fprintd from starting meanwhile (`systemctl mask --runtime fprintd`,
   unmask afterwards);
 - the element takes one `KV2_INIT` per power-on: `modprobe -r
