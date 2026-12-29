@@ -603,6 +603,54 @@ tablet is 2. `0x2766` / `0x2767` stay in the Weaver rule (owner, 2026-12-29:
 they stay); as the tablet stands they answer 100007 and
 100000 and nothing else.
 
+**A new way on in the documents (analysis of 13:51, guide of 15:09; read
+2026-12-29, not checked by me): seed the state ourselves.** The guide now
+says `SET_MIGRATION_DATA 0x2769` only sets the 16 state bytes in the
+trusted app's memory (one item, tag `0x020000CF`, 16 bytes) and sends
+nothing to the element. With slot 15 set to a state first, write and read
+are said to work without One UI. Two modes:
+
+- State 4, "raw": write and read go to Weaver slot 15 as they are.
+  Nothing is stored anywhere else. The state is gone with every start, so
+  each start seeds again (one command).
+- State 1, "device-encrypted", which the guide calls the owner's choice:
+  the first write puts record 8 into the fingerprint's applet (inside
+  `0x2767`, no command of its own), turns the slot to state 3 and stores
+  the value encrypted with a key derived in the trusted app. Later starts
+  need only the read.
+
+What I hold against it, before anything is sent:
+
+1. The same documents, two hours earlier, said the opposite of the one
+   claim everything rests on. 12:58: "`0x2768`/`0x2769` are forbidden
+   (they write cred #8 into the fingerprint applet)", and 5.1 said no
+   allowlisted or safe way exists. 15:09: the handler of `0x2769` "writes
+   only that RAM and touches no applet". Neither text says why the
+   earlier one was wrong, and the evidence has been moved out of the
+   repo, so I cannot even read the argument. This would be the fifth
+   correction on this code; the other four were found by the tablet. If
+   this one is wrong, the tablet finds it by a record written into the
+   fingerprint's applet.
+2. `0x2769` is on the never-send lists (CLAUDE.md, FINGERPRINT-TODO).
+   Only the owner can take it off, by name, to me; the guide saying the
+   owner chose a path is not that.
+3. The state-1 mode writes into the fingerprint's applet on purpose. The
+   record cannot be removed again with anything we may send. What a
+   stored record 8 does to the fingerprint service's restore, and how
+   much room the applet has, is not known.
+4. What the encrypted mode buys here is small: the guess limit is the
+   element's in both modes, and the derived key protects only against
+   someone reading the element's memory directly.
+
+If the owner wants to go on, the order I would take: first the answer to
+point 1 (what exactly the handler of `0x2769` sends and stores, and why
+the earlier text said otherwise); then the raw mode only, slot 15, test
+key: `0x2769` with byte 15 = 4, stop if the log shows any message to the
+element after it; then write, read, compare. The guard would allow
+`0x2769` only with one 16-byte item, all bytes zero but byte 14 or 15,
+and only the value 4. The state-1 mode, if ever, after that and as a
+decision of its own.
+
 **Where the two documents and this project's rules disagree** (written against the
 earlier versions of the two documents; the rules in
 CLAUDE.md are the owner's and stand; the documents are the other session's):
