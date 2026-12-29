@@ -3326,6 +3326,18 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       PowerDevil's dimming does with it. The Companion's switch still
       means ours; `gts9p-auto-brightness`'s own text still says Plasma
       has none.
+  - Companion 0.4.3, 2026-12-29 (owner: no preset finger names, only
+    "Fingerprint N" as Samsung has it): the fingerprint page no longer asks
+    which finger. "Add fingerprint" enrols at once into the first free of
+    fprintd's ten names and shows the print as "Fingerprint N", N being
+    that name's place, so the lowest free number. Each saved print has a
+    button for a name of the owner's own (empty: the number again); names
+    are kept in `~/.config/galaxy-companion-kde/fingerprint-names.json`
+    and go when the print is deleted, here or elsewhere. On the tablet:
+    0.4.3-1 installed, the 177 tests pass there (stand-ins, no reader
+    asked). The image is rebuilt with it and with
+    `galaxy-companion-gts9p` -27, and `rootfs/check-rootfs.sh` passes.
+    NOT seen: the page itself on the tablet; an enrolment through it.
   - Companion 0.4.1: the "Display & touch" page had the only coloured icon
     of the sidebar (owner). Breeze has no `video-display-symbolic` and
     answered with the coloured `video-display`; now `monitor-symbolic`.
