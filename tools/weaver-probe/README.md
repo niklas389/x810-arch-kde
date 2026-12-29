@@ -12,9 +12,14 @@ the layouts are from sections 8, 11 and 13 of
 | `WEAVER_GET_CONFIG` | `0x2726` | slots, key size, value size |
 | `WEAVER_GET_THROTTLE_TIME` | `0x2730` | the wait pending now; no slot, no key |
 | `KV2_DEINIT` | `0x277c` | ends the session |
-| `WEAVER_WRITE` | `0x2728` | slots 15 and 14 only; overwrites, needs no key |
-| `WEAVER_READ` | `0x2727` | slots 15 and 14 only; a wrong key is a counted guess |
+| write | `0x2767` | slots 15 and 14 only; overwrites, needs no key |
+| read | `0x2766` | slots 15 and 14 only; a wrong key is a counted guess |
 | `WEAVER_UPDATE` | `0x2729` | only after the same run saw a wait pending |
+
+The trusted app's name table calls the read and the write
+`KV1_ENHANCED_WEAVER_READ` / `_WRITE`. They are its only ones and take a raw
+slot, key and value; for `0x2727` / `0x2728` it has no handler (seen on the
+tablet: status 1000; section 14 of the analysis).
 
 That is its whole allowlist (`CLAUDE.md`, "Weaver"). `weaver_send()` refuses
 everything else, `check-weaver-commands` refuses to let anything else be

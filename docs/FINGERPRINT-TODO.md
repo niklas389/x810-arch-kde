@@ -42,8 +42,9 @@ decompiled — do not send it until confirmed.
 `CLAUDE.md`, "Weaver"). `tools/weaver-probe` alone may also send
 `WEAVER_GET_CONFIG` (`0x2726`) and `WEAVER_GET_THROTTLE_TIME` (`0x2730`), both
 read-only, and for the slot tests of `docs/ENCRYPTION-PLAN.md`, stage 4:
-`WEAVER_WRITE` (`0x2728`) and `WEAVER_READ` (`0x2727`) for slots 15 and 14
-only, and `WEAVER_UPDATE` (`0x2729`) only while a wait is pending. For
+the read `0x2766` and the write `0x2767` for slots 15 and 14 only (the
+trusted app has no handler for `0x2727`/`0x2728`), and `WEAVER_UPDATE`
+(`0x2729`) only while a wait is pending. For
 everything else in this file these stay what the tables say: the driver, the
 secure owner and the fingerprint probe refuse them. That tool has its own
 sender (`weaver_send()`) and its own check

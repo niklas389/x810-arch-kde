@@ -23,12 +23,14 @@ boot with One UI. Start with docs/STATUS.md and docs/PLAN.md.
   only these. Read-only: `KV2_INIT 0x277B`, `KV2_DEINIT 0x277C`,
   `KV2_GET_APP_INFO 0x2778`, `WEAVER_GET_CONFIG 0x2726`,
   `WEAVER_GET_THROTTLE_TIME 0x2730`. For the slot tests of stage 4 (owner,
-  2026-12-29): `WEAVER_WRITE 0x2728` and `WEAVER_READ 0x2727` for slots 15 and
-  14 only, with test keys that protect nothing; `WEAVER_UPDATE 0x2729` only
-  while a wait is pending on our own slot. Everything else stays forbidden
-  there too (no `WEAVER_INIT 0x2725`, no enhanced pair `0x2766`/`0x2767`, no
-  migration `0x2768`/`0x2769`, no other slot) until the owner adds it to this
-  list by name. The list is in three places that change together: here,
+  2026-12-29): the read `0x2766` and the write `0x2767` (the trusted app's
+  only ones; its table names them `KV1_ENHANCED_WEAVER_READ`/`_WRITE`; it has
+  no handler for `0x2727`/`0x2728`, which are off the list again) for slots 15
+  and 14 only, with test keys that protect nothing; `WEAVER_UPDATE 0x2729`
+  only while a wait is pending on our own slot. Everything else stays
+  forbidden there too (no `WEAVER_INIT 0x2725`, no migration
+  `0x2768`/`0x2769`, no `0x2735`, no other slot) until the owner adds it to
+  this list by name. The list is in three places that change together: here,
   `weaver_command_allowed()`, `weaver_slot_allowed()` and
   `weaver_request_allowed()` in the tool, and `check-weaver-commands`; never
   weaken that check or `test-guard` to make something build or run. Each run

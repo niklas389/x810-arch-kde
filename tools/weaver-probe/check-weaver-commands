@@ -27,10 +27,10 @@ from pathlib import Path
 
 ALLOWED = {
     0x2726: 'WEAVER_GET_CONFIG',
-    0x2727: 'WEAVER_READ',
-    0x2728: 'WEAVER_WRITE',
     0x2729: 'WEAVER_UPDATE',
     0x2730: 'WEAVER_GET_THROTTLE_TIME',
+    0x2766: 'WEAVER_READ',    # the trusted app's only read
+    0x2767: 'WEAVER_WRITE',   # and its only write
     0x2778: 'KV2_GET_APP_INFO',
     0x277b: 'KV2_INIT',
     0x277c: 'KV2_DEINIT',

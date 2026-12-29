@@ -14,12 +14,16 @@
  *     WEAVER_GET_THROTTLE_TIME 0x2730  the wait pending now
  *     KV2_DEINIT               0x277c  ends the session
  *   the slot tests of stage 4 (owner, 2026-12-29)
- *     WEAVER_WRITE             0x2728  slots 15 and 14 only
- *     WEAVER_READ              0x2727  slots 15 and 14 only; a wrong key is a
+ *     write                    0x2767  slots 15 and 14 only
+ *     read                     0x2766  slots 15 and 14 only; a wrong key is a
  *                                      guess that the element counts
+ *       (the trusted app's name table calls the two KV1_ENHANCED_WEAVER_READ
+ *       and _WRITE; they are its only read and write, and take a raw slot,
+ *       key and value.  It has no handler for the numbers its table calls
+ *       WEAVER_READ and WEAVER_WRITE: docs/ENCRYPTION-PIN-ANALYSIS.md, 14)
  *     WEAVER_UPDATE            0x2729  only after this run has seen a wait
  *                                      pending (the test "G9")
- * Never: WEAVER_INIT, the enhanced pair, migration, anything else.
+ * Never: WEAVER_INIT, migration, anything else.
  *
  * The fingerprint driver's own sender (hwvault_send() in el721-qtee.c) keeps
  * its own allowlist, which has no Weaver command, and is not used here: this
@@ -36,10 +40,10 @@
 #define KV2_INIT 0x277bU
 #define KV2_DEINIT 0x277cU
 #define WEAVER_GET_CONFIG 0x2726U
-#define WEAVER_READ 0x2727U
-#define WEAVER_WRITE 0x2728U
 #define WEAVER_UPDATE 0x2729U
 #define WEAVER_GET_THROTTLE_TIME 0x2730U
+#define WEAVER_READ 0x2766U  /* KV1_ENHANCED_WEAVER_READ in the name table */
+#define WEAVER_WRITE 0x2767U /* KV1_ENHANCED_WEAVER_WRITE */
 
 #define HV_TAG_KV2_CHANNEL 0x01000195U
 #define HV_TAG_KV2_TYPE 0x01000196U
@@ -63,10 +67,10 @@ weaver_command_allowed (guint32 command)
   switch (command)
     {
     case 0x2726U: /* WEAVER_GET_CONFIG */
-    case 0x2727U: /* WEAVER_READ, slots below only */
-    case 0x2728U: /* WEAVER_WRITE, slots below only */
     case 0x2729U: /* WEAVER_UPDATE, only with a wait pending */
     case 0x2730U: /* WEAVER_GET_THROTTLE_TIME */
+    case 0x2766U: /* read, slots below only */
+    case 0x2767U: /* write, slots below only */
     case 0x2778U: /* KV2_GET_APP_INFO */
     case 0x277bU: /* KV2_INIT */
     case 0x277cU: /* KV2_DEINIT */
