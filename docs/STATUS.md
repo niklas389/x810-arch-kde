@@ -3178,10 +3178,18 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       the element's credential store holds a new record, by the
       guide number 8, next to the fingerprint's credentials. Nothing
       we may send removes that record.
-      NOT yet seen: the read after a restart without seeding (the
-      record loaded by the read itself); the fingerprint start's
-      restore at the next start with the record present; what a
-      wrong key costs; whether `WEAVER_UPDATE` clears a wait.
+      After a restart (owner's yes; 16:16; log `s4-161703-read.log`):
+      the fingerprint start ran as before with the record present
+      ("Secure cache verified; fingerprint service ready"; no finger
+      enrolled, so not tried with one). Then a bare read of slot 15,
+      no seed: **status 0, value EQUAL**, the trusted app's log "Get
+      cred success"; six messages to the element (37 out, 2 back; 21
+      out, 34 back; 130 out, 2 back; 27 out, 147 back, the record;
+      37 out, 2 back; 54 out, 35 back, the Weaver read). Wait 0, 0
+      failed units. So the record persists and the read loads the
+      state by itself.
+      NOT yet seen: what a wrong key costs; whether `WEAVER_UPDATE`
+      clears a wait; which result item counts failures.
     - Stage 1 was not done by this assistant (its safeguards stopped
       that analysis); the owner had it done elsewhere, the answers are
       sections 8 and 9 of docs/ENCRYPTION-PIN-ANALYSIS.md.

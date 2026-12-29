@@ -719,6 +719,10 @@ each a run of its own with the owner's yes:
 
 a. Restart the tablet; check the fingerprint start's own restore (point
    3); then a bare read of slot 15, no seed (second half of point 2).
+   Done 2026-12-29, 16:16: the fingerprint start reports its secure
+   cache verified as before; the bare read answers status 0 with the
+   value written ("Get cred success" in the trusted app's log). Points 2
+   and 3 are answered, 3 as far as it goes without an enrolled finger.
 b. Wrong keys on slot 15: the wait after each, whether a right read
    clears the count, which result item counts (points 4 and 6). This
    lengthens the wait on slot 15 for real; how far to go is the owner's
