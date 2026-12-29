@@ -3188,6 +3188,12 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       37 out, 2 back; 54 out, 35 back, the Weaver read). Wait 0, 0
       failed units. So the record persists and the read loads the
       state by itself.
+      The fingerprint with the record present (owner, same start,
+      after that read run and its rail cycle): a finger enrolled at
+      16:19 (17 samples accepted, template made), and the lock
+      screen's check at 16:22 matched it (`verify result=0`, one
+      candidate). Seen in fprintd's log; the unlock itself the owner
+      saw. Not yet repeated after a further restart.
       NOT yet seen: what a wrong key costs; whether `WEAVER_UPDATE`
       clears a wait; which result item counts failures.
     - Stage 1 was not done by this assistant (its safeguards stopped
