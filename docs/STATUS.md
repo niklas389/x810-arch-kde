@@ -2961,6 +2961,41 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
     Open: a new installation still starts with the x86 Proton as
     Steam's default; whether `GST_GL_PLATFORM=none` in the launcher is
     needed with the ARM Proton, or only keeps its videos from showing.
+  - Encrypted system, stage 3 of docs/ENCRYPTION-PLAN.md (2026-12-29):
+    the early boot is ours now. The owner decided on 2026-12-29 that this
+    installation counts as a test system again: `boot`, `vendor_boot` and
+    `init_boot` may be written as needed; the irreversible lock in TrustZone
+    must never be triggered.
+    - Read on the tablet: the kernel unpacks both ramdisks ("Freeing
+      initrd memory: 1124K", the sum of the two); the panel's
+      framebuffer is there 1.3 s after the kernel starts and the
+      touchscreen 1.6 s, both before `/init` runs (1.7 s); the
+      framebuffer is landscape, 2800x1752, not turned.
+    - `packages/unl0kr` 3.5.1: postmarketOS's on-screen keyboard,
+      unpatched, from Debian's copy of the source (upstream's own site
+      now forwards to a host I do not know; every file of its 3.5.1
+      archive is in Debian's unchanged).
+    - `packages/gts9p-early-boot` 0.1.0-2: `init` (upstream's, extended:
+      a root partition that is a LUKS volume is opened with a passphrase
+      from the on-screen keyboard; a self-test with a LUKS volume in a
+      file) and busybox for `init_boot`; cryptsetup, dmsetup, unl0kr,
+      udev with their libraries for `vendor_boot` (396 files, 30.5 MiB,
+      13.1 MiB packed of the image's 96). The programs are Arch Linux
+      ARM's own, copied at package build time. Nothing of upstream's
+      ramdisk is left; `quiet-initramfs.py` is gone with it.
+    - `tools/bundle-kernel.sh` puts them into the images. With r52's
+      kernel build: `boot` and `dtbo` byte for byte as before, the
+      command line, device tree and bootconfig in `vendor_boot` too.
+    - linux-gts9p 7.4.0-19 installed on the tablet: wrote `init_boot`
+      and `vendor_boot` (read back equal; the earlier ones are in
+      `/var/lib/gts9p-kernel/previous`, and -18's on the laptop in
+      `work/kernel-series.pkg18`). A 32 MiB test volume is in
+      `/var/lib/gts9p-arch/early-unlock-test.luks` (LUKS2, argon2id with
+      1 GiB, passphrase `test1234`, nothing in it).
+    - NOT yet started with it. Not known: whether `abl` takes a ramdisk
+      of this size, whether the keyboard shows and takes touch.
+    - Stage 1 (reading Samsung's trusted app for the Weaver questions)
+      was NOT done: the assistant's safeguards stopped that analysis.
   - Automatic brightness, a correction: "Plasma 6.8 has none" (entry of
     2026-12-27) was wrong. KWin 6.8.4 on the tablet reports "Automatic
     brightness: supported, disabled" for the built-in screen

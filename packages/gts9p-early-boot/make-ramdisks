@@ -1,0 +1,171 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Make the two initial ramdisks of the Galaxy Tab S9+ from the system this runs in.
+
+    make-ramdisks INIT UNL0KR_CONF OUT
+
+OUT/init-ramdisk.cpio   init_boot's: INIT as /init, busybox, /dev/console.
+OUT/vendor/             vendor_boot's, as a tree: cryptsetup, dmsetup, unl0kr
+                        and udev with the libraries they are linked against,
+                        and the data files they read.
+
+The bootloader hands both to the kernel one after the other, and the kernel
+unpacks them into the same root.  The programs are copied from this system
+(an aarch64 Arch Linux ARM, at package build time), so they are the
+distribution's own builds.  Libraries are found by reading the ELF files,
+not by running them.  The cpio archive is written here because it holds a
+device node, which a build without root cannot create in a directory.
+"""
+import os
+import shutil
+import struct
+import sys
+
+PROGRAMS = ['/usr/bin/cryptsetup', '/usr/bin/dmsetup', '/usr/bin/unl0kr', '/usr/bin/udevadm']
+# Loaded by name at run time, so no ELF file names them: glibc wants libgcc_s
+# when a thread is cancelled or exits.
+EXTRA_LIBRARIES = ['libgcc_s.so.1']
+# Without the first rule udev does not mark input devices as such; the second
+# is the one the first refers to in newer systemd.  The device-mapper rules
+# tell cryptsetup (through dmsetup) that an opened volume's device is there,
+# and mark it as ready for the system that takes udev's records over.
+UDEV_RULES = ['50-udev-default.rules', '60-input-id.rules',
+              '10-dm.rules', '13-dm-disk.rules', '95-dm-notify.rules']
+DATA = ['/usr/share/libinput', '/usr/share/xkeyboard-config-2']
+SYMLINKS = {
+    'lib': 'usr/lib',
+    'usr/lib/systemd/systemd-udevd': '../../bin/udevadm',
+    'usr/share/X11/xkb': '../xkeyboard-config-2',
+}
+LIBRARY_DIRS = ['/usr/lib']
+
+
+def elf_needs(path):
+    """(interpreter, needed names, run paths) of an ELF file."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    if data[:6] != b'\x7fELF\x02\x01':
+        sys.exit('%s is not a 64-bit little-endian ELF file' % path)
+    phoff, = struct.unpack_from('<Q', data, 0x20)
+    phentsize, phnum = struct.unpack_from('<HH', data, 0x36)
+    loads, dynamic, interp = [], None, None
+    for i in range(phnum):
+        kind, _, offset, vaddr, _, filesz, _, _ = struct.unpack_from('<IIQQQQQQ', data, phoff + i * phentsize)
+        if kind == 1:
+            loads.append((vaddr, offset, filesz))
+        elif kind == 2:
+            dynamic = (offset, filesz)
+        elif kind == 3:
+            interp = data[offset:offset + filesz].rstrip(b'\0').decode()
+    if dynamic is None:
+        return interp, [], []
+    tags = [struct.unpack_from('<qQ', data, dynamic[0] + i) for i in range(0, dynamic[1], 16)]
+    strtab = next(value for tag, value in tags if tag == 5)
+    for vaddr, offset, filesz in loads:
+        if vaddr <= strtab < vaddr + filesz:
+            strtab += offset - vaddr
+            break
+    else:
+        sys.exit('%s: no string table' % path)
+
+    def text(at):
+        return data[strtab + at:data.index(b'\0', strtab + at)].decode()
+
+    needed = [text(value) for tag, value in tags if tag == 1]
+    paths = []
+    for tag, value in tags:
+        if tag in (15, 29):
+            paths += [p.replace('$ORIGIN', os.path.dirname(path)) for p in text(value).split(':') if p]
+    return interp, needed, paths
+
+
+def collect():
+    """Every file to copy: {path in the ramdisk: path here}."""
+    files, queue = {}, list(PROGRAMS)
+    for name in EXTRA_LIBRARIES:
+        queue.append(os.path.join(LIBRARY_DIRS[0], name))
+    while queue:
+        path = queue.pop()
+        if path in files:
+            continue
+        if not os.path.isfile(path):
+            sys.exit('%s is missing here' % path)
+        files[path] = os.path.realpath(path)
+        interp, needed, paths = elf_needs(files[path])
+        if interp:
+            queue.append(os.path.join('/usr/lib', os.path.basename(interp)))
+        for name in needed:
+            for directory in paths + LIBRARY_DIRS:
+                if os.path.isfile(os.path.join(directory, name)):
+                    queue.append(os.path.normpath(os.path.join(directory, name)))
+                    break
+            else:
+                sys.exit('%s needs %s, which is not in %s' % (path, name, paths + LIBRARY_DIRS))
+    for rule in UDEV_RULES:
+        files['/usr/lib/udev/rules.d/' + rule] = '/usr/lib/udev/rules.d/' + rule
+    for top in DATA:
+        if not os.path.isdir(top):
+            sys.exit('%s is missing here' % top)
+        for directory, _, names in os.walk(top):
+            for name in names:
+                path = os.path.join(directory, name)
+                files[path] = os.path.realpath(path)
+    return files
+
+
+def cpio(entries):
+    """A "newc" archive of (name, mode, data, device) entries."""
+    out = bytearray()
+    for number, (name, mode, data, device) in enumerate(entries + [('TRAILER!!!', 0, b'', (0, 0))], 1):
+        encoded = name.encode() + b'\0'
+        links = 2 if mode & 0o170000 == 0o040000 else 1
+        fields = (number if mode else 0, mode, 0, 0, links if mode else 1, 0, len(data), 0, 0,
+                  device[0], device[1], len(encoded), 0)
+        out += b'070701' + b''.join(b'%08X' % field for field in fields) + encoded
+        out += b'\0' * (-len(out) % 4) + data
+        out += b'\0' * (-len(out) % 4)
+    return bytes(out) + b'\0' * (-len(out) % 512)
+
+
+def main(init, conf, out):
+    vendor = os.path.join(out, 'vendor')
+    if os.path.exists(vendor):
+        sys.exit('%s exists already' % vendor)
+    files = collect()
+    for target, source in sorted(files.items()):
+        place = os.path.join(vendor, target.lstrip('/'))
+        os.makedirs(os.path.dirname(place), exist_ok=True)
+        shutil.copyfile(source, place)
+        os.chmod(place, 0o755 if os.access(source, os.X_OK) else 0o644)
+    os.makedirs(os.path.join(vendor, 'etc'), exist_ok=True)
+    shutil.copyfile(conf, os.path.join(vendor, 'etc/unl0kr.conf'))
+    for link, target in SYMLINKS.items():
+        place = os.path.join(vendor, link)
+        os.makedirs(os.path.dirname(place), exist_ok=True)
+        os.symlink(target, place)
+        if not os.path.exists(place):
+            sys.exit('%s -> %s leads nowhere in the ramdisk' % (link, target))
+
+    with open(init, 'rb') as f:
+        script = f.read()
+    with open('/usr/bin/busybox', 'rb') as f:
+        busybox = f.read()
+    if elf_needs('/usr/bin/busybox')[0]:
+        sys.exit('busybox here is not statically linked')
+    entries = [(name, 0o040755, b'', (0, 0)) for name in ('bin', 'dev', 'proc', 'sys', 'run', 'sysroot', 'tmp')]
+    entries += [
+        ('dev/console', 0o020600, b'', (5, 1)),
+        ('bin/busybox', 0o100755, busybox, (0, 0)),
+        ('init', 0o100755, script, (0, 0)),
+    ]
+    with open(os.path.join(out, 'init-ramdisk.cpio'), 'wb') as f:
+        f.write(cpio(entries))
+    size = sum(os.path.getsize(os.path.join(d, n)) for d, _, ns in os.walk(vendor) for n in ns
+               if not os.path.islink(os.path.join(d, n)))
+    print('%d files, %.1f MiB in the vendor ramdisk' % (len(files) + 1, size / 2 ** 20))
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 4:
+        sys.exit(__doc__)
+    main(*sys.argv[1:])

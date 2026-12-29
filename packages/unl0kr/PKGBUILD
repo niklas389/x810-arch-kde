@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT
+# unl0kr: the on-screen keyboard that postmarketOS and Mobian use to ask for
+# a disk passphrase before the system is up.  It draws on the framebuffer
+# (LVGL, no compositor) and reads the touchscreen through libinput, and
+# prints what was typed on its standard output.  For the early-boot
+# environment of the encrypted system (docs/ENCRYPTION-PLAN.md, stage 3).
+#
+# The source is Debian's copy of the release (the .orig of its package
+# buffybox), which carries LVGL with it; upstream's own archive lacks LVGL
+# (a git submodule).  Debian removes a version from its pool when a newer one
+# arrives: the same file then stays at snapshot.debian.org.  Checked on
+# 2026-12-29: every file of upstream's 3.5.1 archive is in Debian's unchanged.
+#
+# Unpatched.  It cannot turn its picture; this tablet's framebuffer is
+# landscape already (2800x1752), so it need not.
+pkgname=unl0kr
+pkgver=3.5.1
+pkgrel=1
+pkgdesc="On-screen keyboard for entering a disk passphrase at boot (framebuffer, touch)"
+arch=('aarch64')
+url='https://gitlab.postmarketos.org/postmarketOS/buffybox'
+license=('GPL-3.0-or-later')
+depends=('glibc' 'libdrm' 'libinih' 'libinput' 'libxkbcommon' 'systemd-libs')
+# The libraries are named again: the build script installs only makedepends.
+makedepends=('meson' 'scdoc' 'libdrm' 'libinih' 'libinput' 'libxkbcommon')
+backup=('etc/unl0kr.conf')
+source=("https://deb.debian.org/debian/pool/main/b/buffybox/buffybox_$pkgver+dfsg.orig.tar.xz")
+sha256sums=('f23b5ffc98fedb0691adddf817bc97210b0361d1e2f8e72603a3d6fb7fed27b3')
+
+build() {
+  cd "$srcdir/buffybox-$pkgver+dfsg"
+  arch-meson build -Dlvgl_backends=framebuffer,drm -Dsystemd=false -Dman=true
+  meson compile -C build unl0kr
+  # It runs here, far enough to print its help (whatever status that ends with).
+  local help; help=$(./build/unl0kr/unl0kr --help 2>&1 || true)
+  grep -q -- --config-override <<<"$help"
+}
+
+package() {
+  cd "$srcdir/buffybox-$pkgver+dfsg"
+  install -Dm755 build/unl0kr/unl0kr "$pkgdir/usr/bin/unl0kr"
+  install -Dm644 unl0kr/unl0kr.conf "$pkgdir/etc/unl0kr.conf"
+  for page in unl0kr.1 unl0kr.conf.5; do
+    scdoc < man/$page.scd | install -Dm644 /dev/stdin "$pkgdir/usr/share/man/man${page##*.}/$page"
+  done
+  install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
+}

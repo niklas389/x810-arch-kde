@@ -1,0 +1,180 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: MIT
+#
+# The first program of the Galaxy Tab S9+ (SM-X810): find the root file
+# system, open it first if it is encrypted, and hand over to its systemd.
+#
+# Everything needed to reach the storage (UFS, SCSI disk, ext4, dm-crypt), the
+# panel and the touchscreen is built into the kernel.  This file and busybox
+# come from init_boot's ramdisk; the tools for an encrypted root (cryptsetup,
+# the on-screen keyboard unl0kr, udev for its touch input) from vendor_boot's,
+# which the bootloader hands to the kernel together with it.
+#
+# A root partition that is a LUKS volume: the on-screen keyboard asks for the
+# passphrase until one opens it.  A root file system that is found as it is
+# (root=LABEL=...) is mounted as before, and nothing else here runs.
+#
+# Self-test: if the root file system has /var/lib/gts9p-arch/early-unlock-test.luks
+# (a small LUKS volume in a file), the keyboard asks for its passphrase once
+# the root is mounted, twice at most and for 60 seconds each, and the
+# system starts whatever comes of it.  The kernel log says how it went.
+#
+# On failure it says why on the screen and the kernel log, then exits: init
+# exiting panics the kernel, and panic=10 on the command line reboots.
+
+/bin/busybox --install -s /bin
+export PATH=/bin:/usr/bin
+mkdir -p /proc /sys /dev /run /sysroot /tmp
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+
+log() {
+	echo "gts9p-initramfs: $*" > /dev/kmsg
+}
+
+say() {
+	log "$*"
+	echo "gts9p-initramfs: $*" > /dev/tty0 2>/dev/null
+}
+
+fail() {
+	say "$*"
+	say "rebooting in 10 seconds"
+	exit 1
+}
+
+root=
+fstype=ext4
+crypt=PARTLABEL=linuxroot
+for arg in $(cat /proc/cmdline); do
+	case "$arg" in
+		root=*) root=${arg#root=} ;;
+		rootfstype=*) fstype=${arg#rootfstype=} ;;
+		gts9p.cryptroot=*) crypt=${arg#gts9p.cryptroot=} ;;
+	esac
+done
+[ -n "$root" ] || fail "no root= on the kernel command line"
+
+# The block device a specification names, or nothing.
+find_device() {
+	case "$1" in
+		LABEL=*|UUID=*) findfs "$1" 2>/dev/null ;;
+		PARTLABEL=*)
+			for entry in /sys/class/block/*; do
+				if grep -qx "PARTNAME=${1#PARTLABEL=}" "$entry/uevent" 2>/dev/null; then
+					echo "/dev/${entry##*/}"
+					return
+				fi
+			done ;;
+		/dev/*) [ -b "$1" ] && echo "$1" ;;
+	esac
+}
+
+# udev, for as long as the keyboard runs: libinput takes only devices that
+# udev has marked as input devices, and cryptsetup waits for udev's word that
+# the opened volume's device is there.  What udev learns is kept in /run,
+# which then goes along to the system, as from any other initial ramdisk:
+# there udev has to know the opened volume as one that is ready.
+run_moves=
+udev_start() {
+	if [ -z "$run_moves" ]; then
+		mount -t tmpfs -o nosuid,nodev,mode=0755 run /run || return 1
+		run_moves=yes
+	fi
+	mkdir -p /run/cryptsetup
+	/usr/lib/systemd/systemd-udevd --daemon --resolve-names=never 2>/dev/kmsg || return 1
+	udevadm trigger --action=add --subsystem-match=input --subsystem-match=graphics --subsystem-match=drm
+	udevadm settle --timeout=10
+}
+
+udev_stop() {
+	udevadm control --exit --timeout=10 2>/dev/null
+}
+
+# Ask for a passphrase on the screen and open a LUKS volume with it.
+#   ask_and_open DEVICE NAME MESSAGE [SECONDS]
+# The passphrase goes from the keyboard's output into cryptsetup and nowhere
+# else.  With SECONDS, the keyboard is given up after that time and the
+# volume is opened for reading only.
+ask_and_open() {
+	if [ -n "${4:-}" ]; then
+		timeout "$4" unl0kr -n -m "$3" 2>/dev/kmsg |
+			cryptsetup open --type luks2 --readonly --key-file=- "$1" "$2" 2>/dev/kmsg
+	else
+		unl0kr -n -m "$3" 2>/dev/kmsg |
+			cryptsetup open --type luks2 --key-file=- "$1" "$2" 2>/dev/kmsg
+	fi
+}
+
+# UFS enumerates a few seconds into boot.
+device=
+luks=
+i=0
+while [ $i -lt 300 ]; do
+	device=$(find_device "$root")
+	[ -n "$device" ] && break
+	luks=$(find_device "$crypt")
+	if [ -n "$luks" ] && [ -x /usr/bin/cryptsetup ] && cryptsetup isLuks "$luks" 2>/dev/null; then
+		break
+	fi
+	luks=
+	sleep 0.1
+	i=$((i + 1))
+done
+
+if [ -z "$device" ] && [ -n "$luks" ]; then
+	log "$luks ($crypt) is a LUKS volume; asking for its passphrase"
+	udev_start || fail "udev did not start; cannot ask for the passphrase"
+	message="Enter the passphrase of this tablet"
+	until ask_and_open "$luks" root "$message"; do
+		message="That did not open it. Enter the passphrase of this tablet"
+	done
+	udev_stop
+	log "$luks is open"
+	i=0
+	while [ $i -lt 50 ]; do
+		device=$(find_device "$root")
+		[ -n "$device" ] && break
+		sleep 0.1
+		i=$((i + 1))
+	done
+	[ -n "$device" ] || fail "the opened volume has no root $root"
+fi
+[ -n "$device" ] || fail "root $root did not appear in 30 seconds"
+
+mount -t "$fstype" -o ro "$device" /sysroot || fail "cannot mount $device ($root)"
+[ -x /sysroot/usr/lib/systemd/systemd ] || fail "$device has no /usr/lib/systemd/systemd"
+
+# The self-test.  Nothing in it may keep the system from starting.
+selftest=/sysroot/var/lib/gts9p-arch/early-unlock-test.luks
+if [ -f "$selftest" ] && [ -x /usr/bin/cryptsetup ] && [ -x /usr/bin/unl0kr ]; then
+	log "self-test: asking for the passphrase of ${selftest#/sysroot}"
+	loop=$(losetup -f)
+	if losetup -r "$loop" "$selftest" && udev_start; then
+		message="Self-test: enter the test passphrase"
+		try=1
+		while [ $try -le 2 ]; do
+			if ask_and_open "$loop" gts9p-selftest "$message" 60; then
+				log "self-test: opened at try $try"
+				cryptsetup close gts9p-selftest 2>/dev/kmsg
+				break
+			fi
+			log "self-test: try $try did not open it"
+			message="Self-test: that did not open it, try again"
+			try=$((try + 1))
+		done
+		udev_stop
+	else
+		log "self-test: could not be set up"
+	fi
+	losetup -d "$loop" 2>/dev/null
+	log "self-test: done"
+fi
+
+log "root $root is $device; starting the system"
+mount --move /dev /sysroot/dev
+mount --move /proc /sysroot/proc
+mount --move /sys /sysroot/sys
+[ -z "$run_moves" ] || mount --move /run /sysroot/run
+exec switch_root /sysroot /usr/lib/systemd/systemd

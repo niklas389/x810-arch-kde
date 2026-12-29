@@ -7,7 +7,7 @@ set -euo pipefail
 out=$(mkdir -p "${1:?OUT_DIR}" && cd "$1" && pwd); shift
 root=$(cd "$(dirname "$0")/.." && pwd)
 order=(qrtr rmtfs tqftpserv lv2-bankstown gts9p-wifi-firmware gts9p-sensors
-  gts9p-fingerprint gts9p-camera linux-gts9p gts9p-speaker-dsp gts9p-device galaxy-companion-gts9p
+  gts9p-fingerprint gts9p-camera unl0kr gts9p-early-boot linux-gts9p gts9p-speaker-dsp gts9p-device galaxy-companion-gts9p
   galaxy-companion-kde gts9p-screen-corners gts9p-pen-cursor gts9p-display-calibration gts9p-battery-health networkmanager
   ffmpeg)
 [ $# = 0 ] || order=("$@")
@@ -37,5 +37,6 @@ for p in "${order[@]}"; do
     MAKEFLAGS="${MAKEFLAGS:--j$(nproc)}" PATH="$PATH:/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl" \
     PKGEXT=.pkg.tar.zst bash -c "cd '$work/$p' && makepkg -df --noconfirm --nocheck"
   mv "$work/out/$p"-[0-9]*.pkg.tar.zst "$out/"
-  [ "$p" != qrtr ] || pacman -U --noconfirm "$out"/qrtr-[0-9]*.pkg.tar.zst
+  # Built against (qrtr) or copied from (unl0kr, into gts9p-early-boot) by later ones.
+  case $p in qrtr|unl0kr) pacman -U --noconfirm "$out/$p"-[0-9]*.pkg.tar.zst ;; esac
 done

@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: MIT
+# The contents of the tablet's two initial ramdisks: what runs between the
+# kernel and the root file system (docs/ENCRYPTION-PLAN.md, stage 3).
+#
+#   /usr/lib/gts9p-early-boot/init-ramdisk.cpio   for init_boot: init, busybox
+#   /usr/lib/gts9p-early-boot/vendor/             for vendor_boot: cryptsetup,
+#       the on-screen keyboard unl0kr, udev, their libraries and data
+#
+# tools/bundle-kernel.sh puts them into the boot images of linux-gts9p; this
+# package is what that step reads, it is not installed on the tablet.  The
+# programs are the builder's own Arch Linux ARM packages, copied as they are:
+# build this package again when one of them had an update that matters.
+pkgname=gts9p-early-boot
+pkgver=0.1.0
+pkgrel=2
+pkgdesc="Initial ramdisks of the Galaxy Tab S9+: init, and the tools that open an encrypted root"
+arch=('aarch64')
+url='https://github.com/niklas389/x810-arch-kde'
+license=('MIT')
+makedepends=('busybox' 'cryptsetup' 'libinput' 'python' 'systemd' 'unl0kr' 'xkeyboard-config')
+options=('!strip' '!debug' '!zipman')
+source=('init' 'make-ramdisks' 'unl0kr.conf')
+sha256sums=('SKIP' 'SKIP' 'SKIP')
+
+build() {
+  busybox sh -n "$srcdir/init"
+  # Every applet the script calls is in this busybox.
+  local applet
+  for applet in sh mkdir mount cat grep findfs sleep timeout losetup echo switch_root; do  # all that init calls
+    busybox --list | grep -qx "$applet" || { echo "busybox lacks $applet" >&2; return 1; }
+  done
+  rm -rf "$srcdir/out"; mkdir "$srcdir/out"
+  python3 -I "$srcdir/make-ramdisks" "$srcdir/init" "$srcdir/unl0kr.conf" "$srcdir/out"
+  # The copied programs start with the copied libraries alone.
+  local lib=$srcdir/out/vendor/usr/lib program
+  for program in cryptsetup dmsetup unl0kr udevadm; do
+    "$lib/ld-linux-aarch64.so.1" --library-path "$lib:$lib/systemd" --inhibit-cache \
+      "$srcdir/out/vendor/usr/bin/$program" --version >/dev/null
+  done
+}
+
+package() {
+  install -d "$pkgdir/usr/lib/gts9p-early-boot"
+  cp -a "$srcdir/out/vendor" "$pkgdir/usr/lib/gts9p-early-boot/vendor"
+  install -m644 "$srcdir/out/init-ramdisk.cpio" "$pkgdir/usr/lib/gts9p-early-boot/init-ramdisk.cpio"
+  install -Dm644 /dev/stdin "$pkgdir/usr/share/licenses/$pkgname/LICENSE" <<'EOL'
+The files of this package's own (init, the generator) are under the MIT
+licence of the x810-arch-kde repository.  The programs and libraries under
+/usr/lib/gts9p-early-boot are copies from Arch Linux ARM packages and keep
+their licences (busybox GPL-2.0-only, cryptsetup GPL-2.0-or-later, systemd
+LGPL-2.1-or-later, unl0kr GPL-3.0-or-later, and those of their libraries).
+EOL
+}

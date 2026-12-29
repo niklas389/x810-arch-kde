@@ -10,9 +10,12 @@
 # modules and android/{boot,init_boot,vendor_boot,dtbo}.img, SHA256SUMS.
 #
 # The images are upstream's layout (its scripts/build-android-v4-bundle.sh,
-# work/upstream/kernel-931).  The initial ramdisk and the tablet's Bluetooth
-# firmware come from the boot set of the last rootfs build (work/new): they
-# are not in this repository, so this step runs here and not in CI.
+# work/upstream/kernel-931).  The two initial ramdisks are ours, from the
+# newest gts9p-early-boot package in work/out: init and busybox in init_boot;
+# in vendor_boot the tools that open an encrypted root, next to the tablet's
+# Bluetooth firmware.  That firmware comes from the boot set of the last
+# rootfs build (work/new): it is not in this repository, so this step runs
+# here and not in CI.
 #
 # The kernel command line is ours (packages/linux-gts9p/cmdline.txt):
 # upstream's with "quiet" before "loglevel=3", so that the later option wins
@@ -34,10 +37,12 @@ done
 up=$repo/work/upstream/kernel-931
 [ -f "$up/scripts/build-android-v4-bundle.sh" ] || { echo "no upstream tree in $up" >&2; exit 1; }
 old=$(ls -d "$repo"/work/new/usr/lib/modules/*/android | head -1)
+early=$(ls "$repo"/work/out/gts9p-early-boot-[0-9]*.pkg.tar.zst 2>/dev/null | sort -V | tail -1)
+[ -n "$early" ] || { echo "no gts9p-early-boot package in work/out (tools/build-packages.sh)" >&2; exit 1; }
 [ -f "$old/init_boot.img" ] || { echo "no boot set in work/new" >&2; exit 1; }
 
 "$repo/tools/rootless-builder.sh" bash -euo pipefail -c '
-in=/x810/$1 res=/x810/$2 old=/new/${3#*/work/new/} U=/x810/work/upstream/kernel-931
+in=/x810/$1 res=/x810/$2 old=/new/${3#*/work/new/} early=/out/$4 U=/x810/work/upstream/kernel-931
 export UBUNTU_WORKDIR=/kwork
 [ -f /kwork/tools/mkbootimg.py ] || PMOS_ROOTFS_CHROOT=/ bash $U/scripts/stage-android-tools.sh
 kver=$(cat $in/kernel.release)
@@ -54,19 +59,29 @@ if bytes(pb.patch_dtb(blob)) != blob:
     sys.exit("the device tree lacks the One UI 9 changes (patch 0086)")
 EOF
 
-w=/kwork/bundle-series; rm -rf $w; mkdir -p $w/ov; cd $w
-unpack_bootimg --boot_img $old/init_boot.img --out ib >/dev/null
+w=/kwork/bundle-series; rm -rf $w; mkdir -p $w/ov $w/early; cd $w
+# Of the last boot set only the Bluetooth firmware.
 unpack_bootimg --boot_img $old/vendor_boot.img --out vb >/dev/null
-(cd ov && lz4 -dc ../vb/vendor_ramdisk00 | cpio -id --quiet)
-# The ramdisk says on the screen only what went wrong.
-lz4 -dc ib/ramdisk > rd.cpio
-python3 -I /x810/packages/linux-gts9p/quiet-initramfs.py rd.cpio rd-quiet.cpio
-lz4 -l -12 --favor-decSpeed -f -q rd-quiet.cpio ramdisk-quiet
+(cd ov && lz4 -dc ../vb/vendor_ramdisk00 | cpio -id --quiet "usr/lib/firmware/*")
+[ -f ov/usr/lib/firmware/qca/hpbtfw21.tlv ] || { echo "no Bluetooth firmware in the last boot set" >&2; exit 1; }
+bsdtar -xf $early -C early usr/lib/gts9p-early-boot
+e=early/usr/lib/gts9p-early-boot
+cp -a $e/vendor/. ov/
+for f in usr/bin/cryptsetup usr/bin/unl0kr usr/bin/udevadm lib/ld-linux-aarch64.so.1; do
+	[ -e ov/$f ] || { echo "$early lacks $f" >&2; exit 1; }
+done
+lz4 -l -12 --favor-decSpeed -f -q $e/init-ramdisk.cpio ramdisk-init
 KERNEL_OUT_DIR=$in INITRAMFS_OVERLAY_DIR=$w/ov KERNEL_DTB=$dtb \
-INITRAMFS=$w/ramdisk-quiet CMDLINE_FILE=/x810/packages/linux-gts9p/cmdline.txt \
+INITRAMFS=$w/ramdisk-init CMDLINE_FILE=/x810/packages/linux-gts9p/cmdline.txt \
 BUNDLE_OUT_DIR=$w/android bash $U/scripts/build-android-v4-bundle.sh
 unpack_bootimg --boot_img android/init_boot.img --out chki >/dev/null
-lz4 -dc chki/ramdisk | cmp - rd-quiet.cpio
+lz4 -dc chki/ramdisk | cmp - $e/init-ramdisk.cpio
+# The vendor ramdisk unpacks to what went in, and the image keeps its size.
+unpack_bootimg --boot_img android/vendor_boot.img --out chkv >/dev/null
+mkdir chkv/tree && (cd chkv/tree && lz4 -dc ../vendor_ramdisk00 | cpio -id --quiet)
+diff -r --no-dereference ov chkv/tree
+[ "$(stat -c %s android/vendor_boot.img)" = 100663296 ] || { echo "vendor_boot.img is not 96 MiB" >&2; exit 1; }
+echo "early_boot=${early##*/}" >> android/BUILD-METADATA.txt
 # Both images carry exactly the built device tree.
 unpack_bootimg --boot_img android/vendor_boot.img --out chk >/dev/null
 cmp chk/dtb $dtb
@@ -88,4 +103,4 @@ cp -a $w/android $res/usr/lib/modules/$kver/android
 cp $in/config $res/config
 echo "$kver" > $res/kernel.release
 echo "bundled $kver in ${res#/x810/}"
-' _ "${in#"$repo"/}" "${res#"$repo"/}" "$old"
+' _ "${in#"$repo"/}" "${res#"$repo"/}" "$old" "${early##*/}"
