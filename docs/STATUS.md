@@ -3122,6 +3122,30 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       element, `KV2_INIT`/`KV2_DEINIT` 0, no kernel messages, 0
       failed units. No other layout was tried: that is a question for
       Samsung's files, not for guesses sent to a write command.
+    - Stage 4, second try on the tablet 2026-12-29 (analysis, section
+      14: the trusted app's only read and write are `0x2766` /
+      `0x2767` and take a raw slot, key and value; owner: rule changed to these
+      two, yes to the run; same requests,
+      slot 15; the loaded trusted app checked before as file for file
+      the analysed One UI 9 one; log
+      `/var/tmp/weaver-probe/s4-042601-write-read.log`): **both
+      handlers ran and both failed, and they are not raw.**
+      Write: status 100000, the trusted app's log
+      `kv_enhanced_weaver_write:704 Something wrong`, no message to
+      the element. Read: status 100007, three messages to the element
+      (37 bytes out, 2 back; 21 out, 34 back; 130 out, 2 back), then
+      `grdg_getCredential: unexpected SW (6A83)` and
+      `kv_enhanced_weaver_read: Get cred failed`. So the read asked
+      the element for a stored credential first (the exchange has the
+      shape of the fingerprint's signed credential fetch), was told
+      there is none, and never got to a Weaver read; the write
+      stopped inside the trusted app. Nothing written, no guess
+      counted as far as the log shows: wait query 0 right after,
+      `KV2_INIT`/`KV2_DEINIT` 0, no kernel messages, 0 failed units,
+      the fingerprint start's service still "ready" (not tested with
+      a finger: none enrolled). Stopped there: these two commands are
+      the enhanced path the analysis first said they were, and what
+      that path stores where is not known.
     - Stage 1 was not done by this assistant (its safeguards stopped
       that analysis); the owner had it done elsewhere, the answers are
       sections 8 and 9 of docs/ENCRYPTION-PIN-ANALYSIS.md.

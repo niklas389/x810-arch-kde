@@ -426,6 +426,58 @@ Questions back, none of them in the way of the first write and read:
    `0x2767`?
 4. Which tags the read's answer carries on each path (element, memory).
 
+**Second try, 2026-12-29: the handlers ran, and they are not raw.** The
+owner changed the rule to `0x2766` / `0x2767`; the same two requests went
+out with these numbers.
+
+- Write: status 100000; log `kv_enhanced_weaver_write:704 Something wrong`,
+  `swd_weaver_write: weaver_write ret (100000)`; no message to the element.
+- Read: status 100007; three messages to the element (37 bytes out and 2
+  back, 21 out and 34 back, 130 out and 2 back), then
+  `grdg_getCredential:379 unexpected SW (6A83)`,
+  `kv_enhanced_weaver_read:515 Get cred failed`.
+
+So section 14 is wrong where it matters: `swd_weaver_read` / `_write` at
+these numbers go through `kv_enhanced_weaver_read` / `_write`, and the read
+starts by fetching a stored credential from the element, which for slot 15
+does not exist. That is the enhanced path of the analysis's sections 6, 7
+and 10 (a record per slot kept as a credential, keys derived in the trusted
+app), not a raw read. The Weaver applet was not asked anything by either
+command; nothing was written and no guess counted. What I told the owner
+before the run, that nothing reaches past slot 15, was wrong: the read went
+to the credential store. It only asked, and was told "not there".
+
+**I stop sending `0x2766` / `0x2767` here.** A write that worked would,
+by the look of the read, store a credential in the same store that holds
+the fingerprint's. What it stores, under which index, and what it needs
+first is not known, and the analysis has now described this code wrongly
+three times (who selects the applet, which numbers have handlers, what the
+handlers do). Before any further command that is not read-only:
+
+1. `kv_enhanced_weaver_write`: the check at its line 704 that answers
+   100000 before anything goes to the element; everything it needs
+   (authsecret, SPU, a migration record, items); and then every message
+   it sends to the element, in order, applet by applet: what it puts into
+   the credential store, under which index, and whether those indices can
+   meet the fingerprint's (0, 1, 11).
+2. `kv_enhanced_weaver_read`: which credential `grdg_getCredential` asks
+   for (index from the slot?), from which applet, what the record is, and
+   what follows when it is found, down to the Weaver read `81 CB` and the
+   key that goes into it.
+3. Is there any command at all that reaches `grdg_readWeaver` /
+   `grdg_writeWeaver` with the caller's own key (the callers the analysis
+   lists: one for read, two for write)?
+4. What 100000 and 100007 are.
+5. Where section 14's "raw slot, key, value; no derivation" came from,
+   when the tablet's log names `kv_enhanced_weaver_*` inside these very
+   handlers.
+
+What this does to the plan: a short PIN held by Weaver now needs the
+enhanced path, which means writes to the credential store and probably
+commands the rules name as never to be sent. Unless the answers show a
+plain way, stage 3 (the long passphrase, built and waiting) is the end
+state, and Weaver stays a question on paper.
+
 **Where the two documents and this project's rules disagree** (the rules in
 CLAUDE.md are the owner's and stand; the documents are the other session's):
 
