@@ -572,6 +572,16 @@ from it, and that read and write would work once it exists, is the other
 session's reading of the trusted app; the log names no number, and nobody
 has seen these commands work on this tablet.
 
+Why the record is missing (owner, 2026-12-29): before this project the
+owner ran a factory reset from Android, which removes the screen lock; One
+UI was started and used after that, for the development here, but no
+screen lock was ever set again. With what the tablet shows (the
+fingerprint's credentials there, record 8 not) the likely story is: the
+reset removed record 8 with the old screen lock, and One UI makes it
+again only when a screen lock is set, not at its first start. Inferred,
+not measured. It also means that way 1 below would need a screen lock set
+in One UI, not just one start.
+
 **The guide's three ways on (5.1), as I see them.**
 
 1. Start One UI once so that it makes the record again. One UI is gone:
