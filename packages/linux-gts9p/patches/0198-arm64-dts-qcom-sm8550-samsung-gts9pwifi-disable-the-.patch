@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] arm64: dts: qcom: sm8550-samsung-gts9pwifi: disable the
+ crypto engine
+
+Three interconnect providers of the tablet never reach sync_state and
+keep their nodes at the bandwidth of the boot:
+
+  qnoc-sm8550 interconnect-1: sync_state() pending due to 1dfa000.crypto
+  qnoc-sm8550 1700000.interconnect: sync_state() pending due to 1dfa000.crypto
+  qnoc-sm8550 interconnect-1: sync_state() pending due to 24091000.pmu
+  qnoc-sm8550 24100000.interconnect: sync_state() pending due to 240b6400.pmu
+
+The two PMUs are the bandwidth monitors; their driver is built in from
+this build on. The crypto engine cannot get a driver: CRYPTO_DEV_QCE
+depends on BROKEN in this release, and nothing on the tablet uses the
+engine (the kernel has the CPU's AES instructions). Disable its node so
+that it is no consumer to wait for.
+---
+ arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+index f5959bc5b40c6460ceee99f067304c163c979a54..591e72063ffe12eaa777d4606594430884819450 100644
+--- a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
++++ b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+@@ -2113,6 +2113,16 @@ &ice {
+ 	assigned-clock-rates = <100000000>;
+ };
+ 
++/*
++ * The crypto engine's driver cannot be built (CRYPTO_DEV_QCE depends on
++ * BROKEN), and nothing here uses the engine.  As a device that never gets a
++ * driver it kept two interconnect providers from ever reaching sync_state,
++ * so their buses stayed at the bandwidth of the boot.
++ */
++&crypto {
++	status = "disabled";
++};
++
+ /*
+  * ADSP (audio DSP) — step 1 of internal audio.  Uses Samsung's own signed
+  * firmware (adsp.mdt + adsp_dtb.mdt + segments, extracted from apnhlos) because

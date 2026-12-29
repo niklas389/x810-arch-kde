@@ -1,0 +1,175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] scsi: ufs: qcom: scale the inline crypto engine's clock with
+ the controller's
+
+Every request of the UFS host controller passes the inline crypto
+engine, encrypted or not, at 16 bytes per cycle of the engine's core
+clock. On SM8550 the engine is a device of its own, its driver sets no
+rate, and the clock is not among the controller's: a fixed 100 MHz from
+the device tree (the lowest rate of its table, right at every power
+corner) bounds the storage at 1.6 GB/s, which is what the tablet reads
+with the link at HS-G4 on two lanes.
+
+Add qcom_ice_scale_clk(), which sets the highest or the lowest rate the
+core clock has, and call it from the controller's clock scaling: the
+highest rate after the controller has reached its highest operating
+point, the lowest before it leaves it. The engine has no vote for a
+power corner, so the order matters: up only once the core has raised the
+corner with the operating point, down before it lowers it. Both calls
+are made with the link in hibern8. A failure costs speed only and is
+reported with a warning.
+
+Without operating points in the device tree nothing is known about the
+corner and the clock is left alone.
+---
+ drivers/soc/qcom/ice.c      | 30 +++++++++++++++++++++
+ drivers/ufs/host/ufs-qcom.c | 52 +++++++++++++++++++++++++++++++++++++
+ include/soc/qcom/ice.h      |  1 +
+ 3 files changed, 83 insertions(+)
+
+diff --git a/drivers/soc/qcom/ice.c b/drivers/soc/qcom/ice.c
+index f9ac45505908fc175f87098e9807c4642c3df321..7d57ca99b92fe0bc0316b025e60446122c0f2e37 100644
+--- a/drivers/soc/qcom/ice.c
++++ b/drivers/soc/qcom/ice.c
+@@ -341,6 +341,36 @@ int qcom_ice_suspend(struct qcom_ice *ice)
+ }
+ EXPORT_SYMBOL_GPL(qcom_ice_suspend);
+ 
++/**
++ * qcom_ice_scale_clk() - follow the storage controller's clock scaling
++ * @ice: ICE driver data
++ * @scale_up: the controller is at its highest rate
++ *
++ * Every request of the storage controller passes the engine, at 16 bytes
++ * per cycle of the core clock, so the clock bounds the throughput. Set its
++ * highest rate while the controller is scaled up and its lowest otherwise.
++ *
++ * The engine has no vote of its own for a power corner. The caller must be
++ * at the corner of its highest rate while @scale_up is true: raise the
++ * corner before calling with true, lower it after calling with false.
++ *
++ * Return: 0 on success; err on failure.
++ */
++int qcom_ice_scale_clk(struct qcom_ice *ice, bool scale_up)
++{
++	long rate;
++
++	if (!ice->core_clk)
++		return 0;
++
++	rate = clk_round_rate(ice->core_clk, scale_up ? LONG_MAX : 1);
++	if (rate <= 0)
++		return rate ? rate : -EINVAL;
++
++	return clk_set_rate(ice->core_clk, rate);
++}
++EXPORT_SYMBOL_GPL(qcom_ice_scale_clk);
++
+ static unsigned int translate_hwkm_slot(struct qcom_ice *ice, unsigned int slot)
+ {
+ 	return ice->hwkm_version == QCOM_ICE_HWKM_V1 ? slot : slot * 2;
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index a9ee9cd97b524e070c95d76ef67d133cee2f3d0e..90fda3c549adb8222dcf1c47f9f10b67ab6520ae 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -238,6 +238,24 @@ static inline int ufs_qcom_ice_suspend(struct ufs_qcom_host *host)
+ 	return 0;
+ }
+ 
++/*
++ * The engine is in the data path of every request, so its clock goes with
++ * the controller's. A failure costs speed, not correctness: warn and go on.
++ */
++static void ufs_qcom_ice_scale_clk(struct ufs_qcom_host *host, bool scale_up)
++{
++	int err;
++
++	if (!host->ice)
++		return;
++
++	err = qcom_ice_scale_clk(host->ice, scale_up);
++	if (err)
++		dev_warn_ratelimited(host->hba->dev,
++				     "ICE clock: scaling %s failed: %d\n",
++				     scale_up ? "up" : "down", err);
++}
++
+ static int ufs_qcom_ice_keyslot_program(struct blk_crypto_profile *profile,
+ 					const struct blk_crypto_key *key,
+ 					unsigned int slot)
+@@ -336,6 +354,11 @@ static inline int ufs_qcom_ice_suspend(struct ufs_qcom_host *host)
+ 	return 0;
+ }
+ 
++static inline void ufs_qcom_ice_scale_clk(struct ufs_qcom_host *host,
++					  bool scale_up)
++{
++}
++
+ static void ufs_qcom_config_ice_allocator(struct ufs_qcom_host *host)
+ {
+ }
+@@ -1950,6 +1973,23 @@ static int ufs_qcom_clk_scale_down_post_change(struct ufs_hba *hba, unsigned lon
+ 	return ufs_qcom_set_core_clk_ctrl(hba, false, freq);
+ }
+ 
++static bool ufs_qcom_is_max_opp(struct ufs_hba *hba, unsigned long freq)
++{
++	unsigned long max = ULONG_MAX;
++	struct dev_pm_opp *opp;
++
++	/* Without operating points nothing is known about the corner. */
++	if (!hba->use_pm_opp)
++		return false;
++
++	opp = dev_pm_opp_find_freq_floor(hba->dev, &max);
++	if (IS_ERR(opp))
++		return false;
++	dev_pm_opp_put(opp);
++
++	return freq >= max;
++}
++
+ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
+ 				     unsigned long target_freq,
+ 				     enum ufs_notify_change_status status)
+@@ -1970,6 +2010,10 @@ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
+ 		else
+ 			err = ufs_qcom_clk_scale_down_pre_change(hba);
+ 
++		/* Down before the core lowers the power corner. */
++		if (!err && !scale_up)
++			ufs_qcom_ice_scale_clk(host, false);
++
+ 		if (err) {
+ 			ufshcd_uic_hibern8_exit(hba);
+ 			return err;
+@@ -1986,6 +2030,14 @@ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
+ 			return err;
+ 		}
+ 
++		/*
++		 * Up after the core has raised the power corner, and only at
++		 * the highest operating point: the engine's highest rate is
++		 * for that corner.
++		 */
++		if (scale_up && ufs_qcom_is_max_opp(hba, target_freq))
++			ufs_qcom_ice_scale_clk(host, true);
++
+ 		ufs_qcom_icc_update_bw(host);
+ 		ufshcd_uic_hibern8_exit(hba);
+ 	}
+diff --git a/include/soc/qcom/ice.h b/include/soc/qcom/ice.h
+index 4bee553f0a59d86ec6ce20f7c7b4bce28a706415..5f0cb86e6f96d822442fda16ddede9a5725efdd5 100644
+--- a/include/soc/qcom/ice.h
++++ b/include/soc/qcom/ice.h
+@@ -14,6 +14,7 @@ struct qcom_ice;
+ int qcom_ice_enable(struct qcom_ice *ice);
+ int qcom_ice_resume(struct qcom_ice *ice);
+ int qcom_ice_suspend(struct qcom_ice *ice);
++int qcom_ice_scale_clk(struct qcom_ice *ice, bool scale_up);
+ int qcom_ice_program_key(struct qcom_ice *ice, unsigned int slot,
+ 			 const struct blk_crypto_key *blk_key);
+ int qcom_ice_evict_key(struct qcom_ice *ice, int slot);

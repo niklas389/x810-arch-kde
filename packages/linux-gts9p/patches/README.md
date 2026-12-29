@@ -6,7 +6,7 @@ git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git).
 
 `series` lists the patches in order. `tools/build-kernel-series.sh` applies
 them with `git am` (exact match only) and builds with `../config`. The series
-gives tree `4362f9a56f57293af3fb99171061ecedeccb9b48`; the script checks that.
+gives tree `cd2c55543f481388b8cc9a6d486de8b4e1b4e8bc`; the script checks that.
 
 What has run on the tablet is recorded in docs/STATUS.md.
 
@@ -62,6 +62,8 @@ What has run on the tablet is recorded in docs/STATUS.md.
 | 0195 | Ours: when the capture queue restarts for a change of size while the bitstream queue is stopped, the driver no longer hands the firmware the decoder's internal input buffers; the bitstream queue's own start does that. Before, the firmware got two sets and ended the session with a fatal error. GStreamer does this when a seek arrives while a change of size is pending (H.264 and VP9 streams that change their size, "Could not read from resource"). Written against the two list series above | this repository |
 | 0196 | Ours: with `msm.dpu_idle_release` the display clock, its power corner and the bus votes are released only when the picture has been still for `msm.dpu_idle_release_ms` (60 ms by default; 0: after every frame, as before). Samsung's kernel waits 58 ms before its idle power collapse. Seen on the tablet: the clock stays up while frames follow each other and drops about 70 ms after the last; fewer missed refreshes while scrolling are not shown | this repository |
 | 0197 | Ours: the core clock of the UFS inline crypto engine is set to 100 MHz in the device tree. Its driver sets no rate, the clock stayed at the 19.2 MHz of the boot, and the engine, which every request passes, held the storage at 307 MB/s (16 bytes per cycle) | this repository |
+| 0198 | Ours: the crypto engine `1dfa000.crypto` is disabled in the device tree. Its driver cannot be built in this release (`CRYPTO_DEV_QCE` depends on `BROKEN`), and as a device without a driver it kept two interconnect providers from reaching `sync_state`. With the bandwidth monitors built in (`QCOM_ICC_BWMON=y`) the buses can leave the bandwidth of the boot | this repository |
+| 0199 | Ours: the inline crypto engine's core clock follows the UFS controller's clock scaling: its highest rate (403 MHz) once the controller is at its highest operating point, its lowest (100 MHz) before the controller leaves it. The engine has no vote for a power corner, hence the order. Lifts the 1.6 GB/s that 0197's fixed 100 MHz allows | this repository |
 | 0094–0103 | The port's update: Wi-Fi power save and link recovery, audio probe, display idle release, refresh rates, touch | kat1ewolf/fedora-galaxy-tab-s9-plus, commit 200e349 (kernel release 982) |
 
 ### 1. The port (0001–0085)

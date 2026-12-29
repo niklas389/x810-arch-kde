@@ -3365,12 +3365,27 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
         monitors (`24091000.pmu`, `240b6400.pmu`; `QCOM_ICC_BWMON=m`
         but not in the installed module set) and for the crypto engine
         `1dfa000.crypto` (no driver configured). Costs power awake, not
-        speed. OPEN: next kernel build.
+        speed.
+        Done in kernel r54 (linux-gts9p 7.4.0-24, on the tablet since
+        18:51, wrote `boot` and `vendor_boot`): `QCOM_ICC_BWMON=y`, and
+        patch 0198 disables the crypto engine's node (`CRYPTO_DEV_QCE`
+        depends on `BROKEN` in this release). Both monitors are bound
+        and vote (idle 2086000 and 4577000 kB/s, the second 9155000
+        after a memory copy); `sync_state` is pending only for gcc and
+        gpucc (the GMU) now. Nothing slower: one core copies memory at
+        22.2 GB/s as before, storage 1.2 and 1.6 GB/s as before; 0
+        failed units, fingerprint start ready at 32.5 s.
+        **No saving that can be measured this way**: battery power at
+        the login screen, brightness 1, 180 s each: r53 2755 and
+        2692 mW, r54 2659 and 2735 mW. (2.7 W for an idle tablet with
+        a nearly dark screen is a lot; where it goes is not looked at.)
       - The command line has `clk_ignore_unused pd_ignore_unused
         regulator_ignore_unused`. Costs power; any of the three may be
         what keeps a device working. OPEN: one at a time.
       - Scheduler `none` against `mq-deadline`: 4 to 6 % more small
-        random reads, nothing else. OPEN: a udev rule in gts9p-device.
+        random reads, nothing else. Done: gts9p-device -21 has a udev
+        rule for the UFS disks only (`60-gts9p-storage.rules`); on the
+        tablet since the same restart, `sda` shows `[none]`.
       - Fine: all three processor clusters reach their top frequency
         (md5 on one core: 343, 605, 649 MB/s for A510, A715, X3); one
         core copies memory at 22 GB/s; the GPU reaches 680 MHz; Wi-Fi

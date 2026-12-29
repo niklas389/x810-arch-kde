@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: 4362f9a56f57293af3fb99171061ecedeccb9b48
+# tree: cd2c55543f481388b8cc9a6d486de8b4e1b4e8bc
 #
 # 1. Port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased from v7.2.9
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -233,3 +233,7 @@
 0196-drm-msm-dpu-idle-release-wait-until-the-picture-is-s.patch
 # 20. Ours: the UFS inline crypto engine's core clock gets a rate (it stayed at 19.2 MHz and held the storage at 307 MB/s)
 0197-arm64-dts-qcom-sm8550-samsung-gts9pwifi-give-the-UFS.patch
+# 21. Ours: the crypto engine's node is disabled (its driver cannot be built; it kept interconnect providers from sync_state)
+0198-arm64-dts-qcom-sm8550-samsung-gts9pwifi-disable-the-.patch
+# 22. Ours: the inline crypto engine's clock follows the UFS controller's clock scaling (403 MHz at the top, 100 MHz otherwise)
+0199-scsi-ufs-qcom-scale-the-inline-crypto-engine-s-clock.patch
