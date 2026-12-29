@@ -28,6 +28,17 @@
 # With early-unlock-test.keep next to it the volume stays open, to see what
 # the system makes of a volume opened here.
 #
+# Secure element test (docs/ENCRYPTION-PLAN.md, stage 5): if the root file
+# system has the directory /var/lib/gts9p-arch/early-weaver-test, the Weaver
+# tool of tools/weaver-probe is run from here once the root is mounted: its
+# read-only configuration query, and with the files key and value in that
+# directory one read of slot 15.  The directory is renamed to
+# early-weaver-test.ran before anything is sent, so one request is one run,
+# and the tool's output is left in it as the file log.  The trusted app's
+# signed files are read from the tablet's own firmware partition, mounted
+# read-only for that time; the two kernel modules come from this ramdisk and
+# are removed again, so that the system finds the element as at any start.
+#
 # On failure it says why on the screen and the kernel log, then exits: init
 # exiting panics the kernel, and panic=10 on the command line reboots.
 
@@ -320,6 +331,79 @@ if [ -f "$selftest" ] && [ -x /usr/bin/cryptsetup ] && [ -x /usr/bin/unl0kr ]; t
 	fi
 	[ -z "$loop" ] || losetup -d "$loop" 2>/dev/null
 	log "self-test: done"
+fi
+
+# The secure element test.  Nothing in it may keep the system from starting.
+early_modules=/usr/lib/gts9p-early-boot/modules
+weaver_log=/tmp/early-weaver-test.log
+
+# One mode of the tool: the element takes one session per power-on, so its
+# rail is switched on right before and off after.
+#   weaver_run FIRMWARE MODE [ARGUMENT...]
+weaver_run() {
+	local firmware=$1
+	shift
+	echo "== $*" >> "$weaver_log"
+	if ! insmod "$early_modules/gts9p_k250a_power.ko" 2>> "$weaver_log"; then
+		echo "the element's rail could not be switched on" >> "$weaver_log"
+		return 1
+	fi
+	WEAVER_HWVAULT_DIR=$firmware timeout 60 gts9p-weaver-probe "$@" >> "$weaver_log" 2>&1
+	echo "== exit code $?" >> "$weaver_log"
+	rmmod gts9p_k250a_power 2>> "$weaver_log"
+}
+
+#   weaver_test DIRECTORY
+weaver_test() {
+	local part mounted=/tmp/apnhlos i=0
+	part=$(find_device PARTLABEL=apnhlos)
+	if [ -z "$part" ]; then
+		echo "no partition apnhlos" >> "$weaver_log"
+		return
+	fi
+	mkdir -p "$mounted"
+	if ! mount -t vfat -o ro,nodev,nosuid,noexec "$part" "$mounted" 2>> "$weaver_log"; then
+		echo "$part could not be mounted" >> "$weaver_log"
+		return
+	fi
+	if [ ! -f "$mounted/image/hwvault.mdt" ]; then
+		echo "no image/hwvault.mdt on $part" >> "$weaver_log"
+	elif ! insmod "$early_modules/qcomtee.ko" 2>> "$weaver_log"; then
+		echo "qcomtee could not be loaded" >> "$weaver_log"
+	else
+		while [ ! -c /dev/tee0 ] && [ $i -lt 50 ]; do
+			sleep 0.1
+			i=$((i + 1))
+		done
+		echo "/dev/tee0 after $i tenths of a second" >> "$weaver_log"
+		weaver_run "$mounted/image" config
+		if [ -f "$1/key" ] && [ -f "$1/value" ]; then
+			weaver_run "$mounted/image" read 15 "$1/key" "$1/value"
+		fi
+		rmmod qcomtee 2>> "$weaver_log"
+	fi
+	umount "$mounted" 2>> "$weaver_log"
+}
+
+wtest=/sysroot/var/lib/gts9p-arch/early-weaver-test
+if [ -d "$wtest" ] && [ -x /usr/bin/gts9p-weaver-probe ]; then
+	if [ -e "$wtest.ran" ]; then
+		log "weaver test: the result of an earlier run is still there; not run"
+	elif mount -o remount,rw /sysroot && mv "$wtest" "$wtest.ran"; then
+		mount -o remount,ro /sysroot
+		log "weaver test: running"
+		echo "uptime $(cut -d' ' -f1 /proc/uptime) s" > "$weaver_log"
+		weaver_test "$wtest.ran"
+		echo "uptime $(cut -d' ' -f1 /proc/uptime) s" >> "$weaver_log"
+		if mount -o remount,rw /sysroot; then
+			cp "$weaver_log" "$wtest.ran/log"
+			mount -o remount,ro /sysroot
+		fi
+		log "weaver test: done, $(grep -c '' "$weaver_log") lines in ${wtest#/sysroot}.ran/log"
+	else
+		mount -o remount,ro /sysroot
+		log "weaver test: the request could not be taken back; not run"
+	fi
 fi
 
 log "root $root is $device; starting the system"

@@ -79,8 +79,12 @@ root partition is not encrypted yet.
 
 **4. Weaver in the running system.** Done with test keys on slot 15.
 
-**5. The element before the root file system.** Next. First question answered:
-trusted app and power are enough. What the early boot needs:
+**5. The element before the root file system.** First question answered:
+trusted app and power are enough. A first build is on the tablet: `init` runs
+`tools/weaver-probe` once when the directory
+`/var/lib/gts9p-arch/early-weaver-test` asks for it (the configuration query,
+and with a key and a value file one read of slot 15). Not run yet. What the
+early boot needs:
 - the nine `hwvault` files (1.2 MB), read from the tablet's firmware partition
   `apnhlos` (vfat, `image/`), mounted read-only. Nothing of Samsung's in a
   package;

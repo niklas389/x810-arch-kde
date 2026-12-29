@@ -48,6 +48,9 @@ Stage 5 of [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md), with the root still plain.
       `tools/weaver-probe` may send Weaver commands, with test keys.
 - [ ] First build: firmware partition mounted read-only, modules, rail, the
       read-only configuration query; then one read of slot 15 with the test key.
+      Built and on the tablet (linux-gts9p 7.4.0-35, gts9p-early-boot -6): a
+      one-shot test in `init`, asked for by a directory on the root file
+      system. Not run: it needs the owner's yes.
 - [ ] The fingerprint start after it in the same boot is as before.
 - [ ] Overwriting slot 15 once it has been set up: needed for the real PIN and
       for every change of it, and never tried.

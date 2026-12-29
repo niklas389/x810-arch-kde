@@ -13,7 +13,8 @@
 # work/upstream/kernel-931).  The two initial ramdisks are ours, from the
 # newest gts9p-early-boot package in work/out: init and busybox in init_boot;
 # in vendor_boot the tools that open an encrypted root, next to the tablet's
-# Bluetooth firmware.  That firmware comes from the boot set of the last
+# Bluetooth firmware, and the two modules of this kernel that reach the
+# secure element (qcomtee and the element's rail), for init to load by hand.  That firmware comes from the boot set of the last
 # rootfs build (work/new): it is not in this repository, so this step runs
 # here and not in CI.
 #
@@ -69,6 +70,19 @@ e=early/usr/lib/gts9p-early-boot
 cp -a $e/vendor/. ov/
 for f in usr/bin/cryptsetup usr/bin/unl0kr usr/bin/udevadm usr/bin/resize2fs usr/bin/gts9p-encrypt-root lib/ld-linux-aarch64.so.1; do
 	[ -e ov/$f ] || { echo "$early lacks $f" >&2; exit 1; }
+done
+# The modules for the secure element, as plain files: busybox loads no
+# compressed ones.  The signature is inside the file.
+mkdir -p ov/usr/lib/gts9p-early-boot/modules
+for m in qcomtee gts9p_k250a_power; do
+	f=$(find $in/modules-root/usr/lib/modules/$kver -name "$m.ko*" | head -n 1)
+	case $f in
+		*.ko.zst) zstd -dc -q "$f" > ov/usr/lib/gts9p-early-boot/modules/$m.ko ;;
+		*.ko) cp "$f" ov/usr/lib/gts9p-early-boot/modules/$m.ko ;;
+		*) echo "no module $m in the series build" >&2; exit 1 ;;
+	esac
+	tail -c 28 ov/usr/lib/gts9p-early-boot/modules/$m.ko | grep -q "Module signature appended" ||
+		{ echo "$m.ko is not signed" >&2; exit 1; }
 done
 lz4 -l -12 --favor-decSpeed -f -q $e/init-ramdisk.cpio ramdisk-init
 KERNEL_OUT_DIR=$in INITRAMFS_OVERLAY_DIR=$w/ov KERNEL_DTB=$dtb \

@@ -5,7 +5,15 @@
 #   /usr/lib/gts9p-early-boot/init-ramdisk.cpio   for init_boot: init, busybox
 #   /usr/lib/gts9p-early-boot/vendor/             for vendor_boot: cryptsetup,
 #       the on-screen keyboard unl0kr, udev, the ext4 tools, their libraries
-#       and data, and gts9p-encrypt-root (a root partition encrypted in place)
+#       and data, gts9p-encrypt-root (a root partition encrypted in place),
+#       and gts9p-weaver-probe for the secure element test of stage 5
+#
+# The Weaver tool is built here from tools/weaver-probe of the checkout
+# (X810_REPO, /x810 in the builder) by its own build.sh, so its three checks
+# (check-hwvault-commands, check-weaver-commands, test-guard) run at every
+# build of this package.  It needs the tree of a gts9p-fingerprint build in
+# the builder (X810_FINGERPRINT_BUILD), which tools/build-packages.sh leaves
+# behind.  tools/bundle-kernel.sh adds the two kernel modules the tool needs.
 #
 # tools/bundle-kernel.sh puts them into the boot images of linux-gts9p; this
 # package is what that step reads, it is not installed on the tablet.  The
@@ -13,15 +21,17 @@
 # build this package again when one of them had an update that matters.
 pkgname=gts9p-early-boot
 pkgver=0.1.0
-pkgrel=5
+pkgrel=6
 pkgdesc="Initial ramdisks of the Galaxy Tab S9+: init, and the tools that open an encrypted root"
 arch=('aarch64')
 url='https://github.com/niklas389/x810-arch-kde'
 license=('MIT')
-makedepends=('busybox' 'cryptsetup' 'e2fsprogs' 'libinput' 'python' 'systemd' 'unl0kr' 'xkeyboard-config')
+makedepends=('busybox' 'cryptsetup' 'e2fsprogs' 'glib2' 'libinput' 'pkgconf' 'python' 'systemd' 'unl0kr' 'xkeyboard-config')
 options=('!strip' '!debug' '!zipman')
 source=('init' 'make-ramdisks' 'unl0kr.conf' 'gts9p-encrypt-root')
 sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+_repo=${X810_REPO:-/x810}
+_fp=${X810_FINGERPRINT_BUILD:-/home/builder/work/gts9p-fingerprint/src}
 
 build() {
   busybox sh -n "$srcdir/init"
@@ -29,20 +39,32 @@ build() {
   # Every applet the two scripts call is in this busybox.
   local applet
   for applet in sh mkdir mount umount cat grep sed findfs sleep timeout losetup echo printf \
-      tail rm mv cp blockdev switch_root; do
+      tail rm mv cp blockdev switch_root insmod rmmod cut; do
     busybox --list | grep -qx "$applet" || { echo "busybox lacks $applet" >&2; return 1; }
   done
   # The passphrase is in no command line, and a partition's size fits the shell's numbers.
   [ "$(busybox sh -c 'type printf')" = 'printf is a shell builtin' ]
   [ "$(busybox sh -c 'echo $((240197267456 - 33554432))')" = 240163713024 ]
+  # The Weaver tool, behind its checks.
+  local upstream
+  upstream=$(ls -d "$_fp"/fedora-galaxy-tab-s9-plus-* 2>/dev/null | head -n 1)
+  [ -n "$upstream" ] && [ -d "$_fp/qtee" ] ||
+    { echo "no gts9p-fingerprint build tree in $_fp: build that package first" >&2; return 1; }
+  [ -x "$_repo/tools/weaver-probe/build.sh" ] || { echo "no checkout at $_repo" >&2; return 1; }
+  UPSTREAM=$upstream QTEE=$_fp/qtee OUT=$srcdir/gts9p-weaver-probe "$_repo/tools/weaver-probe/build.sh"
   rm -rf "$srcdir/out"; mkdir "$srcdir/out"
-  python3 -I "$srcdir/make-ramdisks" "$srcdir/init" "$srcdir/unl0kr.conf" "$srcdir/gts9p-encrypt-root" "$srcdir/out"
+  python3 -I "$srcdir/make-ramdisks" "$srcdir/init" "$srcdir/unl0kr.conf" "$srcdir/gts9p-encrypt-root" "$srcdir/out" \
+    "$srcdir/gts9p-weaver-probe"
   # The copied programs start with the copied libraries alone.
   local lib=$srcdir/out/vendor/usr/lib program
   for program in e2fsck resize2fs dumpe2fs; do
     "$lib/ld-linux-aarch64.so.1" --library-path "$lib" --inhibit-cache \
       "$srcdir/out/vendor/usr/bin/$program" -V 2>&1 | grep -q -E 'EXT2FS Library|^Usage: '
   done
+  # Asked for something it does not know, the tool says how it is used and
+  # opens nothing.
+  "$lib/ld-linux-aarch64.so.1" --library-path "$lib" --inhibit-cache \
+    "$srcdir/out/vendor/usr/bin/gts9p-weaver-probe" usage 2>&1 | grep -q '^usage: gts9p-weaver-probe'
   for program in cryptsetup dmsetup unl0kr udevadm; do
     "$lib/ld-linux-aarch64.so.1" --library-path "$lib:$lib/systemd" --inhibit-cache \
       "$srcdir/out/vendor/usr/bin/$program" --version >/dev/null
@@ -54,8 +76,9 @@ package() {
   cp -a "$srcdir/out/vendor" "$pkgdir/usr/lib/gts9p-early-boot/vendor"
   install -m644 "$srcdir/out/init-ramdisk.cpio" "$pkgdir/usr/lib/gts9p-early-boot/init-ramdisk.cpio"
   install -Dm644 /dev/stdin "$pkgdir/usr/share/licenses/$pkgname/LICENSE" <<'EOL'
-The files of this package's own (init, the generator) are under the MIT
-licence of the x810-arch-kde repository.  The programs and libraries under
+The files of this package's own (init, the generator, gts9p-weaver-probe)
+are under the MIT licence of the x810-arch-kde repository; the Weaver tool is
+linked with the QTEE client library and QCBOR (BSD-3-Clause).  The programs and libraries under
 /usr/lib/gts9p-early-boot are copies from Arch Linux ARM packages and keep
 their licences (busybox GPL-2.0-only, cryptsetup GPL-2.0-or-later, systemd
 LGPL-2.1-or-later, unl0kr GPL-3.0-or-later, and those of their libraries).

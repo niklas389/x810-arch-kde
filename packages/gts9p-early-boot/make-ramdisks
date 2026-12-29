@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: MIT
 """Make the two initial ramdisks of the Galaxy Tab S9+ from the system this runs in.
 
-    make-ramdisks INIT UNL0KR_CONF ENCRYPT_ROOT OUT
+    make-ramdisks INIT UNL0KR_CONF ENCRYPT_ROOT OUT [PROGRAM...]
 
 OUT/init-ramdisk.cpio   init_boot's: INIT as /init, busybox, /dev/console.
 OUT/vendor/             vendor_boot's, as a tree: cryptsetup, dmsetup, unl0kr,
                         udev and the ext4 tools with the libraries they are
-                        linked against, the data files they read, and
-                        ENCRYPT_ROOT as /usr/bin/gts9p-encrypt-root.
+                        linked against, the data files they read,
+                        ENCRYPT_ROOT as /usr/bin/gts9p-encrypt-root, and each
+                        PROGRAM (a file built for this package) as
+                        /usr/bin/<its name> with its libraries.
 
 The bootloader hands both to the kernel one after the other, and the kernel
 unpacks them into the same root.  The programs are copied from this system
@@ -82,9 +84,24 @@ def elf_needs(path):
     return interp, needed, paths
 
 
-def collect():
+def collect(extra):
     """Every file to copy: {path in the ramdisk: path here}."""
     files, queue = {}, list(PROGRAMS)
+    for program in extra:
+        if not os.path.isfile(program):
+            sys.exit('%s is missing here' % program)
+        files['/usr/bin/' + os.path.basename(program)] = os.path.realpath(program)
+        interp, needed, paths = elf_needs(program)
+        if not interp:
+            sys.exit('%s is not a dynamically linked program' % program)
+        queue.append(os.path.join('/usr/lib', os.path.basename(interp)))
+        for name in needed:
+            for directory in paths + LIBRARY_DIRS:
+                if os.path.isfile(os.path.join(directory, name)):
+                    queue.append(os.path.normpath(os.path.join(directory, name)))
+                    break
+            else:
+                sys.exit('%s needs %s, which is not in %s' % (program, name, paths + LIBRARY_DIRS))
     for name in EXTRA_LIBRARIES:
         queue.append(os.path.join(LIBRARY_DIRS[0], name))
     while queue:
@@ -130,11 +147,11 @@ def cpio(entries):
     return bytes(out) + b'\0' * (-len(out) % 512)
 
 
-def main(init, conf, encrypt_root, out):
+def main(init, conf, encrypt_root, out, *extra):
     vendor = os.path.join(out, 'vendor')
     if os.path.exists(vendor):
         sys.exit('%s exists already' % vendor)
-    files = collect()
+    files = collect(extra)
     for target, source in sorted(files.items()):
         place = os.path.join(vendor, target.lstrip('/'))
         os.makedirs(os.path.dirname(place), exist_ok=True)
@@ -171,6 +188,6 @@ def main(init, conf, encrypt_root, out):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 5:
+    if len(sys.argv) < 5:
         sys.exit(__doc__)
     main(*sys.argv[1:])
