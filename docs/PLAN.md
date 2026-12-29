@@ -17,8 +17,10 @@ first.
 - [x] Storage baseline on r56, not pinned and pinned to the middle and to the
       small cores: the table in [STATUS.md](STATUS.md).
 - [ ] The engine's clock after a sleep has not been read.
-- [ ] `clk_ignore_unused`, `pd_ignore_unused`, `regulator_ignore_unused`: drop
-      one at a time, one start each.
+- [x] `pd_ignore_unused` and `regulator_ignore_unused` dropped (linux-gts9p
+      7.4.0-30): nothing changed, neither function nor idle power.
+      `clk_ignore_unused` stays: without it everything worked, but the idle
+      tablet drew 0.3 W more.
 
 ## 2. The secure element before the root file system
 

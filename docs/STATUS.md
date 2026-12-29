@@ -15,7 +15,8 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   `vbmeta` has verification disabled. `recovery` is TWRP 3.7.1 with our
   device-tree fix.
 - Installed: release image of 2026-12-28 with updates by pacman since.
-  Kernel r56 (linux-gts9p 7.4.0-26) since 2026-12-29 19:27.
+  Kernel r56 (linux-gts9p 7.4.0-30, the command line without
+  `pd_ignore_unused` and `regulator_ignore_unused`) since 2026-12-29 20:31.
 - **The root file system is not encrypted yet.**
 - Permission: since 2026-12-29 the owner treats this installation as a test
   system. `boot`, `vendor_boot` and `init_boot` may be written as tests need;
@@ -57,6 +58,8 @@ installation has the same packages. What was not looked at again since is under
 - Scrolling by finger stutters in some programs. Cause not found.
 - Memory: 10.88 GiB of 12 usable, One UI had 10.92.
 - An idle tablet with a nearly dark screen draws about 2.7 W. Not examined.
+  One lead: without `clk_ignore_unused` it is about 3.0 W, with six more
+  clocks off, four of them the display's ([log](log/2026-12-29.md)).
 - USB data to a computer right after a stick or a monitor does not always
   start; turning the plug helps. Patch 0143 is in the kernel, its plug test is
   not done.
