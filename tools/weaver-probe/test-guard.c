@@ -32,6 +32,17 @@ slot_request (guint8 *req, guint32 command, guint32 slot, gboolean value)
   return size;
 }
 
+static gsize
+seed_request (guint8 *req, guint32 tag, const guint8 *states, gsize n)
+{
+  gsize size = 8;
+
+  put_u32 (req, 0, WEAVER_SET_MIGRATION_DATA);
+  size = add_bytes (req, size, tag, states, n);
+  put_u32 (req, 4, (guint32) (size - 8));
+  return size;
+}
+
 int
 main (void)
 {
@@ -104,6 +115,59 @@ main (void)
   size = slot_request (req, WEAVER_UPDATE, 15, FALSE);
   expect ("update with items", WEAVER_UPDATE, 15,
           weaver_request_allowed (req, size), FALSE);
+
+  /* SET_MIGRATION_DATA: bare it is refused (seen above); allowed only as
+   * one item of 16 bytes, all zero but a 1 for slot 14 or 15 */
+  for (i = 0; i < WEAVER_STATES_SIZE; i++)
+    for (c = 0; c < 256; c++)
+      {
+        guint8 states[WEAVER_STATES_SIZE] = { 0 };
+
+        states[i] = (guint8) c;
+        size = seed_request (req, HV_TAG_WEAVER_STATES, states, sizeof (states));
+        expect ("seed, slot and state", i, c, weaver_request_allowed (req, size),
+                (i == 14 || i == 15) && c == 1);
+      }
+  {
+    guint8 states[WEAVER_STATES_SIZE + 1] = { 0 };
+
+    states[14] = states[15] = 1;
+    size = seed_request (req, HV_TAG_WEAVER_STATES, states, WEAVER_STATES_SIZE);
+    expect ("seed, two slots", 14, 15, weaver_request_allowed (req, size), FALSE);
+    states[14] = 0;
+    states[3] = 1;
+    size = seed_request (req, HV_TAG_WEAVER_STATES, states, WEAVER_STATES_SIZE);
+    expect ("seed, another slot too", 3, 15, weaver_request_allowed (req, size),
+            FALSE);
+    states[3] = 0;
+    size = seed_request (req, HV_TAG_WEAVER_STATES, states, WEAVER_STATES_SIZE);
+    expect ("seed, slot 15", 15, 1, weaver_request_allowed (req, size), TRUE);
+    /* other lengths, another tag, more items, a length that does not fit */
+    expect ("seed, short", 15, 1, weaver_request_allowed (req, size - 1), FALSE);
+    size = seed_request (req, HV_TAG_WEAVER_STATES, states, WEAVER_STATES_SIZE - 1);
+    expect ("seed, 15 bytes", 15, 1, weaver_request_allowed (req, size), FALSE);
+    size = seed_request (req, HV_TAG_WEAVER_STATES, states, WEAVER_STATES_SIZE + 1);
+    expect ("seed, 17 bytes", 15, 1, weaver_request_allowed (req, size), FALSE);
+    size = seed_request (req, HV_TAG_WEAVER_VALUE, states, WEAVER_STATES_SIZE);
+    expect ("seed, another tag", 15, 1, weaver_request_allowed (req, size), FALSE);
+    size = seed_request (req, HV_TAG_WEAVER_STATES, states, WEAVER_STATES_SIZE);
+    size = add_int (req, size, HV_TAG_WEAVER_SLOT_ID, 15);
+    put_u32 (req, 4, (guint32) (size - 8));
+    expect ("seed, a slot item too", 15, 1, weaver_request_allowed (req, size),
+            FALSE);
+    size = seed_request (req, HV_TAG_WEAVER_STATES, states, WEAVER_STATES_SIZE);
+    size = add_bytes (req, size, HV_TAG_WEAVER_STATES, states, WEAVER_STATES_SIZE);
+    put_u32 (req, 4, (guint32) (size - 8));
+    expect ("seed, two items", 15, 1, weaver_request_allowed (req, size), FALSE);
+    size = seed_request (req, HV_TAG_WEAVER_STATES, states, WEAVER_STATES_SIZE);
+    put_u32 (req, 4, (guint32) (size - 4));
+    expect ("seed, length", 15, 1, weaver_request_allowed (req, size), FALSE);
+    /* the migration command itself stays refused, with anything */
+    size = seed_request (req, HV_TAG_WEAVER_STATES, states, WEAVER_STATES_SIZE);
+    put_u32 (req, 0, WEAVER_SET_MIGRATION_DATA - 1);
+    expect ("migration", WEAVER_SET_MIGRATION_DATA - 1, 15,
+            weaver_request_allowed (req, size), FALSE);
+  }
 
   if (failures)
     {

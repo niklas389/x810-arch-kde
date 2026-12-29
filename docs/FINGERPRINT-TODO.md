@@ -43,8 +43,12 @@ decompiled — do not send it until confirmed.
 `WEAVER_GET_CONFIG` (`0x2726`) and `WEAVER_GET_THROTTLE_TIME` (`0x2730`), both
 read-only, and for the slot tests of `docs/ENCRYPTION-PLAN.md`, stage 4:
 the read `0x2766` and the write `0x2767` for slots 15 and 14 only (the
-trusted app has no handler for `0x2727`/`0x2728`), and `WEAVER_UPDATE`
-(`0x2729`) only while a wait is pending. For
+trusted app has no handler for `0x2727`/`0x2728`), `WEAVER_UPDATE`
+(`0x2729`) only while a wait is pending, and `SET_MIGRATION_DATA` (`0x2769`,
+owner, 2026-12-29) only to seed state 1 for slot 15 or 14, every other state
+byte zero; the write after it stores record 8 in the element's credential
+store, which the owner has accepted. `0x2768` stays forbidden for that tool
+too. For
 everything else in this file these stay what the tables say: the driver, the
 secure owner and the fingerprint probe refuse them. That tool has its own
 sender (`weaver_send()`) and its own check

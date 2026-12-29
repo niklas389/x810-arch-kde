@@ -18,12 +18,21 @@
  *     read                     0x2766  slots 15 and 14 only; a wrong key is a
  *                                      guess that the element counts
  *       (the trusted app's name table calls the two KV1_ENHANCED_WEAVER_READ
- *       and _WRITE; they are its only read and write, and take a raw slot,
- *       key and value.  It has no handler for the numbers its table calls
- *       WEAVER_READ and WEAVER_WRITE: docs/ENCRYPTION-PIN-ANALYSIS.md, 14)
+ *       and _WRITE; they are its only read and write.  It has no handler
+ *       for the numbers its table calls WEAVER_READ and WEAVER_WRITE.)
  *     WEAVER_UPDATE            0x2729  only after this run has seen a wait
  *                                      pending (the test "G9")
- * Never: WEAVER_INIT, migration, anything else.
+ *     SET_MIGRATION_DATA       0x2769  (owner, 2026-12-29) only to seed the
+ *                                      state 1 for slot 15 or 14: one item of
+ *                                      16 state bytes, all others zero.  The
+ *                                      trusted app refuses read and write
+ *                                      for a slot without a state; with
+ *                                      state 1 the next write also stores a
+ *                                      record (number 8) in the element's
+ *                                      credential store, which the owner
+ *                                      has accepted
+ *                                      (docs/ENCRYPTION-PIN-BUILD.md, 5)
+ * Never: WEAVER_INIT, the migration command 0x2768, anything else.
  *
  * The fingerprint driver's own sender (hwvault_send() in el721-qtee.c) keeps
  * its own allowlist, which has no Weaver command, and is not used here: this
@@ -44,6 +53,7 @@
 #define WEAVER_GET_THROTTLE_TIME 0x2730U
 #define WEAVER_READ 0x2766U  /* KV1_ENHANCED_WEAVER_READ in the name table */
 #define WEAVER_WRITE 0x2767U /* KV1_ENHANCED_WEAVER_WRITE */
+#define WEAVER_SET_MIGRATION_DATA 0x2769U
 
 #define HV_TAG_KV2_CHANNEL 0x01000195U
 #define HV_TAG_KV2_TYPE 0x01000196U
@@ -55,6 +65,9 @@
 #define HV_TAG_WEAVER_SLOT_ID 0x010000ccU
 #define HV_TAG_WEAVER_CD 0x010000cdU /* the other of the two */
 #define HV_TAG_WEAVER_CONFIG 0x020000ceU
+#define HV_TAG_WEAVER_STATES 0x020000cfU /* one state byte for each slot */
+#define WEAVER_STATES_SIZE 16U
+#define WEAVER_STATE_SEED 1U /* the only state this tool may set */
 #define HV_TAG_STATUS 0x01000001U
 #define WEAVER_MAX 32U
 #define HV_TAG_LOG 0x02002710U
@@ -71,6 +84,7 @@ weaver_command_allowed (guint32 command)
     case 0x2730U: /* WEAVER_GET_THROTTLE_TIME */
     case 0x2766U: /* read, slots below only */
     case 0x2767U: /* write, slots below only */
+    case 0x2769U: /* SET_MIGRATION_DATA, state 1 for one slot below only */
     case 0x2778U: /* KV2_GET_APP_INFO */
     case 0x277bU: /* KV2_INIT */
     case 0x277cU: /* KV2_DEINIT */
@@ -98,7 +112,7 @@ weaver_slot_allowed (guint32 slot)
  * is not zero. */
 static gboolean wait_pending;
 
-/* The command, and for the three of stage 4 what it may be sent with. */
+/* The command, and for the four of stage 4 what it may be sent with. */
 static gboolean
 weaver_request_allowed (const guint8 *request, gsize request_size)
 {
@@ -141,6 +155,22 @@ weaver_request_allowed (const guint8 *request, gsize request_size)
       return off == request_size && slots == 1;
     case WEAVER_UPDATE:
       return request_size == 8 && wait_pending;
+    case WEAVER_SET_MIGRATION_DATA:
+      /* one item, the 16 state bytes: all zero but the byte of one allowed
+       * slot, and that one the seed state */
+      if (request_size != 8 + 8 + WEAVER_STATES_SIZE ||
+          get_u32 (request, 8) != HV_TAG_WEAVER_STATES ||
+          get_u32 (request, 12) != WEAVER_STATES_SIZE)
+        return FALSE;
+      for (guint32 i = 0; i < WEAVER_STATES_SIZE; i++)
+        {
+          if (!request[16 + i])
+            continue;
+          if (request[16 + i] != WEAVER_STATE_SEED || !weaver_slot_allowed (i))
+            return FALSE;
+          slots++;
+        }
+      return slots == 1;
     default:
       return TRUE;
     }
@@ -231,6 +261,13 @@ weaver_send (struct qcomtee_object *vault, const guint8 *request,
   return TRUE;
 }
 
+/* What dump() saw in the last answer: main() decides by it whether the next
+ * step of a test is taken. */
+static gboolean last_has_status;
+static guint32 last_status;
+static guint last_to_element;
+static gboolean last_value_equal;
+
 /* The answer's items.  The trusted app's own log lines come as items too;
  * the ones about messages to the element are counted, since a read may be
  * answered from the trusted app's memory without asking the element. */
@@ -242,6 +279,10 @@ dump (const char *label, const guint8 *out, const guint8 *expect,
   gsize end, off = 8;
   guint to_element = 0;
 
+  last_has_status = FALSE;
+  last_status = 0;
+  last_to_element = 0;
+  last_value_equal = FALSE;
   if (payload > HWVAULT_WIRE_SIZE - 8)
     {
       g_print ("%s: implausible payload length %u\n", label, payload);
@@ -264,6 +305,11 @@ dump (const char *label, const guint8 *out, const guint8 *expect,
                              tag == HV_TAG_WEAVER_CD ? "cd (failures or result)" :
                              "";
           g_print ("  tag %08x int   = %u (0x%x) %s\n", tag, v, v, name);
+          if (tag == HV_TAG_STATUS)
+            {
+              last_has_status = TRUE;
+              last_status = v;
+            }
         }
       else if ((tag >> 24) == 2)
         {
@@ -281,10 +327,11 @@ dump (const char *label, const guint8 *out, const guint8 *expect,
           else if (tag == HV_TAG_WEAVER_VALUE)
             {
               /* the value itself is not printed */
+              last_value_equal = expect && v == expect_size &&
+                                 !memcmp (out + off, expect, v);
               g_print ("  tag %08x value len=%u: %s\n", tag, v,
                        !expect ? "nothing to compare with" :
-                       (v == expect_size && !memcmp (out + off, expect, v)) ?
-                       "EQUAL to the value written" :
+                       last_value_equal ? "EQUAL to the value written" :
                        "DIFFERENT from the value written");
             }
           else
@@ -306,6 +353,7 @@ dump (const char *label, const guint8 *out, const guint8 *expect,
         }
     }
   g_print ("  messages to the element in this answer's log: %u\n", to_element);
+  last_to_element = to_element;
 }
 
 static gsize
@@ -365,6 +413,33 @@ ask (struct qcomtee_object *vault, guint32 command, const char *name,
 #define SIMPLE(command, name) \
   ask (vault, command, name, -1, NULL, 0, NULL, 0, FALSE, 0, 0, 0, 0)
 
+/* Give one slot the state 1 in the trusted app's memory; the other 15 state
+ * bytes are sent as zero, which is what they are while nothing has set them. */
+static gboolean
+seed (struct qcomtee_object *vault, int slot)
+{
+  g_autofree guint8 *req = g_malloc0 (HWVAULT_WIRE_SIZE);
+  g_autofree guint8 *res = g_malloc0 (HWVAULT_WIRE_SIZE);
+  g_autoptr (GError) e = NULL;
+  guint8 states[WEAVER_STATES_SIZE] = { 0 };
+  gsize size = 8;
+
+  if (slot < 0 || slot >= (int) WEAVER_STATES_SIZE)
+    return FALSE;
+  states[slot] = WEAVER_STATE_SEED;
+  put_u32 (req, 0, WEAVER_SET_MIGRATION_DATA);
+  size = add_bytes (req, size, HV_TAG_WEAVER_STATES, states, sizeof (states));
+  put_u32 (req, 4, (guint32) (size - 8));
+  if (!weaver_send (vault, req, size, res, &e))
+    {
+      g_print ("SET_MIGRATION_DATA (0x%x): %s\n", WEAVER_SET_MIGRATION_DATA,
+               e ? e->message : "send failed");
+      return FALSE;
+    }
+  dump ("SET_MIGRATION_DATA", res, NULL, 0);
+  return TRUE;
+}
+
 static gboolean
 load (const char *path, guint8 **data, gsize *size)
 {
@@ -390,9 +465,14 @@ usage (void)
   g_print ("usage: gts9p-weaver-probe [select | throttle | update |\n"
            "         write SLOT KEYFILE VALUEFILE |\n"
            "         read SLOT KEYFILE [VALUEFILE] |\n"
-           "         write-read SLOT KEYFILE VALUEFILE]\n"
+           "         write-read SLOT KEYFILE VALUEFILE |\n"
+           "         seed-write-read SLOT KEYFILE VALUEFILE]\n"
            "  SLOT is 14 or 15; the files hold 1 to 32 raw bytes;\n"
-           "  read compares the value it gets with VALUEFILE\n");
+           "  read compares the value it gets with VALUEFILE;\n"
+           "  seed-write-read sets the slot's state to 1 first, goes on to the\n"
+           "  write only if that was answered with status 0 and without a\n"
+           "  message to the element, and to the read only if the write was\n"
+           "  answered with status 0\n");
   return 2;
 }
 
@@ -400,8 +480,11 @@ int
 main (int argc, char **argv)
 {
   const char *mode = argc > 1 ? argv[1] : "config";
-  gboolean do_write = !strcmp (mode, "write") || !strcmp (mode, "write-read");
-  gboolean do_read = !strcmp (mode, "read") || !strcmp (mode, "write-read");
+  gboolean do_seed = !strcmp (mode, "seed-write-read");
+  gboolean do_write = !strcmp (mode, "write") || !strcmp (mode, "write-read") ||
+                      do_seed;
+  gboolean do_read = !strcmp (mode, "read") || !strcmp (mode, "write-read") ||
+                     do_seed;
   g_autoptr (GError) error = NULL;
   El721Qtee *s = g_new0 (El721Qtee, 1);
   qcomtee_result_t result = QCOMTEE_ERROR;
@@ -463,15 +546,46 @@ main (int argc, char **argv)
       /* weaver_send() refuses this unless the answer above carried a wait */
       SIMPLE (WEAVER_UPDATE, "WEAVER_UPDATE");
     }
+  rc = 0;
+  if (do_seed)
+    {
+      if (!seed (vault, slot) || !last_has_status || last_status ||
+          last_to_element)
+        {
+          g_print ("STOP: the seed was not answered with status 0 and no "
+                   "message to the element; no write, no read\n");
+          do_write = do_read = FALSE;
+          rc = 3;
+        }
+    }
   if (do_write)
-    ask (vault, WEAVER_WRITE, "WEAVER_WRITE", slot, key, key_size,
-         value, value_size, TRUE, 0, 0, 0, 0);
+    {
+      gboolean sent = ask (vault, WEAVER_WRITE, "WEAVER_WRITE", slot, key,
+                           key_size, value, value_size, TRUE, 0, 0, 0, 0);
+
+      if (do_seed && (!sent || !last_has_status || last_status))
+        {
+          g_print ("STOP: the write was not answered with status 0; "
+                   "no read\n");
+          do_read = FALSE;
+          rc = 4;
+        }
+    }
   if (do_read)
-    ask (vault, WEAVER_READ, "WEAVER_READ", slot, key, key_size,
-         value, value_size, FALSE, 0, 0, 0, 0);
+    {
+      ask (vault, WEAVER_READ, "WEAVER_READ", slot, key, key_size,
+           value, value_size, FALSE, 0, 0, 0, 0);
+      if (do_seed)
+        {
+          g_print ("RESULT: the value read is %s\n",
+                   last_value_equal ? "the value written" :
+                   "NOT the value written");
+          if (!last_value_equal)
+            rc = 5;
+        }
+    }
   SIMPLE (WEAVER_GET_THROTTLE_TIME, "WEAVER_GET_THROTTLE_TIME");
   SIMPLE (KV2_DEINIT, "KV2_DEINIT");
-  rc = 0;
 
 done:
   if (key)

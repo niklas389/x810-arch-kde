@@ -2,8 +2,7 @@
 
 `gts9p-weaver-probe` talks to the Weaver applet of the K250A secure element
 through the HwVault trusted app. Stages 2 and 4 of `docs/ENCRYPTION-PLAN.md`;
-the layouts are from sections 8, 11 and 13 of
-`docs/ENCRYPTION-PIN-ANALYSIS.md`.
+the layouts are from `docs/ENCRYPTION-PIN-BUILD.md`, sections 3 and 5.
 
 | Command | ID | |
 |---|---|---|
@@ -15,11 +14,18 @@ the layouts are from sections 8, 11 and 13 of
 | write | `0x2767` | slots 15 and 14 only; overwrites, needs no key |
 | read | `0x2766` | slots 15 and 14 only; a wrong key is a counted guess |
 | `WEAVER_UPDATE` | `0x2729` | only after the same run saw a wait pending |
+| `SET_MIGRATION_DATA` | `0x2769` | only state 1 for slot 15 or 14: one item of 16 state bytes, the others zero |
 
 The trusted app's name table calls the read and the write
-`KV1_ENHANCED_WEAVER_READ` / `_WRITE`. They are its only ones and take a raw
-slot, key and value; for `0x2727` / `0x2728` it has no handler (seen on the
-tablet: status 1000; section 14 of the analysis).
+`KV1_ENHANCED_WEAVER_READ` / `_WRITE`. They are its only ones; for `0x2727` /
+`0x2728` it has no handler (seen on the tablet: status 1000).
+
+A slot has a state in the trusted app's memory, unset after each start.
+Without one the write answers 100000 and the read 100007 (seen on the
+tablet). `0x2769` sets it. With state 1 the first write also stores a record
+(number 8) in the element's credential store, where the fingerprint's
+credentials are, and later reads load the state from that record. The owner
+has accepted that write (2026-12-29); nothing we may send removes the record.
 
 That is its whole allowlist (`CLAUDE.md`, "Weaver"). `weaver_send()` refuses
 everything else, `check-weaver-commands` refuses to let anything else be
@@ -29,7 +35,11 @@ one and is not touched.
 
 Modes: none (config and wait), `select`, `throttle` (the wait only),
 `write SLOT KEYFILE VALUEFILE`, `read SLOT KEYFILE [VALUEFILE]` (then the
-wait), `write-read ...`, `update` (wait, update, wait). The files hold 1 to
+wait), `write-read ...`, `update` (wait, update, wait),
+`seed-write-read SLOT KEYFILE VALUEFILE` (state 1 for the slot; the write
+only if the seed was answered with status 0 and without a message to the
+element; the read only if the write was answered with status 0; exit code 3,
+4 or 5 says where it stopped or that the value differs). The files hold 1 to
 32 raw bytes; a value read is compared with VALUEFILE and never printed. Each
 answer ends with the number of messages the trusted app's log shows going to
 the element: a read can be answered from the trusted app's memory.

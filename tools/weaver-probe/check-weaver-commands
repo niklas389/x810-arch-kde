@@ -12,8 +12,10 @@ checks, before anything is compiled:
     and the names of the listed commands stand for their own numbers;
   * weaver_send() asks weaver_request_allowed() before it invokes the
     trusted app, and that refuses commands off the list, a read or a write
-    without exactly one slot item naming slot 14 or 15, and an update
-    unless a wait is pending;
+    without exactly one slot item naming slot 14 or 15, an update
+    unless a wait is pending, and a SET_MIGRATION_DATA that is anything
+    but one item of 16 state bytes, all zero except the state 1 for
+    slot 14 or 15;
   * "a wait is pending" is set in one place only, in weaver_send(), after
     an answer;
   * weaver_send() is the only place in the tool that sends to the trusted
@@ -31,11 +33,18 @@ ALLOWED = {
     0x2730: 'WEAVER_GET_THROTTLE_TIME',
     0x2766: 'WEAVER_READ',    # the trusted app's only read
     0x2767: 'WEAVER_WRITE',   # and its only write
+    0x2769: 'WEAVER_SET_MIGRATION_DATA',  # state 1 for slot 14 or 15 only
     0x2778: 'KV2_GET_APP_INFO',
     0x277b: 'KV2_INIT',
     0x277c: 'KV2_DEINIT',
 }
 SLOTS = {14, 15}
+# What the seed may be: the names the guard uses, and their only values.
+SEED = {
+    'HV_TAG_WEAVER_STATES': 0x020000cf,
+    'WEAVER_STATES_SIZE': 16,
+    'WEAVER_STATE_SEED': 1,
+}
 RANGE = range(0x2700, 0x2800)
 NUMBER = re.compile(r'\b(0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*\b')
 COMMENT = re.compile(r'/\*.*?\*/|//[^\n]*', re.S)
@@ -52,6 +61,15 @@ REQUEST = (
      'does not hold a read or a write to one allowed slot'),
     (r'case WEAVER_UPDATE:\s*return request_size == 8 && wait_pending;',
      'does not hold an update to a pending wait'),
+    (r'case WEAVER_SET_MIGRATION_DATA:\s*'
+     r'if \(request_size != 8 \+ 8 \+ WEAVER_STATES_SIZE \|\|\s*'
+     r'get_u32 \(request, 8\) != HV_TAG_WEAVER_STATES \|\|\s*'
+     r'get_u32 \(request, 12\) != WEAVER_STATES_SIZE\)\s*return FALSE;\s*'
+     r'for \(guint32 i = 0; i < WEAVER_STATES_SIZE; i\+\+\)\s*\{\s*'
+     r'if \(!request\[16 \+ i\]\)\s*continue;\s*'
+     r'if \(request\[16 \+ i\] != WEAVER_STATE_SEED \|\| !weaver_slot_allowed \(i\)\)\s*'
+     r'return FALSE;\s*slots\+\+;\s*\}\s*return slots == 1;',
+     'does not hold SET_MIGRATION_DATA to the state 1 for one allowed slot'),
 )
 
 
@@ -87,6 +105,12 @@ def main(paths):
             defined = re.findall(rf'#define {name} (\S+)', tool)
             if len(defined) != 1 or int(defined[0].rstrip('uUlL'), 0) != value:
                 errors.append(f'{name} is not defined once as {value:#x}')
+        for name, value in SEED.items():
+            defined = re.findall(rf'#define {name} (\S+)', tool)
+            if len(defined) != 1 or int(defined[0].rstrip('uUlL'), 0) != value:
+                errors.append(f'{name} is not defined once as {value:#x}')
+            if re.search(rf'#\s*undef\s+{name}\b', tool):
+                errors.append(f'{name} is undefined again')
         if not GUARD.search(tool):
             errors.append('weaver_send() does not ask weaver_request_allowed() before it '
                           'invokes the trusted app')
