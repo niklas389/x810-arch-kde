@@ -289,11 +289,25 @@ slot; before it:
 
 - the owner adds `WEAVER_WRITE 0x2728` and `WEAVER_READ 0x2727` to the
   Weaver rule by name, for slot 15 only;
-- from Samsung's files: what the throttle query's number is (a wait pending
-  now, in which unit, for which slot?), since it is not a longest wait;
-  what the commit after a write (`81 DF`) is known to do; what a read of a
-  slot that was never written answers; whether the count of wrong guesses
-  and the wait are kept per slot.
+- what section 12 of the analysis (written after these runs) settles and
+  leaves: the throttle query's number is a wait pending now; the query, read
+  and write handlers do select the applet (as the tablet showed); **a
+  legacy write is not followed by the commit `81 DF`**, which only
+  `WEAVER_INIT` and `WEAVER_UPDATE` send. So whether a written slot lasts
+  across power-off without `WEAVER_UPDATE 0x2729` is a question for the
+  tablet, and the first one of stage 4: write, restart, read back. If it
+  does not last, the plan needs a command whose effect in the element
+  nobody has read, and stops there until that is understood.
+- still from Samsung's files, for the two commands and before the tool is
+  written: each one's whole chain from its handler down to the message to
+  the element (the analysis's own method note, after it missed a wrapper);
+  what a read of a slot that was never written answers.
+- for the tablet only: whether the count of wrong guesses and the wait are
+  kept per slot or for all sixteen. Until that is known, wrong keys are
+  sent to slot 15 only in small numbers, with the wait read after each.
+
+Note on section 12: it says the fingerprint was fine after the runs. That
+was not tested; no finger is enrolled.
 
 ## What I would decide now
 
