@@ -238,6 +238,45 @@ Both questions back are answered (section 10 there):
   yes like every step on the tablet that talks to the trusted app, and the
   fingerprint service out of the way while it runs.
 
+## Before the first question to the element (owner, 2026-12-29: chip first)
+
+The owner decided to test the path to the secure element before the root
+partition is encrypted. The first step is `KV2_GET_APP_INFO 0x2778` with
+`tools/fingerprint-probe` (it sends a command and prints the reply's
+items), under the allowlist as it stands. What has to be known from
+Samsung's files before it is sent:
+
+For `KV2_GET_APP_INFO 0x2778`:
+1. The request. Does the handler read items besides the command number?
+   Which tags and types, what do they mean, what did Samsung's client pass
+   as (channel, type)? Which values give the Weaver applet's information,
+   and which values must not be sent because they reach something else?
+2. The order. `KV2_INIT` before and `KV2_DEINIT` after, as the probe does
+   for its other commands, or neither?
+3. The reply. Where the status is, what it is when the applet is missing or
+   cannot be selected, and whether anything is known about the 256 bytes
+   (does Samsung's client read fields out of them, or log them?).
+4. Next to the fingerprint service. After the Weaver applet was selected,
+   does the fingerprint path select its own applet again before each of
+   its commands, or does it count on the selection staying? This decides
+   whether the service only has to be stopped while the probe runs or also
+   restarted afterwards, and later whether an unlock at boot can leave the
+   element in a state the fingerprint service does not expect.
+
+For stage 2 (`WEAVER_GET_CONFIG 0x2726`, `0x2730`; sent only once the rule
+allows them, asked now so that it is one round):
+5. Do these two handlers, and `WEAVER_READ 0x2727`, go through the bring-up
+   that ends in the applet's commit (`81 DF`, `grdg_updateWeaver`), as
+   `WEAVER_INIT` does, or do they only select? If a query sends `81 DF`:
+   what is known about it, and did One UI send it at every unlock?
+6. The reply's exact tags: the configuration's (the analysis has
+   `0x020000..`), and the status or result of both.
+7. Do they need `WEAVER_INIT 0x2725` or `KV2_INIT` sent first to answer?
+
+For stage 4, not needed yet:
+8. Which slots One UI used (how its service picks a slot number), so that
+   the first write goes to one it never touched.
+
 ## What I would decide now
 
 - Start stage 1 (laptop only) and stage 3's early-boot work; neither needs a
