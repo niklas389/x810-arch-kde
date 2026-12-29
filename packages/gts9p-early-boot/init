@@ -86,6 +86,18 @@ find_device() {
 	esac
 }
 
+# The bootloader leaves the panel at its brightest, which suits its logo and
+# not a keyboard.  The system sets its own brightness later.
+dim_panel() {
+	local light max
+	for light in /sys/class/backlight/*; do
+		[ -w "$light/brightness" ] || continue
+		max=$(cat "$light/max_brightness") || continue
+		echo $((max * 15 / 100)) > "$light/brightness" 2>/dev/null ||
+			log "the brightness of ${light##*/} could not be set"
+	done
+}
+
 # udev, for as long as the keyboard runs: libinput takes only devices that
 # udev has marked as input devices, and cryptsetup waits for udev's word that
 # the opened volume's device is there.  What udev learns is kept in /run,
@@ -96,6 +108,7 @@ udev_start() {
 	if [ -z "$run_moves" ]; then
 		mount -t tmpfs -o nosuid,nodev,mode=0755 run /run || return 1
 		run_moves=yes
+		dim_panel
 	fi
 	mkdir -p /run/cryptsetup
 	/usr/lib/systemd/systemd-udevd --daemon --resolve-names=never 2>/dev/kmsg || return 1

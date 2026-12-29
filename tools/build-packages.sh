@@ -38,5 +38,5 @@ for p in "${order[@]}"; do
     PKGEXT=.pkg.tar.zst bash -c "cd '$work/$p' && makepkg -df --noconfirm --nocheck"
   mv "$work/out/$p"-[0-9]*.pkg.tar.zst "$out/"
   # Built against (qrtr) or copied from (unl0kr, into gts9p-early-boot) by later ones.
-  case $p in qrtr|unl0kr) pacman -U --noconfirm "$out/$p"-[0-9]*.pkg.tar.zst ;; esac
+  case $p in qrtr|unl0kr) pacman -U --noconfirm "$(ls -v "$out/$p"-[0-9]*.pkg.tar.zst | tail -n 1)" ;; esac
 done

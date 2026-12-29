@@ -3042,8 +3042,25 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       and `vendor_boot`). The test volume now holds an ext4 and stays
       open at the next start (`early-unlock-test.keep`): that start
       shows whether the system knows a volume opened in the early
-      boot, and whether console text reaches the panel. NOT started
-      with it yet.
+      boot, and whether console text reaches the panel.
+    - Started with -4 (owner: restarted, passphrase typed, the text was seen).
+      The volume opened in the early boot is known to the
+      system: udev has it with its label and links, both device units
+      are active, it mounts; 0 failed units. Console text reaches the
+      panel (fbcon takes over at the first line, 350x109 characters).
+    - The prompt's look (owner: far too bright, the keyboard much too large, no
+      light theme wanted). The panel was
+      at 2047 of 2047 from the bootloader: `init` sets 15 % before the
+      first keyboard. unl0kr -2 has one patch: `[keyboard] height`
+      (38 % of the screen instead of the built-in 55 % in landscape),
+      and no theme button when both themes are the same; the theme
+      is adwaita-dark alone. Seen as a capture of the framebuffer
+      (unl0kr run in the running system without inputs, where it
+      draws into the console's buffer that is not shown), not yet on
+      the panel. gts9p-early-boot -5 in linux-gts9p 7.4.0-22,
+      installed (wrote `init_boot` and `vendor_boot`). NOT started
+      with it yet; whether the brightness can be set that early is
+      not known.
     - Stage 1 was not done by this assistant (its safeguards stopped
       that analysis); the owner had it done elsewhere, the answers are
       sections 8 and 9 of docs/ENCRYPTION-PIN-ANALYSIS.md.
