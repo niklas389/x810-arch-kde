@@ -151,6 +151,38 @@ and `WEAVER_WRITE 0x2728` to the rule, and a backup of what matters exists.
 - The enhanced path only after all of this, and only if a read-only probe
   shows the TA derives keys for us.
 
+## Questions for whoever reads Samsung's files
+
+Beyond stage 1's list. All of it laptop only; none of it is needed for
+stage 3. Sources: the trusted app in `device/fingerprint-research/`, and
+Android's `vendor` partition inside the backup of `super`
+(`device/before-android-removal-2026-12-25/super.img.zst`).
+
+1. **How One UI itself used Weaver on this tablet.** Samsung's Weaver
+   service in `vendor` (the HAL that Android's lock screen talks to): which
+   HwVault commands it sends for "get config", "read" and "write", in which
+   order, with which commands before them in a session (`WEAVER_INIT`,
+   `KV2_INIT`, an authsecret), and whether this model used the legacy or the
+   enhanced pair. A sequence that is known to work is worth more than one
+   put together from the parsers.
+2. **What the Weaver path needs running.** For a legacy read and write:
+   does the trusted app need SPSS/SPU, another trusted app (keymaster), or
+   a helper on the Linux side (a storage or time listener that qcomtee's
+   supplicant would have to serve)? This decides how much has to be up
+   before the root file system in stage 5.
+3. **Does a Weaver command make the trusted app store anything** outside
+   the secure element: in RPMB or in files through a Linux-side listener,
+   and where? Before root there is no place for such files, and `persist`
+   must never be written.
+4. **Is there a count of wrong guesses after which something is erased**,
+   in the trusted app or asked of the element by it (a slot wipe, a reset),
+   as opposed to only a longer wait? And what Samsung's service does when
+   the wait is reported.
+5. **What the allowlisted read-only answers say about Weaver.** The layout
+   of the replies to `KV2_GET_INFO 0x2775` and `KV2_GET_APP_INFO 0x2778`:
+   do they name the Weaver applet, its version or state? Those two may be
+   sent today, so this would be the first fact from the tablet itself.
+
 ## What I would decide now
 
 - Start stage 1 (laptop only) and stage 3's early-boot work; neither needs a
