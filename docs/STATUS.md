@@ -3006,8 +3006,14 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
       11.5 s into the kernel. -3 sets unl0kr's own switch for this
       (`fbdev_force_refresh`), makes the self-test say more, and gives
       it 90 s a try. linux-gts9p 7.4.0-20 with it is installed (wrote
-      `init_boot` and `vendor_boot` again). NOT yet started with -3;
-      whether touch reaches the keyboard is still not known.
+      `init_boot` and `vendor_boot` again).
+    - Second start, with -3 (owner: the keyboard came at once and touch works).
+      Kernel log: keyboard started 1.7 s into the
+      kernel; "self-test: opened at try 1" at 10.4 s; the system
+      started after it, 0 failed units. So before the root file system,
+      on the tablet: picture, touch through udev and libinput,
+      cryptsetup with argon2id at 1 GiB, dm-crypt. What is NOT shown
+      yet: a root partition that is itself a LUKS volume.
     - Stage 1 (reading Samsung's trusted app for the Weaver questions)
       was NOT done: the assistant's safeguards stopped that analysis.
   - Automatic brightness, a correction: "Plasma 6.8 has none" (entry of
