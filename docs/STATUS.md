@@ -3231,6 +3231,15 @@ partition table, the format of `userdata`, and `linuxroot`, `boot`,
     - Stage 1 was not done by this assistant (its safeguards stopped
       that analysis); the owner had it done elsewhere, the answers are
       sections 8 and 9 of docs/ENCRYPTION-PIN-ANALYSIS.md.
+  - Owner, 2026-12-29: the fingerprint target shows the old picture (the
+    plain ring) again. Cause: the target picture and the four animations
+    are the owner's own files in `/etc` (`gts9p-fingerprint-target.svg`,
+    `gts9p-fingerprint-animations/`), in no package, and the release
+    install started from a clean image. Put back from the laptop's copy
+    (ignored `device/fingerprint-target/`). The overlay reads them when
+    it starts: visible after the next login or restart; NOT yet seen by
+    the owner. A reinstall loses them again until they are part of the
+    install steps.
   - Automatic brightness, a correction: "Plasma 6.8 has none" (entry of
     2026-12-27) was wrong. KWin 6.8.4 on the tablet reports "Automatic
     brightness: supported, disabled" for the built-in screen
