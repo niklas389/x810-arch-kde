@@ -25,6 +25,8 @@
 #   recovery   a recovery key typed in upper case without dashes
 #   encrypt    a request to encrypt: done in place, then started again
 #   declined   a request to encrypt, answered with nothing
+#   resume     an encryption that was begun and not finished: a wrong
+#              passphrase, then it goes on and the system starts
 #   pin        a PIN: too short, wrong, the same again, right
 #   pin-wait   three wrong PINs, a wait, the right one typed during it
 #   pin-recovery   a PIN is set, the recovery key is typed
@@ -38,10 +40,13 @@
 #                        before is gone with it, the recovery key opens
 #   selftest   the self-test's volume on a plain root, answered from a
 #              file: a PIN set for it, opened by it at the next start
+#
+# X810_VM_SECTOR=4096 gives the root's disk sectors of that size, as the
+# tablet's storage has them (default 512).
 set -euo pipefail
 image=$(realpath "${1:?IMAGE_GZ}"); package=$(realpath "${2:?EARLY_BOOT_PACKAGE}")
 work=${3:?WORKDIR}; shift 3
-scenarios=("$@"); [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain fallback luks recovery encrypt declined \
+scenarios=("$@"); [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain fallback luks recovery encrypt declined resume \
 	pin pin-wait pin-recovery pin-no-element pin-one-read pin-set pin-set-no-recovery pin-set-refused \
 	pin-set-garbled selftest)
 mkdir -p "$work"; work=$(cd "$work" && pwd)
@@ -50,6 +55,7 @@ rm -rf "$work/base"; mkdir -p "$work/base"; cd "$work/base"
 good='right horse battery'
 key=cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv
 part_mib=300
+sector=${X810_VM_SECTOR:-512}
 pin=271828
 salt=00112233445566778899aabbccddeeff
 
@@ -260,7 +266,16 @@ disk() {
 	# $tree: a function that puts more into the root, if set
 	[ -z "${tree:-}" ] || "$tree" "$name-tree/var/lib/gts9p-arch"
 	rm -f "$name.part" "$name.img"
-	if [ "$kind" != plain ]; then
+	if [ "$kind" = begun ]; then
+		# As after a stop right at the beginning: the header is there and
+		# says what is to be done, no data has been touched.
+		truncate -s $((part_mib - 32))M "$name.part"
+		mkfs.ext4 -q -b 4096 -L ARCH_X810 -d "$name-tree" "$name.part"
+		truncate -s ${part_mib}M "$name.part"
+		printf %s "$good" | cryptsetup reencrypt --encrypt --init-only --type luks2 --reduce-device-size 32M \
+			--sector-size 4096 --batch-mode --key-file=- --pbkdf argon2id --pbkdf-memory 32768 \
+			--pbkdf-parallel 1 --pbkdf-force-iterations 4 "$name.part" > /dev/null
+	elif [ "$kind" != plain ]; then
 		truncate -s $((part_mib - 32))M "$name.part"
 		mkfs.ext4 -q -b 4096 -L ARCH_X810 -d "$name-tree" "$name.part"
 		truncate -s ${part_mib}M "$name.part"
@@ -291,7 +306,8 @@ disk() {
 		mkfs.ext4 -q -b 4096 -L ARCH_X810 -d "$name-tree" "$name.part"
 	fi
 	truncate -s $((part_mib + 2))M "$name.img"
-	printf 'label: gpt\nstart=2048, size=%d, name=%s\n' $((part_mib * 2048)) "$label" | sfdisk -q "$name.img"
+	printf 'label: gpt\nstart=%d, size=%d, name=%s\n' $((1048576 / sector)) $((part_mib * 1048576 / sector)) "$label" |
+		sfdisk -q --sector-size "$sector" "$name.img"
 	dd if="$name.part" of="$name.img" bs=1M seek=1 conv=notrunc status=none
 	rm "$name.part"
 }
@@ -319,7 +335,8 @@ boot() {
 		-kernel Image -initrd initrd \
 		-append "console=ttyAMA0 ignore_loglevel root=LABEL=ARCH_X810 rootfstype=ext4 panic=1" \
 		-drive if=none,file=decoy.img,format=raw,id=d0 -device virtio-blk-pci,drive=d0 \
-		-drive if=none,file="$name.img",format=raw,id=d1 -device virtio-blk-pci,drive=d1 \
+		-drive if=none,file="$name.img",format=raw,id=d1 \
+		-device virtio-blk-pci,drive=d1,logical_block_size=$sector,physical_block_size=$sector \
 		-drive if=none,file=element.img,format=raw,id=d2 -device virtio-blk-pci,drive=d2 \
 		< /dev/null > "$log" 2>&1 || echo "qemu ended with status $?" >> "$log"
 }
@@ -397,6 +414,19 @@ for scenario in "${scenarios[@]}"; do
 		expect "$work/encrypt-again.log" "/dev/vdb1 is open" \
 			"vm-system: started; id real; root /dev/mapper/root; request gone"
 		never "$work/encrypt-again.log" "is to be encrypted" "id decoy" ;;
+	resume)
+		disk resume linuxroot begun encrypt-root
+		header resume | grep -q online-reencrypt || same "resume: the disk as made" "no reencryption pending" "pending"
+		boot resume "$log" "not the passphrase" "$good"
+		expect "$log" "Encrypting this tablet was interrupted and goes on now" \
+			"vm-unl0kr: asked 2 times" \
+			"/dev/vdb1 is open" "vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$log" "id decoy" "is to be encrypted" "vm-unl0kr: asked 3 times"
+		! header resume | grep -q online-reencrypt || same "resume: afterwards" "reencryption still pending" "finished"
+		boot resume "$work/resume-again.log" "$good"
+		expect "$work/resume-again.log" "/dev/vdb1 is open" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$work/resume-again.log" "was interrupted" "id decoy" ;;
 	declined)
 		disk declined linuxroot plain encrypt-root
 		boot declined "$log" "<empty>"

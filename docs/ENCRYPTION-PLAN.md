@@ -74,7 +74,10 @@ root partition is not encrypted yet.
 - `gts9p-encrypt-root` turns the root partition into a LUKS2 volume in place, at
   a start, when `/var/lib/gts9p-arch/encrypt-root` asks for it. Same way for a
   fresh installation and one in use. Interrupted, it goes on at the next start.
-  Seen on images in files only, checksums equal, also after being killed.
+  Seen on images in files only, checksums equal, also after being killed;
+  and in the virtual machine on a disk with sectors of 4096 bytes like the
+  tablet's storage, also begun and finished at the next start (`resume`).
+  The partition itself is the first time on real storage.
 - Missing: the preparations in section 3 of [PLAN.md](PLAN.md).
 
 **4. Weaver in the running system.** Done with test keys on slot 15.

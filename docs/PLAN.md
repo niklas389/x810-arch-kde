@@ -113,7 +113,9 @@ Gaps found in the review of 2026-12-29.
 - [x] The notice "up to 40 minutes" is from before the storage fix: a 4 GiB
       file on the tablet took 18 s, 17 minutes for the partition at that
       rate; the notice says about 20.
-- [ ] A copy of the owner's data off the tablet.
+- [x] A copy of the owner's data off the tablet: not needed (owner,
+      2026-12-30: nothing on it yet that matters; should it be lost, so be
+      it).
 
 Fixes to the early start (`packages/gts9p-early-boot`):
 
@@ -147,7 +149,11 @@ start only, on the tablet.
 
 - [ ] Recovery: the owner has seen faults in TWRP and wants it mended.
       First write down which; the way back of section 3 depends on it.
-- [ ] PIN change and what to do after a lockout, in the Companion.
+- [ ] The encryption in the Companion (owner, 2026-12-30): a page that
+      offers to encrypt while the root is not encrypted, and afterwards
+      shows and manages it: recovery key, PIN set, changed and taken off,
+      the header's copy, what to do after a lockout. `gts9p-encryption`
+      is what it would call; the yes for encrypting stays a person's.
 - [ ] Encryption progress and long waits in the prompt's own look, dim and
       moving (OLED).
 - [ ] `super` becomes swap with a fresh key at each boot. First keep what a
