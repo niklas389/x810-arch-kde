@@ -11,10 +11,15 @@
 #                                        partition in place
 #   gts9p-encryption pin                 ask the next start to set a boot PIN,
 #                                        or another one
+#   gts9p-encryption pin-off             take the boot PIN off the volume
+#                                        (asks for the passphrase or the
+#                                        recovery key)
 #   gts9p-encryption cancel              take both requests back
 #   gts9p-encryption header-backup FILE  copy the volume's LUKS header to FILE
 #
-# Nothing here touches the partition except header-backup, which reads it.
+# Nothing here touches the partition except header-backup, which reads it,
+# and pin-off, which removes the PIN's key slot and token from its header.
+# Nothing here talks to the secure element.
 # A request is a file in /var/lib/gts9p-arch; init takes it back when it has
 # acted on it and leaves what came of it next to it.
 #
@@ -160,6 +165,34 @@ pin() {
 	echo "6 digits or more; an empty answer leaves things as they are. 'gts9p-encryption cancel' takes it back."
 }
 
+# The volume forgets its PIN: the key slot that the element's value opens,
+# and the token that says where to ask.  cryptsetup wants another key for it
+# and asks for that itself.
+pin_off() {
+	need_partition
+	local id keyslot
+	is_luks || die "the root partition is not encrypted"
+	id=$(dump | sed -n 's/^ *\([0-9][0-9]*\): gts9p-weaver$/\1/p' | head -n 1)
+	[ -n "$id" ] || die "there is no boot PIN on the volume"
+	keyslot=$(cryptsetup token export --token-id "$id" "$part" 2>/dev/null |
+		sed -n 's/.*"keyslots" *: *\[ *"\([0-9][0-9]*\)" *\].*/\1/p')
+	[ -n "$keyslot" ] || die "the PIN's token names no key slot; nothing changed"
+	has_token systemd-recovery ||
+		echo "Mind: there is no recovery key on the volume; after this only passphrases open it."
+	echo "The passphrase or the recovery key, to take the PIN off:"
+	cryptsetup luksKillSlot "$part" "$keyslot" ||
+		die "the PIN's key slot was not removed; nothing changed"
+	cryptsetup token remove --token-id "$id" "$part" ||
+		die "the PIN's key slot is gone, its token is not: cryptsetup token remove --token-id $id $part"
+	rm -f "$state/set-boot-pin" 2>/dev/null
+	cat <<EOF
+The boot PIN is off: the next start asks for the passphrase or recovery key.
+The secure element keeps the old PIN's value until another PIN is set, so a
+copy of the header from before still opens with the old PIN on this tablet:
+destroy such copies, and make a new one (gts9p-encryption header-backup FILE).
+EOF
+}
+
 cancel() {
 	need_write
 	local was=
@@ -200,6 +233,7 @@ case "${1:-}" in
 	status) status ;;
 	encrypt) encrypt ;;
 	pin) pin ;;
+	pin-off) pin_off ;;
 	cancel) cancel ;;
 	header-backup) header_backup "${2:-}" ;;
 	*)

@@ -15,15 +15,15 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   `vbmeta` has verification disabled. `recovery` is TWRP 3.7.1 with our
   device-tree fix.
 - Installed: release image of 2026-12-28 with updates by pacman since.
-  Kernel r60 (linux-gts9p 7.4.0-42: r57, the storage link at gear 5, plus
+  Kernel r60 (linux-gts9p 7.4.0-43: r57, the storage link at gear 5, plus
   the panel's own 60 Hz drive in the 60 and 30 Hz modes, and switches and
   test files for the display's idle power that change nothing by default;
   the command line without `pd_ignore_unused` and
   `regulator_ignore_unused`) since 2026-12-30 00:17; the early boot of
   -41 (gts9p-early-boot -14: the root by its partition, the Weaver tool,
-  and the boot PIN's whole way) since 02:36. -42 has the same boot set and
+  and the boot PIN's whole way) since 02:36. -43 has the same boot set and
   adds the command `gts9p-encryption` (how things stand, the requests for
-  the next start, a copy of the LUKS header).
+  the next start, a copy of the LUKS header, the PIN taken off).
 - **The root file system is not encrypted yet.**
 - Permission: since 2026-12-29 the owner treats this installation as a test
   system. `boot`, `vendor_boot` and `init_boot` may be written as tests need;

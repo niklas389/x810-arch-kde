@@ -139,8 +139,10 @@ linux-gts9p, run as root): `status` (encrypted or not, key slots, recovery
 key, PIN, what is asked for at the next start, whether the header has
 changed since its last copy), `encrypt` and `pin` (leave the request for the
 next start; `encrypt` only after the partition's name is typed at a
-terminal, `pin` only with a recovery key on the volume), `cancel`, and
-`header-backup FILE`. A copy of the header opens the volume for every key
+terminal, `pin` only with a recovery key on the volume), `cancel`,
+`pin-off` (the PIN's key slot and token removed with another key; nothing
+is sent to the element, which keeps the old value until another PIN is
+set), and `header-backup FILE`. A copy of the header opens the volume for every key
 that was valid when it was made: it is kept off the tablet like a key, and
 an older one is destroyed once a passphrase in it has been given up.
 

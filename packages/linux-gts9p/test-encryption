@@ -87,12 +87,30 @@ want "header backup" 0 "copied to $t/header" "SHA-256" "Keep it like a key"
 cryptsetup isLuks "$t/header" || { echo "FAIL header backup: not a LUKS header" >&2; bad=1; }
 run "" header-backup "$t/header"; want "header backup, again" 1 "exists already"
 run "" status;                want "status after the backup" 0 "the last one is of the header as it is now"
-printf '{"type":"gts9p-weaver","keyslots":["1"],"slot":15,"salt":"00112233445566778899aabbccddeeff","t":4,"m":18,"p":4}' > "$t/token"
+printf %s 'the value from the element' > "$t/new"
+printf %s 'a passphrase' | cryptsetup luksAddKey --batch-mode --key-file=- \
+	--pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$t/part" "$t/new"
+printf '{"type":"gts9p-weaver","keyslots":["2"],"slot":15,"salt":"00112233445566778899aabbccddeeff","t":4,"m":18,"p":4}' > "$t/token"
 cryptsetup token import --json-file "$t/token" "$t/part"
 run "" status
 want "status with a PIN" 0 "Boot PIN: set" "the header has changed since the last one" "The last request for a PIN: set."
 run "" pin;                   want "pin, another" 0 "asks for the new PIN, twice"
 run "" cancel
+
+# The PIN taken off: only with another key, then slot and token are gone.
+run "not the passphrase" pin-off; want "pin-off, a wrong key" 1 "nothing changed"
+run "" status;                want "status after a refused pin-off" 0 "3 key slots" "Boot PIN: set"
+: > "$t/state/set-boot-pin"
+run "a passphrase" pin-off;   want "pin-off" 0 "The boot PIN is off" "destroy such copies"
+gone set-boot-pin "pin-off"
+run "" status;                want "status after pin-off" 0 "2 key slots" "Boot PIN: none" "Recovery key: there is one"
+printf %s 'the value from the element' > "$t/new"
+! cryptsetup open --test-passphrase --key-file "$t/new" "$t/part" 2>/dev/null ||
+	{ echo "FAIL pin-off: the element's value still opens the volume" >&2; bad=1; }
+printf %s 'a recovery key' > "$t/new"
+cryptsetup open --test-passphrase --key-file "$t/new" "$t/part" ||
+	{ echo "FAIL pin-off: the recovery key does not open any more" >&2; bad=1; }
+run "a passphrase" pin-off;   want "pin-off, no PIN" 1 "there is no boot PIN"
 
 [ $bad = 0 ] && echo "test-encryption: gts9p-encryption says, asks and refuses as described"
 exit $bad

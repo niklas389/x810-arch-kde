@@ -74,8 +74,13 @@ Stage 5 of [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md), with the root still plain.
 - [ ] Screens that last: the keyboard without touch and a wait of minutes
       still stand as they are drawn. Panel off after a while without touch,
       and a number pad instead of the keyboard for a PIN.
-- [ ] A way to take a PIN off again, and the request itself from the
-      running system (a command or the Companion).
+- [x] A way to take a PIN off again: `gts9p-encryption pin-off` removes
+      the PIN's key slot and token with another key (seen on the tablet
+      with a copy of the test volume). The element keeps the value until
+      another PIN is set; the command says what that means for older
+      copies of the header.
+- [x] The request for a PIN from the running system: `gts9p-encryption
+      pin`. No button in the Companion yet.
 - [ ] Changing the PIN from the running system as well, not only at a
       start (owner, 2026-12-30). There the fingerprint service holds the
       trusted app, and the element takes one session per power-on: to be
@@ -100,7 +105,7 @@ Gaps found in the review of 2026-12-29.
 - [ ] Off the tablet with it after every change of the slots; each step of
       section 4 says so.
 - [x] The requests come from a command, `gts9p-encryption encrypt` and
-      `pin` (linux-gts9p -42). `encrypt` wants the partition's name typed
+      `pin` (linux-gts9p -42, -43). `encrypt` wants the partition's name typed
       at a terminal: that is the owner's yes, and nothing else creates the
       request. No button in the Companion yet.
 - [x] The notice "up to 40 minutes" is from before the storage fix: a 4 GiB
