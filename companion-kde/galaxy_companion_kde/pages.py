@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The pages of the window: upstream's, in upstream's order, each under the
 condition upstream's window (galaxy_companion/window.py, _build) gives it,
-and one of our own, Display & touch.
+and two of our own, Display & touch and Encryption.
 
 Not here: upstream's GNOME page, which lists GNOME Shell extensions.  The
 pages without a QML file belong to hardware or systems the Arch image for the
@@ -20,7 +20,7 @@ from galaxy_companion import sleep_mode
 from galaxy_companion import subsystems
 from galaxy_companion import update_bundle
 
-from . import display_bridge
+from . import display_bridge, encryption_bridge
 from .i18n import _
 
 
@@ -74,6 +74,10 @@ def available(device):
          Page("dualboot", _("Dualboot"), "drive-multidisk-symbolic", "DualbootPage.qml")),
         (has("fingerprint"),
          Page("fingerprint", _("Fingerprint"), "fingerprint-symbolic", "FingerprintPage.qml")),
+        # Ours: the encrypted root of this tablet's Arch image.
+        (encryption_bridge.available(),
+         Page("encryption", "Encryption", "drive-harddisk-encrypted-symbolic",
+              "EncryptionPage.qml")),
         (has("battery") and battery_info.available(),
          Page("battery", _("Battery"), "battery-good-symbolic", "BatteryPage.qml")),
         (has("sensors") and sensors.available(),

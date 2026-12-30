@@ -10,6 +10,9 @@ Kirigami.PromptDialog {
     id: dialog
 
     property string confirmText
+    property string cancelText: App.tr("Cancel")
+    // False while something in the dialog is still to be filled in.
+    property bool confirmEnabled: true
     property bool destructive: false
     property bool answeredYes: false
 
@@ -32,11 +35,12 @@ Kirigami.PromptDialog {
 
     customFooterActions: [
         Kirigami.Action {
-            text: App.tr("Cancel")
+            text: dialog.cancelText
             icon.name: "dialog-cancel"
             onTriggered: dialog.close()
         },
         Kirigami.Action {
+            enabled: dialog.confirmEnabled
             text: dialog.confirmText
             icon.name: dialog.destructive ? "dialog-warning" : "dialog-ok"
             onTriggered: {

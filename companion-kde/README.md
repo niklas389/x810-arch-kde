@@ -23,6 +23,7 @@ the logic.
 | `galaxy_companion_kde/settings_bridge.py` | Upstream's GSettings (`io.github.agcarbajo.GalaxyCompanion`, in dconf) |
 | `galaxy_companion_kde/keys.py` | The on-screen keyboard and key combinations of "Simulate a key" |
 | `galaxy_companion_kde/background.py`, `helper.py`, `polling.py` | Reads off the GUI thread, `pkexec` runs, refresh while a page is on screen |
+| `galaxy_companion_kde/restart.py` | Plasma's restart screen, for the pages that offer a restart |
 | `galaxy_companion_kde/i18n.py` | Upstream's translation tables, in the language Plasma shows |
 | `qml/` | `Main.qml` (window and sidebar), one file for each page, and the parts pages share |
 | `tests/` | Tests that need no tablet |
@@ -30,7 +31,7 @@ the logic.
 The bridges are QML singletons of the module `GalaxyCompanion`: `App`,
 `Preferences`, `Hardware`, `Actions`, `Home`, `Pen`, `CoverKeyboard`, `Sound`,
 `SpeakerProtection`, `System`, `Dualboot`, `Fingerprint`, `Battery`, `Sensors`,
-`Developer`.
+`Developer`, `Encryption`.
 
 Upstream's logic answers through GLib's main loop (GSettings, D-Bus proxies,
 `GLib.idle_add`, `Gio.Subprocess`). Qt runs that loop on Linux, so the modules
@@ -89,6 +90,7 @@ pages say so when it does not run, and what does not work without it.
 | System | Torch and its brightness, an action for a double press and a hold of each hardware button, USB data |
 | Dualboot | The saved systems with "On next restart" / "Restart now" / "Keep this system", the storage shares, restart into recovery or Download mode, switching without the password, factory reset |
 | Fingerprint | The fingers fprintd has, adding one (it becomes "Fingerprint N"; progress, cancel), an optional name of one's own for each, testing, deleting, the diagnostics log, the overlay switch |
+| Encryption | Whether the tablet is encrypted, by what, the boot PIN, the recovery key, the copy of the header, what the next start is asked for and what came of the last PIN; asking for a new boot PIN or for the encryption at the next start, taking that back, Plasma's restart screen; the commands for what needs a key typed. Not a page of upstream's; shown when `/usr/bin/gts9p-encryption` (`packages/linux-gts9p`) is there. See below |
 | Battery | Level and readings, charger, fast charging, charge limit, Wi-Fi in sleep, details |
 | Sensors | Compass, accelerometer, gyroscope, magnetometer and ambient light, read while the page is on screen |
 | Developer | USB and wireless debugging with the allowed computers, revoking them, deep sleep |
@@ -120,13 +122,34 @@ the bug report and the panel's refresh rate on the Developer page, and the
 fingerprint data warning with its Developer options (the fingerprint reader
 is not in use here).
 
+## The Encryption page
+
+The page never takes a PIN, a passphrase or the recovery key. A key is added
+to the volume only with one that is on it already, and other programs of a
+desktop session may read along where one is typed. So the page leaves a
+request, and the early boot asks for the new PIN on its own keyboard after
+the tablet was opened as usual. The page's one text field takes the
+partition's name, the yes that `gts9p-encryption encrypt` wants.
+
+Two programs of `packages/linux-gts9p` stand between the page and
+`gts9p-encryption`, because `pkexec` picks the polkit action by the program:
+
+| Program | Words | Polkit |
+|---|---|---|
+| `/usr/libexec/gts9p-encryption-companion-state` | none: prints `gts9p-encryption state` | runs without a question |
+| `/usr/libexec/gts9p-encryption-companion` | `request-pin`, `request-encrypt` (the typed name on its input), `cancel`, `state` | asks every time |
+
+`gts9p-encryption encrypt` takes its yes from a person: at a terminal, or
+from this helper, which hands on the name typed into the page's question
+after polkit has asked. The command for a terminal is on the page too.
+
 ## Where it differs from the GTK window
 
 - **Language.** Upstream speaks a language only if GNOME Shell's translation
   for it is installed, which on a Plasma system means always English. This
   window follows the locale (`i18n.py`). The texts upstream does not have are
   English only: the notes about the session service, about a missing
-  fingerprint reader, and those named below.
+  fingerprint reader, the Encryption page, and those named below.
 - **Errors are shown.** Where upstream silently puts a switch back, this
   window also says why, with the helper's own message, in a notification at
   the bottom of the window. Two prompts that were dismissed stay silent, as
@@ -206,7 +229,8 @@ replaced here.
 They need PySide6, Kirigami, Breeze's icons and upstream's package, but no
 tablet and no screen. The files upstream's modules read are created in a
 temporary directory (`tests/fake_tablet.py`); the privileged helper, the
-session service, the boot helpers, fprintd's client and the sensor streams
+session service, the boot helpers, the encryption's helpers, Plasma's
+restart screen, fprintd's client and the sensor streams
 are stand-ins, and the settings are kept in memory. No helper of the tablet
 is run, and nothing is sent to a fingerprint reader.
 
@@ -216,7 +240,7 @@ against upstream's source; that every translated text is one upstream has and
 every icon exists; and the window itself, loaded without a screen: every page
 at 1400×876, 876×1400 and 420×760 without a warning from these files, and the
 taps that matter (a confirmation before USB debugging, deep sleep, the factory
-reset and deleting a fingerprint; a switch that goes back after a refusal;
+reset, deleting a fingerprint, a boot PIN and encrypting; a switch that goes back after a refusal;
 choosing an action, an application and a key; a system switch; the pen's test
 box).
 

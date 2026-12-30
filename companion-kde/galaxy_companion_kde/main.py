@@ -18,6 +18,7 @@ from .battery_bridge import BatteryBridge
 from .developer_bridge import DeveloperBridge
 from .display_bridge import DisplayBridge
 from .dualboot_bridge import DualbootBridge
+from .encryption_bridge import EncryptionBridge
 from .fingerprint_bridge import FingerprintBridge
 from .hardware_service import HardwareService
 from .home_bridge import HomeBridge
@@ -90,6 +91,7 @@ def main(argv):
         "System": SystemBridge(application),
         "Dualboot": DualbootBridge(application),
         "Fingerprint": FingerprintBridge(application),
+        "Encryption": EncryptionBridge(application),
         "Battery": BatteryBridge(application),
         "Sensors": SensorsBridge(application),
         "Developer": DeveloperBridge(application),

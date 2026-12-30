@@ -7,6 +7,7 @@
 # leaves the requests that init acts on at the next start.
 #
 #   gts9p-encryption status
+#   gts9p-encryption state               the same as key=value lines, for programs
 #   gts9p-encryption encrypt             ask the next start to encrypt the root
 #                                        partition in place
 #   gts9p-encryption pin                 ask the next start to set a boot PIN,
@@ -65,6 +66,18 @@ epoch() {
 
 has_token() {
 	dump | grep -q "^ *[0-9][0-9]*: $1\$"
+}
+
+# The key slot that the recovery key's token names, if the volume has that
+# key slot.  A token alone opens nothing: a PIN is set, and the engine's
+# rewrite told about its slots, only with a recovery key that is there.
+recovery_slot() {
+	local slot
+	slot=$(dump | sed -n '/^Tokens:/,/^Digests:/p' |
+		sed -n '/: systemd-recovery$/,/Keyslot:/s/^[[:space:]]*Keyslot: *\([0-9][0-9]*\)$/\1/p' | head -n 1)
+	[ -n "$slot" ] || return 1
+	dump | sed -n '/^Keyslots:/,/^Tokens:/p' | grep -q "^  $slot: luks2\$" || return 1
+	echo "$slot"
 }
 
 # The sector size of the volume's data, in bytes.
@@ -149,15 +162,101 @@ status() {
 	fi
 }
 
+# The first line of the input as it may stand behind a key=: no control
+# characters, and not without end.
+one_line() {
+	head -n 1 | tr -d '\000-\037\177' | cut -c 1-300
+}
+
+# What status says, for programs (Galaxy Companion's Encryption page): always
+# the same keys in this order, each on a line of its own.  "format" goes up
+# when a key changes its meaning or goes; new keys may be added without that.
+#
+#   format=1
+#   partition=        the name that encrypt wants typed
+#   device=           the partition, for commands that name it
+#   encrypted=        yes | no
+#   encrypting=       yes | no: encrypting was begun and goes on at the next start
+#   opened=           engine | dm-crypt | unknown | none (not encrypted)
+#   sector_size=      of the volume, in bytes; empty when not encrypted
+#   key_slots=        how many keys open the volume
+#   recovery_key=     yes | no | broken (its token names no key slot that is there)
+#   boot_pin=         yes | no
+#   header_copy=      current | outdated | none
+#   request_encrypt=  yes | no: asked for at the next start
+#   request_pin=      yes | no: the same
+#   encrypt_failed=   why the last try to encrypt did not finish, or empty
+#   pin_result=       what came of the last request for a PIN ("set", or
+#                     "not set: ..."), or empty
+state_lines() {
+	need_partition
+	# Without the right to read it, an encrypted partition would look like
+	# one that is not.
+	[ -r "$part" ] || die "$part cannot be read: run this as root"
+	local header='' encrypted=no encrypting=no opened=none recovery=no pin=no copy=none backed
+	local ask_encrypt=no ask_pin=no encrypt_failed='' pin_result=''
+	if is_luks; then
+		encrypted=yes
+		# Read once: all the answers are about the same header.
+		header=$(dump)
+		[ -n "$header" ] || die "the header of $part could not be read"
+		dump() { printf '%s\n' "$header"; }
+		! dump | grep -q online-reencrypt || encrypting=yes
+		case "$(mapping)" in
+			gts9p-inline-*) opened=engine ;;
+			CRYPT-*) opened=dm-crypt ;;
+			*) opened=unknown ;;
+		esac
+		if recovery_slot > /dev/null; then
+			recovery=yes
+		elif has_token systemd-recovery; then
+			recovery=broken
+		fi
+		! has_token gts9p-weaver || pin=yes
+		backed=$(cat "$state/header-backup.epoch" 2>/dev/null)
+		if [ -n "$backed" ]; then
+			copy=outdated
+			[ "$backed" != "$(epoch)" ] || copy=current
+		fi
+	fi
+	[ ! -e "$state/encrypt-root" ] || ask_encrypt=yes
+	[ ! -e "$state/set-boot-pin" ] || ask_pin=yes
+	if [ -e "$state/encrypt-root.failed" ]; then
+		encrypt_failed=$(tail -n 1 "$state/encrypt-root.failed" 2>/dev/null | one_line)
+		: "${encrypt_failed:=no reason was written down}"
+	fi
+	[ ! -e "$state/set-boot-pin.result" ] || pin_result=$(one_line < "$state/set-boot-pin.result")
+	cat <<EOF
+format=1
+partition=$name
+device=$part
+encrypted=$encrypted
+encrypting=$encrypting
+opened=$opened
+sector_size=$([ $encrypted = no ] || sector)
+key_slots=$(printf '%s\n' "$header" | grep -c '^ *[0-9][0-9]*: luks2')
+recovery_key=$recovery
+boot_pin=$pin
+header_copy=$copy
+request_encrypt=$ask_encrypt
+request_pin=$ask_pin
+encrypt_failed=$encrypt_failed
+pin_result=$pin_result
+EOF
+}
+
 encrypt() {
 	need_partition
 	need_write
-	local typed here
+	local typed here by=${1:-}
+	[ -z "$by" ] || [ "$by" = companion ] || die "usage: gts9p-encryption encrypt"
 	is_luks && die "the root partition is encrypted already"
-	# The yes is the owner's, typed at the tablet or a terminal on it: no
-	# script's and no pipe's.
-	if [ -z "${GTS9P_STATE:-}" ] && ! [ -t 0 ]; then
-		die "this is asked for at a terminal only"
+	# The yes is a person's: the name typed at a terminal on the tablet, or
+	# typed into Galaxy Companion's question after polkit asked for a finger
+	# or the password (its helper alone says "companion").  No other
+	# script's and no other pipe's.
+	if [ -z "${GTS9P_STATE:-}" ] && [ "$by" != companion ] && ! [ -t 0 ]; then
+		die "this is asked for at a terminal or in Galaxy Companion only"
 	fi
 	here=$(readlink -f "$part")
 	[ "$(readlink -f "$(mounted_root)")" = "$here" ] ||
@@ -190,6 +289,8 @@ pin() {
 	dump | grep -q online-reencrypt && die "the root partition is still being encrypted"
 	has_token systemd-recovery ||
 		die "there is no recovery key yet, and a PIN is not set without one: systemd-cryptenroll --recovery-key $part"
+	recovery_slot > /dev/null ||
+		die "the recovery key's token names a key slot that the volume does not have: no PIN is set without a recovery key that opens"
 	( umask 077; : > "$state/set-boot-pin" ) || die "the request could not be written"
 	rm -f "$state/set-boot-pin.result"
 	if has_token gts9p-weaver; then
@@ -198,6 +299,7 @@ pin() {
 		echo "Asked for. At the next start, after the passphrase or recovery key, the keyboard asks for a PIN, twice."
 	fi
 	echo "6 digits or more; an empty answer leaves things as they are. 'gts9p-encryption cancel' takes it back."
+	echo "Have the recovery key at hand: if the secure element does not take the new PIN, the old one is gone too."
 }
 
 # The volume forgets its PIN: the key slot that the element's value opens,
@@ -249,7 +351,7 @@ engine() {
 			die "this kernel has no dm-inlinecrypt: the volume would be rewritten and still be opened by dm-crypt"
 	fi
 	slots=$(dump | sed -n 's/^ *\([0-9][0-9]*\): luks2$/\1/p' | tr '\n' ' ')
-	recovery=$(dump | sed -n '/^Tokens:/,/^Digests:/p' | sed -n '/: systemd-recovery$/,/Keyslot:/s/^[[:space:]]*Keyslot: *\([0-9][0-9]*\)$/\1/p' | head -n 1)
+	recovery=$(recovery_slot) || recovery=
 	cat <<EOF
 This encrypts the root partition ($name) again, with 512-byte sectors and a
 new volume key, while the system runs. From the next start on the storage
@@ -279,7 +381,7 @@ EOF
 		if dump | grep -q online-reencrypt; then
 			die "cryptsetup stopped (status $rc); it goes on at the next start, after a passphrase"
 		fi
-		die "cryptsetup did not begin (status $rc); nothing changed"
+		die "cryptsetup did not begin (status $rc); no data and no key changed (the header may count as newer than its copy)"
 	fi
 	# Every block was written again, the unused ones too: tell the storage
 	# which ones the file system does not need, or it writes slowly.
@@ -315,7 +417,6 @@ header_backup() {
 	[ ! -e "$file" ] || die "$file exists already"
 	( umask 077; cryptsetup luksHeaderBackup "$part" --header-backup-file "$file" ) ||
 		die "the header could not be copied (run this as root)"
-	chmod 600 "$file"
 	if [ -d "$state" ] && [ -w "$state" ]; then
 		epoch > "$state/header-backup.epoch"
 	fi
@@ -332,7 +433,8 @@ EOF
 
 case "${1:-}" in
 	status) status ;;
-	encrypt) encrypt ;;
+	state) state_lines ;;
+	encrypt) encrypt "${2:-}" ;;
 	pin) pin ;;
 	pin-off) pin_off ;;
 	engine) engine ;;

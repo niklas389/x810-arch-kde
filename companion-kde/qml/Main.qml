@@ -190,6 +190,14 @@ Kirigami.ApplicationWindow {
     }
 
     Connections {
+        target: Encryption
+
+        function onChangeFailed(message) {
+            root.showPassiveNotification(message, "long");
+        }
+    }
+
+    Connections {
         target: Dualboot
 
         function onFailed(message) {

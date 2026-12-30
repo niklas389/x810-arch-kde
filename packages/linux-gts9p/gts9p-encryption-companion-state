@@ -1,0 +1,10 @@
+#!/bin/bash -p
+# SPDX-License-Identifier: MIT
+#
+# "gts9p-encryption-companion state" as a program of its own.  pkexec picks
+# the polkit action by the program's path: this one, which only reads, is
+# allowed without a question, and the other one, which leaves requests, is
+# not.  It takes no argument, so nothing but reading can come of it.
+helper=/usr/libexec/gts9p-encryption-companion
+[ $# = 0 ] || { echo "usage: gts9p-encryption-companion-state" >&2; exit 2; }
+exec "$helper" state

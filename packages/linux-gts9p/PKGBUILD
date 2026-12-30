@@ -22,8 +22,10 @@ provides=('linux' 'WIREGUARD-MODULE')
 conflicts=('linux-aarch64')
 options=('!strip' '!debug' '!zipman')
 install=linux-gts9p.install
-source=('gts9p-kernel-install' 'gts9p-encryption' 'test-encryption')
-sha256sums=('SKIP' 'SKIP' 'SKIP')
+source=('gts9p-kernel-install' 'gts9p-encryption' 'test-encryption'
+        'gts9p-encryption-companion' 'gts9p-encryption-companion-state'
+        'io.github.niklas389.x810-arch-kde.encryption.policy')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 _repo=${X810_REPO:-/x810}
 _bundle=${X810_KERNEL_BUNDLE:-$_repo/work/kernel-series}
 _kver=$pkgver-x810
@@ -52,6 +54,12 @@ package() {
   # check(): this repository's builder runs makepkg --nocheck.
   bash "$srcdir/test-encryption" "$srcdir/gts9p-encryption"
   install -Dm755 "$srcdir/gts9p-encryption" "$pkgdir/usr/bin/gts9p-encryption"
+  # What Galaxy Companion's Encryption page may ask of it, through polkit:
+  # two programs, because pkexec picks the action by the program's path.
+  install -Dm755 -t "$pkgdir/usr/libexec" \
+    "$srcdir/gts9p-encryption-companion" "$srcdir/gts9p-encryption-companion-state"
+  install -Dm644 -t "$pkgdir/usr/share/polkit-1/actions" \
+    "$srcdir/io.github.niklas389.x810-arch-kde.encryption.policy"
   install -Dm644 /dev/stdin "$pkgdir/usr/lib/modprobe.d/gts9p-arch-k250a.conf" <<'EOC'
 # The K250A bus belongs to TrustZone on One UI 8/9 firmware: never load its driver.
 blacklist snvm

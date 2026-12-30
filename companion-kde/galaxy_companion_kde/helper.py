@@ -23,12 +23,14 @@ def failure(exit_code, crashed, output):
     return output or f"the helper exited with {exit_code}"
 
 
-def run_privileged(parent, argv, done):
-    """Starts `pkexec argv`; calls done(None) or done(reason) when it ends."""
+def run_privileged(parent, argv, done, typed=None):
+    """Starts `pkexec argv`; calls done(None) or done(reason) when it ends.
+    `typed` is a text for the helper's standard input, never a secret."""
     process = QProcess(parent)
     process.setProgram("pkexec")
     process.setArguments(argv)
-    process.setStandardInputFile(QProcess.nullDevice())
+    if typed is None:
+        process.setStandardInputFile(QProcess.nullDevice())
 
     def finished(exit_code, exit_status):
         output = bytes(process.readAllStandardError()).decode(errors="replace").strip()
@@ -44,3 +46,6 @@ def run_privileged(parent, argv, done):
     process.finished.connect(finished)
     process.errorOccurred.connect(error_occurred)
     process.start()
+    if typed is not None:
+        process.write(typed.encode())
+        process.closeWriteChannel()

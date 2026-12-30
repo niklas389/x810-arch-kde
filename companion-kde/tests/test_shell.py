@@ -17,9 +17,9 @@ from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from tests.fake_tablet import (FakeBoot, FakeFingerprintManager, FakeHardwareClient, FakeLight,
-                               FakeTablet, application, pause, sensor_stream, settle, wait_for,
-                               wait_until)
+from tests.fake_tablet import (FakeBoot, FakeEncryption, FakeFingerprintManager,
+                               FakeHardwareClient, FakeLight, FakeTablet, application, pause,
+                               sensor_stream, settle, wait_for, wait_until)
 from tests import upstream_source
 from tests.test_display import FakeBrightness, FakeColour, FakeRefresh
 from tests.test_hardware import DOCKED
@@ -37,6 +37,7 @@ from galaxy_companion_kde.battery_bridge import BatteryBridge
 from galaxy_companion_kde.developer_bridge import DeveloperBridge
 from galaxy_companion_kde.display_bridge import DisplayBridge
 from galaxy_companion_kde.dualboot_bridge import DualbootBridge
+from galaxy_companion_kde.encryption_bridge import EncryptionBridge
 from galaxy_companion_kde.fingerprint_bridge import FingerprintBridge
 from galaxy_companion_kde.hardware_service import HardwareService
 from galaxy_companion_kde.home_bridge import HomeBridge
@@ -66,12 +67,18 @@ class Pages(unittest.TestCase):
         with FakeTablet():
             names = [page.name for page in pages.available(device.current())]
         self.assertEqual(names, ["home", "pen", "keyboard", "sound", "display", "system", "dualboot",
-                                 "fingerprint", "battery", "sensors", "developer"])
+                                 "fingerprint", "encryption", "battery", "sensors", "developer"])
 
     def test_no_dual_boot_page_without_a_saved_android(self):
         with FakeTablet(), mock.patch.object(boot_core, "set_ids", lambda: ["ubuntu"]):
             names = [page.name for page in pages.available(device.current())]
         self.assertNotIn("dualboot", names)
+
+    def test_no_encryption_page_without_its_command(self):
+        with FakeTablet() as tablet:
+            tablet.encryption_command.unlink()
+            names = [page.name for page in pages.available(device.current())]
+        self.assertNotIn("encryption", names)
 
     def test_every_page_of_the_tab_s9_plus_has_its_qml(self):
         with FakeTablet():
@@ -153,7 +160,7 @@ class Helper(unittest.TestCase):
         self.assertEqual(helper.failure(126, False, ""), "not authorized")
         self.assertEqual(helper.failure(0, True, ""), "the helper crashed")
 
-    def run_with_fake_pkexec(self, argv):
+    def run_with_fake_pkexec(self, argv, typed=None):
         """pkexec replaced by a script that just runs the command."""
         application()
         with tempfile.TemporaryDirectory() as directory:
@@ -162,7 +169,7 @@ class Helper(unittest.TestCase):
             pkexec.chmod(pkexec.stat().st_mode | stat.S_IXUSR)
             results = []
             with mock.patch.dict("os.environ", {"PATH": f"{directory}:{os.environ['PATH']}"}):
-                helper.run_privileged(application(), argv, results.append)
+                helper.run_privileged(application(), argv, results.append, typed)
                 wait_until(lambda: results)
         return results
 
@@ -173,6 +180,12 @@ class Helper(unittest.TestCase):
         self.assertEqual(
             self.run_with_fake_pkexec(["sh", "-c", "echo this device has no charge limit >&2; exit 1"]),
             ["this device has no charge limit"])
+
+    def test_a_typed_text_is_the_helper_s_input(self):
+        script = ["sh", "-c", 'read -r typed; echo "read $typed" >&2; cat >&2; exit 1']
+        self.assertEqual(self.run_with_fake_pkexec(script, "linuxroot\n"), ["read linuxroot"])
+        # Without one there is nothing to read, and nobody waits for it.
+        self.assertEqual(self.run_with_fake_pkexec(script), ["read"])
 
     def test_missing_pkexec(self):
         application()
@@ -215,6 +228,10 @@ class Window(unittest.TestCase):
         cls.speakers = SpeakerProtectionBridge(app)
         cls.developer = DeveloperBridge(app, privileged=cls.tablet.privileged)
         cls.dualboot = DualbootBridge(app, boot=cls.boot, privileged=cls.tablet.privileged)
+        cls.encryption_side = FakeEncryption()
+        cls.encryption = EncryptionBridge(
+            app, privileged=cls.encryption_side.privileged, read=cls.encryption_side.read,
+            restart=cls.encryption_side.restart)
         cls.fingerprint = FingerprintBridge(app, manager=FakeFingerprintManager)
         cls.sensors = SensorsBridge(app, stream=sensor_stream, light=FakeLight)
         cls.pen = PenBridge(hardware, settings, app)
@@ -243,6 +260,7 @@ class Window(unittest.TestCase):
                                    api=FakeTorchService(False)),
             "Dualboot": cls.dualboot,
             "Fingerprint": cls.fingerprint,
+            "Encryption": cls.encryption,
             "Battery": cls.battery,
             "Sensors": cls.sensors,
             "Developer": cls.developer,
@@ -257,7 +275,8 @@ class Window(unittest.TestCase):
 
     @classmethod
     def close(cls):
-        for polled in (cls.battery, cls.speakers, cls.developer, cls.sensors, cls.pen):
+        for polled in (cls.battery, cls.speakers, cls.developer, cls.sensors, cls.pen,
+                       cls.encryption):
             polled.active = False
         cls.window.close()
         settle()
@@ -272,6 +291,7 @@ class Window(unittest.TestCase):
         self.tablet.helper_runs.clear()
         self.tablet.helper_failure = None
         self.boot.calls.clear()
+        self.encryption_side.__init__()
         self.dualboot._set_busy(False)
         if self.fingerprint._manager.running:
             self.fingerprint._manager.finish("cancelled")
@@ -285,6 +305,8 @@ class Window(unittest.TestCase):
             wait_for(self.speakers.reportChanged)
         if name == "developer":
             wait_for(self.developer.stateChanged)
+        if name == "encryption":
+            wait_until(lambda: self.encryption.state["loaded"] or self.encryption.state["error"])
         if name == "fingerprint":
             manager = self.fingerprint._manager
             if prints is None:
@@ -540,6 +562,163 @@ class Window(unittest.TestCase):
         self.assertTrue(self.shown("Restart into Recovery?"))
         self.tap(self.control("Restart the device"))
         self.assertEqual(self.boot.calls, [("status",), ("reboot", "recovery")])
+
+    # Encryption: the states and what each tap leads to.  Pictures of the
+    # states go where those of the pages go.
+    def show_encryption(self, picture="", **values):
+        self.encryption_side.values.update(values)
+        self.window.showPage("home")
+        self.encryption._state = {**self.encryption._state, "loaded": False, "error": ""}
+        self.show("encryption")
+        self.picture(picture)
+
+    def picture(self, name):
+        shots = os.environ.get("COMPANION_KDE_SCREENSHOTS")
+        if shots and name:
+            self.window.grabWindow().save(str(Path(shots) / f"encryption-{name}.png"))
+
+    def says(self, text):
+        return any(text in str(item.property(name) or "") for item in self.items()
+                   for name in ("text", "title", "subtitle", "description", "value"))
+
+    def test_encryption_with_everything_in_place(self):
+        self.show_encryption("everything")
+        self.assertEqual(self.control("Boot PIN", "value").property("value"), "Set")
+        self.assertEqual(self.control("Recovery key", "value").property("value"), "There is one")
+        self.assertFalse(self.says("There is no recovery key"))
+        self.assertFalse(self.shown("Encrypt this tablet"))
+        self.assertFalse(self.shown("Restart now"))
+        for command in ("sudo gts9p-encryption pin-off",
+                        "sudo gts9p-encryption header-backup FILE",
+                        "sudo systemd-cryptenroll --recovery-key /dev/disk/by-partlabel/linuxroot"):
+            self.assertTrue(self.control(command, "readOnly").property("readOnly"), command)
+        self.assertFalse(self.shown("sudo gts9p-encryption engine"))
+        self.assertEqual(self.encryption_side.requests, [])
+        self.assert_no_messages()
+
+    def test_changing_the_boot_pin_leaves_a_request_and_offers_the_restart(self):
+        self.show_encryption()
+        self.tap(self.control("Change the boot PIN"))
+        self.assertTrue(self.shown("Change the boot PIN?"))
+        self.picture("pin-question")
+        self.tap(self.control("Cancel"))
+        self.assertEqual(self.encryption_side.requests, [])
+        self.tap(self.control("Change the boot PIN"))
+        self.tap(self.control("Ask at the next start"))
+        self.assertEqual([request[1:] for request in self.encryption_side.requests],
+                         [("request-pin", None)])
+        self.assertTrue(wait_until(lambda: self.encryption.state["pinAsked"]))
+        self.assertTrue(self.shown("Restart now?"))
+        pause(400)
+        self.picture("restart-question")
+        self.tap(self.control("Later"))
+        self.assertEqual(self.encryption_side.restarts, 0)
+        # Still offered, and the request can be taken back.
+        self.assertFalse(self.control("Change the boot PIN").property("enabled"))
+        self.picture("pin-asked")
+        self.tap(self.control("Restart now"))
+        self.assertEqual(self.encryption_side.restarts, 1)
+        self.tap(self.control("Take the request back"))
+        self.assertEqual(self.encryption_side.requests[-1][1:], ("cancel", None))
+        self.assertTrue(wait_until(lambda: not self.encryption.state["pinAsked"]))
+        pause(300)
+        self.assertFalse(self.shown("Take the request back"))
+        self.assertTrue(self.control("Change the boot PIN").property("enabled"))
+        self.assert_no_messages()
+
+    def test_restarting_from_the_question(self):
+        self.show_encryption(boot_pin="no")
+        self.tap(self.control("Set a boot PIN"))
+        self.tap(self.control("Ask at the next start"))
+        self.assertTrue(wait_until(lambda: self.shown("Restart now?")))
+        pause(300)
+        # The question's own button, not the one of the message on the page.
+        self.tap([item for item in self.items() if item.property("text") == "Restart now"
+                  and item.property("checked") is not None][-1])
+        self.assertEqual(self.encryption_side.restarts, 1)
+        self.assertFalse(self.shown("Restart now?"))
+        self.assert_no_messages()
+
+    def test_without_a_recovery_key_no_pin_is_offered(self):
+        self.show_encryption("no-recovery-key", recovery_key="no", boot_pin="no",
+                             header_copy="none", opened="dm-crypt", sector_size="4096")
+        self.assertTrue(self.says("There is no recovery key. If the PIN"))
+        self.assertFalse(self.control("Set a boot PIN").property("enabled"))
+        self.tap(self.control("Set a boot PIN"))
+        self.assertEqual(self.encryption_side.requests, [])
+        self.assertTrue(self.shown("sudo gts9p-encryption engine"))
+        self.assert_no_messages()
+
+    def test_encrypting_wants_the_partition_s_name_typed(self):
+        self.show_encryption("plain", **FakeEncryption.PLAIN)
+        self.assertFalse(self.shown("Boot PIN"))
+        self.tap(self.control("Encrypt this tablet"))
+        self.assertTrue(self.shown("Encrypt this tablet?"))
+        field = self.control("Name of the partition", "placeholderText")
+        self.assertEqual(field.property("text"), "")
+        yes = "Encrypt at the next start"
+        for wrong in ("", "linux", "LINUXROOT", "linuxroot "):
+            field.setProperty("text", wrong)
+            self.assertFalse(self.control(yes).property("enabled"), wrong)
+        self.tap(self.control(yes))
+        self.assertEqual(self.encryption_side.requests, [])
+        field.setProperty("text", "linuxroot")
+        self.picture("encrypt-question")
+        self.tap(self.control(yes))
+        self.assertEqual([request[1:] for request in self.encryption_side.requests],
+                         [("request-encrypt", "linuxroot\n")])
+        self.assertTrue(wait_until(lambda: self.encryption.state["encryptAsked"]))
+        pause(400)
+        self.tap(self.control("Later"))
+        self.picture("encrypt-asked")
+        self.assertFalse(self.shown("Encrypt this tablet?"))
+        self.assert_no_messages()
+
+    def test_a_pin_that_was_not_set_is_said(self):
+        self.show_encryption("pin-failed", header_copy="outdated", pin_result=(
+            "not set: the secure element did not take it (status 1); the PIN from before is gone too"),
+            boot_pin="no")
+        self.assertTrue(self.says("The PIN was not set: the secure element did not take it"))
+        self.assertTrue(self.says("Outdated: the header has changed since"))
+        self.assert_no_messages()
+
+    def test_encryption_that_cannot_be_read_says_why(self):
+        self.encryption_side.unreadable = "not authorized"
+        self.show_encryption("unreadable")
+        self.assertTrue(self.says("could not be read: not authorized"))
+        for gone in ("State", "Boot PIN", "Encrypt", "In a terminal"):
+            self.assertFalse(self.shown(gone), gone)
+        self.assert_no_messages()
+
+    def test_copying_a_command(self):
+        self.show_encryption(boot_pin="no")
+        # In the clipboard of the platform without a screen, nobody's own.
+        self.assertEqual(QApplication.platformName(), "offscreen")
+        copies = [item for item in self.items() if item.property("text") == "Copy the command"
+                  and item.property("checked") is not None]
+        self.tap(copies[-1])
+        self.assertEqual(QApplication.clipboard().text(), "sudo gts9p-encryption header-backup FILE")
+        self.assert_no_messages()
+
+    def test_the_only_field_of_the_encryption_page_is_the_partition_s_name(self):
+        """No place to type a PIN, a passphrase or a recovery key, dialogs
+        included."""
+        def editable(parent):
+            for item in parent.childItems():
+                if item.property("cursorPosition") is not None and not item.property("readOnly"):
+                    yield item.property("placeholderText")
+                yield from editable(item)
+
+        for values in ({}, {"boot_pin": "no"}):
+            self.show_encryption(**values)
+            self.assertEqual(list(editable(self.window.contentItem())), [])
+            self.tap(self.control("Change the boot PIN" if not values else "Set a boot PIN"))
+            self.assertEqual(list(editable(self.window.contentItem())), [])
+            self.tap(self.control("Cancel"))
+        self.show_encryption(**FakeEncryption.PLAIN)
+        self.tap(self.control("Encrypt this tablet"))
+        self.assertEqual(list(editable(self.window.contentItem())), ["Name of the partition"])
+        self.tap(self.control("Cancel"))
 
     def test_erasing_asks_first(self):
         self.show("dualboot")

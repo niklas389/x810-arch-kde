@@ -1,0 +1,47 @@
+#!/bin/bash -p
+# SPDX-License-Identifier: MIT
+#
+# What Galaxy Companion's Encryption page may ask of gts9p-encryption.  Run
+# through pkexec, which asks for the owner's finger or password first
+# (io.github.niklas389.x810-arch-kde.encryption.policy).
+#
+#   gts9p-encryption-companion state            how things stand, key=value
+#   gts9p-encryption-companion request-pin      ask for a boot PIN at the next start
+#   gts9p-encryption-companion request-encrypt  ask for encrypting at the next start;
+#                                               the partition's name, typed by the
+#                                               person in the page's question,
+#                                               on the standard input
+#   gts9p-encryption-companion cancel           take the requests back
+#
+# These four words and nothing else: no option, path or second argument, and
+# nothing of the caller's environment goes on to the command.  No secret comes
+# this way either.  A key is added to the volume only with a key that is on it
+# already, and a program in the desktop session is no place to type one: every
+# other program there may be watching.  So the early boot asks for a new PIN
+# itself, on its own keyboard, after it has opened the volume; from here it
+# gets only the request.  What else needs a key typed (pin-off, engine, a
+# recovery key) is done in a terminal and has no word here.
+#
+# There are no knobs for tests in here: test-encryption runs a copy in which
+# only the next line names another command.
+command=/usr/bin/gts9p-encryption
+set -u
+
+usage() {
+	echo "usage: gts9p-encryption-companion state|request-pin|request-encrypt|cancel" >&2
+	exit 2
+}
+
+[ $# = 1 ] || usage
+case "$1" in
+	state) verb=state ;;
+	request-pin) verb=pin ;;
+	request-encrypt) verb="encrypt companion" ;;
+	cancel) verb=cancel ;;
+	*) usage ;;
+esac
+# Only the typed name is read from the caller.
+[ "$verb" = "encrypt companion" ] || exec < /dev/null
+cd / || exit 1
+# $verb unquoted: one of the four fixed values above, split into its words.
+exec /usr/bin/env -i PATH=/usr/bin LC_ALL=C.UTF-8 "$command" $verb

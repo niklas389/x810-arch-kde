@@ -1,7 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # gts9p-encryption against volumes in files: what it says, what it asks for
-# and what it refuses.  Needs cryptsetup; no root, no tablet.
+# and what it refuses; then the helper that Galaxy Companion runs it by.
+# Needs cryptsetup; no root, no tablet.  The helper's two programs and their
+# polkit actions are taken from beside GTS9P_ENCRYPTION.
 #   test-encryption GTS9P_ENCRYPTION
 set -u
 tool=$(realpath "${1:?GTS9P_ENCRYPTION}")
@@ -30,6 +32,21 @@ want() {
 		esac
 	done
 }
+#   says WHAT KEY=VALUE...   the lines of "state", and each key only once
+says() {
+	local what=$1 line
+	shift
+	run "" state
+	want "$what: state" 0
+	for line in "$@"; do
+		[ "$(printf '%s\n' "$out" | grep -c "^${line%%=*}=")" = 1 ] &&
+			printf '%s\n' "$out" | grep -qxF "$line" ||
+			{ echo "FAIL $what: state has no '$line' in: $out" >&2; bad=1; }
+	done
+	[ "$(printf '%s\n' "$out" | sed 's/=.*//' | tr '\n' ' ')" = "$state_keys" ] ||
+		{ echo "FAIL $what: state has other keys: $out" >&2; bad=1; }
+}
+state_keys="format partition device encrypted encrypting opened sector_size key_slots recovery_key boot_pin header_copy request_encrypt request_pin encrypt_failed pin_result "
 gone() {
 	[ ! -e "$t/state/$1" ] || { echo "FAIL $2: $1 is there" >&2; bad=1; }
 }
@@ -38,11 +55,24 @@ there() {
 }
 
 run "" status;                want "no partition" 1 "there is no partition linuxroot"
+run "" state;                 want "state, no partition" 1 "there is no partition linuxroot"
 run "" bogus;                 want "usage" 2 "gts9p-encryption status"
 
 # A plain root.
 truncate -s 32M "$t/part"
 run "" status;                want "plain: status" 0 "is not encrypted"
+says "plain" format=1 partition=linuxroot "device=$t/part" encrypted=no encrypting=no opened=none \
+	sector_size= key_slots=0 recovery_key=no boot_pin=no header_copy=none \
+	request_encrypt=no request_pin=no encrypt_failed= pin_result=
+if [ "$(id -u)" != 0 ]; then
+	# Not "not encrypted" when it could not be read.
+	chmod 000 "$t/part"
+	run "" state;             want "plain: state, not readable" 1 "cannot be read: run this as root"
+	chmod 600 "$t/part"
+fi
+printf 'one\nthe\tlast = line\n' > "$t/state/encrypt-root.failed"
+says "plain, a try that failed" encrypted=no "encrypt_failed=thelast = line"
+rm "$t/state/encrypt-root.failed"
 run "" pin;                   want "plain: pin" 1 "is not encrypted"; gone set-boot-pin "plain: pin"
 run "" header-backup "$t/h";  want "plain: header" 1 "it has no header"
 run "linuxroot" engine;       want "plain: engine" 1 "is not encrypted"
@@ -51,8 +81,11 @@ run "" encrypt;               want "plain: encrypt, no answer" 1 "not asked for"
 run "LINUXROOT" encrypt;      want "plain: encrypt, another spelling" 1 "not asked for"; gone encrypt-root "spelling"
 GTS9P_MOUNTED_ROOT=$t/other run "linuxroot" encrypt
 want "plain: encrypt from another root" 1 "does not run from linuxroot"; gone encrypt-root "another root"
+# Only the Companion's helper has a second word for it.
+run "linuxroot" encrypt script; want "plain: encrypt with another word" 1 "usage: gts9p-encryption encrypt"; gone encrypt-root "another word"
 run "linuxroot" encrypt;      want "plain: encrypt" 0 "Asked for"; there encrypt-root "encrypt"
 run "" status;                want "plain: status, asked" 0 "is not encrypted" "Asked for at the next start: encrypting"
+says "plain, asked" encrypted=no request_encrypt=yes request_pin=no
 run "" cancel;                want "cancel" 0 "Taken back: encrypting"; gone encrypt-root "cancel"
 run "" cancel;                want "cancel, nothing" 0 "Nothing was asked for"
 chmod 555 "$t/state"
@@ -67,14 +100,25 @@ printf %s 'a passphrase' | cryptsetup luksFormat --batch-mode --type luks2 --sec
 	--pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$t/part" || { echo "luksFormat failed" >&2; exit 1; }
 run "" status
 want "luks: status" 0 "is encrypted; 1 key slots" "Recovery key: NONE" "Boot PIN: none" "Header backup: none"
+says "luks" encrypted=yes encrypting=no opened=unknown sector_size=512 key_slots=1 \
+	recovery_key=no boot_pin=no header_copy=none
 run "linuxroot" encrypt;      want "luks: encrypt" 1 "encrypted already"; gone encrypt-root "luks: encrypt"
 # How it is opened, and whether there is something to rewrite for the engine.
 GTS9P_MAPPING=gts9p-inline-root run "" status
 want "luks: status, through the engine" 0 "Opened through the storage controller's engine"
+GTS9P_MAPPING=gts9p-inline-root says "luks, through the engine" opened=engine
+GTS9P_MAPPING=CRYPT-LUKS2-0123-root says "luks, by dm-crypt" opened=dm-crypt
 GTS9P_MAPPING=CRYPT-LUKS2-0123-root run "" status
 want "luks: status, 512-byte sectors by dm-crypt" 0 "Opened by dm-crypt" "though it is laid out for the storage"
 run "linuxroot" engine;       want "luks: engine, nothing to rewrite" 1 "512-byte sectors already"
 run "" pin;                   want "luks: pin without a recovery key" 1 "no recovery key yet"; gone set-boot-pin "no recovery key"
+# A token that is left when its key slot was removed is not a recovery key.
+printf '{"type":"systemd-recovery","keyslots":[]}' > "$t/token"
+cryptsetup token import --json-file "$t/token" --token-id 7 "$t/part"
+run "" pin;                   want "luks: pin with a recovery token and no key slot" 1 "names a key slot that the volume does not have"
+gone set-boot-pin "a recovery token alone"
+says "luks, a recovery token alone" recovery_key=broken
+cryptsetup token remove --token-id 7 "$t/part"
 
 # With one, as systemd-cryptenroll marks it.
 printf %s 'a recovery key' > "$t/new"
@@ -83,7 +127,11 @@ printf %s 'a passphrase' | cryptsetup luksAddKey --batch-mode --key-file=- \
 printf '{"type":"systemd-recovery","keyslots":["1"]}' > "$t/token"
 cryptsetup token import --json-file "$t/token" "$t/part"
 run "" status;                want "recovery: status" 0 "2 key slots" "Recovery key: there is one" "Boot PIN: none"
-run "" pin;                   want "recovery: pin" 0 "Asked for" "asks for a PIN, twice"; there set-boot-pin "pin"
+run "" pin;                   want "recovery: pin" 0 "Asked for" "asks for a PIN, twice" "Have the recovery key at hand"; there set-boot-pin "pin"
+echo set > "$t/state/set-boot-pin.result"
+says "recovery, asked" key_slots=2 recovery_key=yes boot_pin=no request_encrypt=no request_pin=yes pin_result=set
+echo "not set: no PIN was given" > "$t/state/set-boot-pin.result"
+says "recovery, not set" "pin_result=not set: no PIN was given"
 echo set > "$t/state/set-boot-pin.result"
 run "" status;                want "recovery: status, asked" 0 "Asked for at the next start: a boot PIN"
 run "" cancel;                want "cancel a PIN" 0 "Taken back: a PIN"; gone set-boot-pin "cancel a PIN"
@@ -91,15 +139,18 @@ run "" cancel;                want "cancel a PIN" 0 "Taken back: a PIN"; gone se
 # The header's backup, and a change after it.
 run "" header-backup "$t/header"
 want "header backup" 0 "copied to $t/header" "SHA-256" "Keep it like a key"
-[ "$(stat -c %a "$t/header" 2>/dev/null)" = 600 ] || { echo "FAIL header backup: mode" >&2; bad=1; }
+# cryptsetup makes the file itself, for its owner to read and nobody else.
+case "$(stat -c %a "$t/header" 2>/dev/null)" in 400|600) ;; *) echo "FAIL header backup: mode" >&2; bad=1 ;; esac
 cryptsetup isLuks "$t/header" || { echo "FAIL header backup: not a LUKS header" >&2; bad=1; }
 run "" header-backup "$t/header"; want "header backup, again" 1 "exists already"
 run "" status;                want "status after the backup" 0 "the last one is of the header as it is now"
+says "after the backup" header_copy=current
 printf %s 'the value from the element' > "$t/new"
 printf %s 'a passphrase' | cryptsetup luksAddKey --batch-mode --key-file=- \
 	--pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$t/part" "$t/new"
 printf '{"type":"gts9p-weaver","keyslots":["2"],"slot":15,"salt":"00112233445566778899aabbccddeeff","t":4,"m":18,"p":4}' > "$t/token"
 cryptsetup token import --json-file "$t/token" "$t/part"
+says "with a PIN" key_slots=3 recovery_key=yes boot_pin=yes header_copy=outdated pin_result=set
 run "" status
 want "status with a PIN" 0 "Boot PIN: set" "the header has changed since the last one" "The last request for a PIN: set."
 run "" pin;                   want "pin, another" 0 "asks for the new PIN, twice"
@@ -131,6 +182,7 @@ printf '{"type":"systemd-recovery","keyslots":["1"]}' > "$t/token"
 cryptsetup token import --json-file "$t/token" "$t/part"
 GTS9P_MAPPING=CRYPT-LUKS2-0123-root run "" status
 want "4096: status" 0 "Opened by dm-crypt" "With 4096-byte sectors it is not laid" "'gts9p-encryption engine' rewrites it"
+says "4096" sector_size=4096
 before=$(cryptsetup luksDump "$t/part" | sed -n 's/^Epoch:[[:space:]]*//p')
 run "no" engine;              want "4096: engine, declined" 1 "cryptsetup asks for the key of every key slot in turn: 0 1" \
 	"slot 1 holds the recovery key" "not asked for"
@@ -146,10 +198,113 @@ run "linuxroot" engine;       want "4096: engine with a PIN" 1 "take it off firs
 same_epoch=$(cryptsetup luksDump "$t/part" | sed -n 's/^Epoch:[[:space:]]*//p')
 [ "$before" = "$same_epoch" ] || { echo "FAIL engine, refused: the header changed" >&2; bad=1; }
 # Agreed to, it is cryptsetup's turn; cryptsetup does not do this to a file
-# and says so before it changes anything.
+# and says so before it changes data or keys.  (Given every key, it has by
+# then written the header and taken that back: the epoch moves.)
 run "a passphrase" pin-off
-run "linuxroot" engine;       want "4096: engine, cryptsetup refuses a file" 1 "cryptsetup did not begin" "nothing changed"
+run "linuxroot" engine;       want "4096: engine, cryptsetup refuses a file" 1 "cryptsetup did not begin" "no data and no key changed"
 run "" status;                want "4096: status afterwards" 0 "2 key slots" "Recovery key: there is one"
+
+# The helper of Galaxy Companion.  It has no knobs, so what runs here are
+# copies in which one line, the command's place, is another; the lines as
+# they are installed are looked at first.
+here=${tool%/*}
+fail() {
+	echo "FAIL $*" >&2
+	bad=1
+}
+[ "$(grep '^command=' "$here/gts9p-encryption-companion")" = "command=/usr/bin/gts9p-encryption" ] ||
+	fail "helper: it does not name /usr/bin/gts9p-encryption, once"
+[ "$(grep '^helper=' "$here/gts9p-encryption-companion-state")" = "helper=/usr/libexec/gts9p-encryption-companion" ] ||
+	fail "helper: the reading one does not name the other, once"
+for file in gts9p-encryption-companion gts9p-encryption-companion-state; do
+	[ "$(head -n 1 "$here/$file")" = "#!/bin/bash -p" ] || fail "$file: bash would read the caller's environment"
+	! grep -n 'GTS9P_' "$here/$file" || fail "$file: knows a knob"
+done
+mkdir "$t/libexec"
+sed "s|^command=.*|command=$t/libexec/command|" "$here/gts9p-encryption-companion" > "$t/libexec/helper"
+sed "s|^helper=.*|helper=$t/libexec/helper|" "$here/gts9p-encryption-companion-state" > "$t/libexec/helper-state"
+#   helper PROGRAM INPUT ARGUMENT...   -> $out, $rc
+helper() {
+	local program=$1 input=$2
+	shift 2
+	out=$(printf '%s\n' "$input" | "$t/libexec/$program" "$@" 2>&1)
+	rc=$?
+}
+
+# First with a command that only says how it was run: which word, which
+# environment, what it can read.
+cat > "$t/libexec/command" <<'EOC'
+#!/bin/bash -p
+echo "arguments: $#: $*"
+echo "environment: $(/usr/bin/tr '\0' ' ' < /proc/$$/environ)"
+echo "input: $(/usr/bin/cat)"
+echo "directory: $PWD"
+EOC
+chmod 755 "$t/libexec"/*
+echo 'echo sourced; exit 0' > "$t/rc"
+as_run() {
+	local words; read -r -a words <<< "$1"
+	printf 'arguments: %s: %s\nenvironment: PATH=/usr/bin LC_ALL=C.UTF-8 \ninput: %s\ndirectory: /' "${#words[@]}" "$1" "$2"
+}
+export BASH_ENV=$t/rc ENV=$t/rc LANG=tr_TR.UTF-8 PYTHONPATH=$t
+OLD_PATH=$PATH
+PATH=$t/libexec:$PATH
+for pair in state:state request-pin:pin cancel:cancel; do
+	helper helper "something typed" "${pair%:*}"
+	[ "$rc" = 0 ] && [ "$out" = "$(as_run "${pair#*:}" "")" ] || fail "helper ${pair%:*}: $out"
+done
+helper helper "linuxroot" request-encrypt
+[ "$rc" = 0 ] && [ "$out" = "$(as_run "encrypt companion" linuxroot)" ] || fail "helper request-encrypt: $out"
+helper helper-state "something typed"
+[ "$rc" = 0 ] && [ "$out" = "$(as_run state "")" ] || fail "helper-state: $out"
+# Nothing else gets as far as the command.
+for word in "" status pin encrypt pin-off engine header-backup --help -c "state " "cancel;id" "$t/part"; do
+	helper helper "linuxroot" "$word"
+	want "helper, the word '$word'" 2 "usage: gts9p-encryption-companion state|request-pin|request-encrypt|cancel"
+done
+helper helper "linuxroot";                      want "helper, no word" 2 "usage"
+helper helper "linuxroot" state "$t/part";      want "helper, a second word" 2 "usage"
+helper helper "linuxroot" request-encrypt linuxroot; want "helper, the name as an argument" 2 "usage"
+helper helper-state "" request-pin;             want "helper-state, a word" 2 "usage"
+helper helper-state "" state;                   want "helper-state, its own word" 2 "usage"
+PATH=$OLD_PATH
+unset BASH_ENV ENV LANG PYTHONPATH
+
+# Then with gts9p-encryption itself, which gets its knobs from the stand-in
+# for its place: the helper would not let them through.
+{
+	echo '#!/bin/bash'
+	for knob in GTS9P_STATE GTS9P_ROOT_PART GTS9P_MOUNTED_ROOT; do printf 'export %s=%q\n' $knob "${!knob}"; done
+	printf 'exec %q "$@"\n' "$tool"
+} > "$t/libexec/command"
+rm -f "$t/state"/*
+helper helper-state "";                         want "helper: state" 0 "encrypted=yes" "recovery_key=yes" "request_pin=no"
+helper helper "" request-pin;                   want "helper: request-pin" 0 "Asked for"; there set-boot-pin "helper"
+helper helper-state "";                         want "helper: state, asked" 0 "request_pin=yes"
+helper helper "" cancel;                        want "helper: cancel" 0 "Taken back: a PIN"; gone set-boot-pin "helper"
+helper helper "linuxroot" request-encrypt;      want "helper: encrypt, encrypted" 1 "encrypted already"
+cryptsetup token remove --token-id 0 "$t/part"
+helper helper "" request-pin;                   want "helper: a PIN without a recovery key" 1 "no recovery key yet"
+gone set-boot-pin "helper, no recovery key"
+rm -f "$t/part"; truncate -s 32M "$t/part"
+helper helper "no" request-encrypt;             want "helper: encrypt, another name" 1 "not asked for"
+gone encrypt-root "helper, another name"
+helper helper "" request-encrypt;               want "helper: encrypt, no name" 1 "not asked for"
+helper helper "linuxroot" request-encrypt;      want "helper: encrypt" 0 "Asked for"; there encrypt-root "helper"
+helper helper "" cancel;                        want "helper: cancel, encrypting" 0 "Taken back: encrypting"
+
+# Each program under the action meant for it: the reading one without a
+# question, the other one never without.
+policy=$here/io.github.niklas389.x810-arch-kde.encryption.policy
+#   action PROGRAM   -> what an active session, an inactive one and any other get
+action() {
+	sed -n '/<action /,/<\/action>/p' "$policy" | tr -d '\n' | sed 's|</action>|&\n|g' |
+		grep ">/usr/libexec/$1</annotate>" |
+		sed 's|.*<allow_any>\(.*\)</allow_any>.*<allow_inactive>\(.*\)</allow_inactive>.*<allow_active>\(.*\)</allow_active>.*|\1 \2 \3|'
+}
+[ "$(action gts9p-encryption-companion-state)" = "no no yes" ] || fail "policy: reading: $(action gts9p-encryption-companion-state)"
+[ "$(action gts9p-encryption-companion)" = "no no auth_admin" ] || fail "policy: requests: $(action gts9p-encryption-companion)"
+[ "$(grep -c '<action ' "$policy")" = 2 ] || fail "policy: not two actions"
 
 [ $bad = 0 ] && echo "test-encryption: gts9p-encryption says, asks and refuses as described"
 exit $bad

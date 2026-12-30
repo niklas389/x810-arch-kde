@@ -3,7 +3,7 @@
 # Galaxy Companion logic.  It is taken from the checkout, which the builder
 # has at /x810 (docs/BUILDING.md); X810_REPO names another place.
 pkgname=galaxy-companion-kde
-pkgver=0.4.4
+pkgver=0.4.5
 pkgrel=1
 pkgdesc="Galaxy Companion for KDE Plasma: S Pen, battery, sound, dual boot and fingerprint settings"
 arch=('any')
@@ -11,7 +11,8 @@ url='https://github.com/niklas389/x810-arch-kde'
 license=('MIT')
 depends=('galaxy-companion-gts9p>=1.1.0.166-1' 'python' 'pyside6' 'qt6-declarative' 'kirigami' 'kirigami-addons'
          'qqc2-desktop-style' 'breeze-icons' 'python-gobject' 'glib2' 'dconf' 'polkit')
-optdepends=('gts9p-display-calibration: Vivid/Natural screen colours on the System page')
+optdepends=('gts9p-display-calibration: Vivid/Natural screen colours on the System page'
+            'linux-gts9p: the Encryption page')
 options=('!strip' '!debug' '!zipman')
 _repo=${X810_REPO:-/x810}
 

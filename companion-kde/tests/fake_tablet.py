@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """A Galaxy Tab S9+ made of files: what upstream's modules read on the tablet,
 in a temporary directory, and stand-ins for the privileged helpers, the
-session service, the boot helpers and fprintd's client."""
+session service, the boot helpers, the encryption's helper and fprintd's client."""
 from contextlib import ExitStack
 import copy
 from dataclasses import replace
@@ -27,7 +27,8 @@ from galaxy_companion import spen_info, touch_sensitivity, usb_data, wifi_sleep
 from galaxy_companion.fingerprint_state import FingerprintState
 from galaxy_companion.hardware import HardwareState
 
-from galaxy_companion_kde import battery_bridge, dualboot_bridge, fingerprint_bridge
+from galaxy_companion_kde import battery_bridge, dualboot_bridge, encryption_bridge
+from galaxy_companion_kde import fingerprint_bridge
 from galaxy_companion_kde.settings_bridge import SCHEMA
 
 BATTERY = {
@@ -242,6 +243,55 @@ class FakeFingerprintManager:
         self.finished(dict(self.state.data))
 
 
+class FakeEncryption:
+    """gts9p-encryption behind its helper, played by the test: `values` is what
+    its "state" says, for a tablet that is encrypted and has everything."""
+
+    PLAIN = {"encrypted": "no", "opened": "none", "sector_size": "", "key_slots": "0",
+             "recovery_key": "no", "boot_pin": "no", "header_copy": "none"}
+
+    def __init__(self, **values):
+        self.values = {
+            "format": "1", "partition": "linuxroot",
+            "device": "/dev/disk/by-partlabel/linuxroot", "encrypted": "yes", "encrypting": "no",
+            "opened": "engine", "sector_size": "512", "key_slots": "2", "recovery_key": "yes",
+            "boot_pin": "yes", "header_copy": "current", "request_encrypt": "no",
+            "request_pin": "no", "encrypt_failed": "", "pin_result": ""}
+        self.values.update(values)
+        self.reads = 0
+        # Every request: the program, its word and what it could read.
+        self.requests = []
+        # Set to a reason to refuse: the next readings, the next requests.
+        self.unreadable = None
+        self.refusal = None
+        self.restarts = 0
+        self.restart_failure = None
+
+    def text(self):
+        return "".join(f"{key}={value}\n" for key, value in self.values.items())
+
+    def read(self):
+        self.reads += 1
+        if self.unreadable is not None:
+            return {"error": self.unreadable}
+        return encryption_bridge.parse(self.text())
+
+    def privileged(self, _parent, argv, done, typed=None):
+        self.requests.append((*argv, typed))
+        if self.refusal is None:
+            if argv[1] == "request-pin":
+                self.values.update(request_pin="yes", pin_result="")
+            elif argv[1] == "request-encrypt":
+                self.values["request_encrypt"] = "yes"
+            else:
+                self.values.update(request_pin="no", request_encrypt="no")
+        QTimer.singleShot(0, partial(done, self.refusal))
+
+    def restart(self, done):
+        self.restarts += 1
+        done(self.restart_failure)
+
+
 class FakeLight:
     """galaxy_companion.sensors.LightLevel without iio-sensor-proxy."""
 
@@ -319,6 +369,8 @@ class FakeTablet:
         self.reset_helper.touch()
         self.reset_setup = root / "gnome-initial-setup"
         self.reset_setup.touch()
+        self.encryption_command = root / "gts9p-encryption"
+        self.encryption_command.touch()
         self.finger_names = root / "config/fingerprint-names.json"
         patches = (
             (battery_info, "read", partial(battery_info.read, root=root / "power_supply")),
@@ -360,6 +412,10 @@ class FakeTablet:
             (spen_info, "info", lambda: dict(DIGITIZER)),
             (dualboot_bridge, "FACTORY_RESET_HELPER", str(self.reset_helper)),
             (dualboot_bridge, "FACTORY_RESET_SETUP", str(self.reset_setup)),
+            # Never the machine's own command and helpers.
+            (encryption_bridge, "COMMAND", str(self.encryption_command)),
+            (encryption_bridge, "STATE_HELPER", str(root / "companion-state")),
+            (encryption_bridge, "REQUEST_HELPER", str(root / "companion")),
             # Not the names whoever runs the tests gave their own fingers.
             (fingerprint_bridge, "names_file", lambda: self.finger_names),
         )
