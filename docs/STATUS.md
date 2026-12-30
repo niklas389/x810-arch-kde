@@ -12,8 +12,11 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   of an installation reads.
 - Bootloader: One UI 7's `abl` (`X810XXS5CYG1`), unlocked, never to be
   replaced or locked ([SAFETY.md](SAFETY.md), [BOOTLOADER.md](BOOTLOADER.md)).
-  `vbmeta` has verification disabled. `recovery` is TWRP 3.7.1 with our
-  device-tree fix.
+  `vbmeta` has verification disabled. `recovery` holds OrangeFox R12 with
+  our device-tree fix and without its entries for `persist`, `efs` and
+  `sec_efs` since 2026-12-30 (written and read back from Linux; **not
+  started yet**). Until that day it was TWRP 3.7.1 with the same fix,
+  which started here; its image is kept for the way back.
 - Installed: release image of 2026-12-28 with updates by pacman since.
   Kernel r62 (linux-gts9p 7.4.0-46: r60, which is r57, the storage link at
   gear 5, plus the panel's own 60 Hz drive in the 60 and 30 Hz modes, and
@@ -48,10 +51,14 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   0, through Weaver slot 15 of the secure element; set by the owner
   2026-12-30, a start by it seen at 17:00, 1.1 s from the last digit to
   the opened volume) and the owner's recovery key (slot 2, a cold start
-  by it done by the owner). The temporary passphrase is removed. A copy
-  of the header as it is now (epoch 29095) is in `device/luks-header/` on
-  the laptop and not on the tablet; it opens the volume for both keys, so
-  it is kept like one. `cryptsetup status`, `refresh` and a re-encryption
+  by it done by the owner). **Since the evening of 2026-12-30 the PIN
+  is off** (the owner's, for the count test below) and a temporary
+  passphrase of the owner's is on the volume next to the recovery key,
+  until a new PIN is set at a start. The copy of the header in
+  `device/luks-header/` on the laptop (epoch 29095, not on the tablet)
+  is from before that: it no longer matches the volume's key slots, and
+  a new one is due once the PIN is set and the passphrase removed. It
+  is still kept like a key. `cryptsetup status`, `refresh` and a re-encryption
   of the running root do not work on this mapping; everything in the
   header does.
 - `userdata` (256 MiB, unused by Linux) carried test volumes for the
@@ -73,7 +80,10 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   as zero, and the write after it stores that as the element's record:
   setting a test PIN in slot 14 would leave slot 15 without its state,
   and the boot PIN would open nothing (the recovery key still would).
-  Read, not tried. Early boot -19 moved the self-test to slot 14 without
+  Tried 2026-12-30 with test values while the PIN was off: after a write
+  to slot 14, slot 15 answered its right key as a wrong one and counted
+  it. The same test: failures are counted for each slot by itself, and a
+  right read of slot 14 does not clear slot 15's. Early boot -19 moved the self-test to slot 14 without
   this in mind (built, virtual machine, never installed). Early boot -20
   (built, virtual machine, **not on the tablet yet**) gives a test
   volume no PIN and asks for none while the root has one, and the

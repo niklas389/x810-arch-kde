@@ -198,13 +198,12 @@ start only, on the tablet.
         the Weaver tool serves the wait before it writes (no new
         command; early boot -20, virtual machine with stand-ins; the
         tool's part unseen until the tablet has such a wait).
-  - [ ] Never tried: whether a right read of another slot clears slot
-        15's count of failures. If it does, the wait can be gone round
-        by somebody with their own boot image, and a six-digit PIN is
-        days, not years. The owner's yes is there (2026-12-30); the
-        test runs with test values in both slots right after the owner
-        has taken the PIN off, and the owner sets a PIN again at the
-        next start. The tool has the mode for it (`seed-read`).
+  - [x] Whether a right read of another slot clears slot 15's count of
+        failures: it does not (tried on the tablet 2026-12-30 with test
+        values, the PIN off): the count is the slot's own, and the wait
+        cannot be gone round that way. The same test showed that a
+        write to slot 14 takes slot 15's value away (its right key no
+        longer matches and counts as a failure).
   - [x] The prompt (early boot -20, virtual machine): no power-off while
         a wait is pending; key popovers off; dates refused as PINs;
         eight digits recommended.
