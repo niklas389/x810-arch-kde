@@ -21,26 +21,28 @@
 # build this package again when one of them had an update that matters.
 pkgname=gts9p-early-boot
 pkgver=0.1.0
-pkgrel=8
+pkgrel=11
 pkgdesc="Initial ramdisks of the Galaxy Tab S9+: init, and the tools that open an encrypted root"
 arch=('aarch64')
 url='https://github.com/niklas389/x810-arch-kde'
 license=('MIT')
-makedepends=('busybox' 'cryptsetup' 'e2fsprogs' 'glib2' 'libinput' 'pkgconf' 'python' 'systemd' 'unl0kr' 'xkeyboard-config')
+makedepends=('argon2' 'busybox' 'cryptsetup' 'e2fsprogs' 'glib2' 'libinput' 'pkgconf' 'python' 'systemd' 'unl0kr' 'xkeyboard-config')
 options=('!strip' '!debug' '!zipman')
-source=('init' 'make-ramdisks' 'unl0kr.conf' 'gts9p-encrypt-root' 'test-init')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+source=('init' 'make-ramdisks' 'unl0kr.conf' 'gts9p-encrypt-root' 'gts9p-element' 'test-init')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 _repo=${X810_REPO:-/x810}
 _fp=${X810_FINGERPRINT_BUILD:-/home/builder/work/gts9p-fingerprint/src}
 
 build() {
   busybox sh -n "$srcdir/init"
   busybox sh -n "$srcdir/gts9p-encrypt-root"
+  busybox sh -n "$srcdir/gts9p-element"
   busybox sh "$srcdir/test-init" "$srcdir/init"
-  # Every applet the two scripts call is in this busybox.
+  # Every applet the scripts call is in this busybox.
   local applet
   for applet in sh mkdir mount umount cat grep sed findfs sleep timeout losetup echo printf \
-      tail rm mv cp blockdev switch_root insmod rmmod cut tr mktemp; do
+      tail rm mv cp blockdev switch_root insmod rmmod cut tr mktemp \
+      head od wc mkfifo kill chmod; do
     busybox --list | grep -qx "$applet" || { echo "busybox lacks $applet" >&2; return 1; }
   done
   # The passphrase is in no command line, and a partition's size fits the shell's numbers.
@@ -55,7 +57,15 @@ build() {
   UPSTREAM=$upstream QTEE=$_fp/qtee OUT=$srcdir/gts9p-weaver-probe "$_repo/tools/weaver-probe/build.sh"
   rm -rf "$srcdir/out"; mkdir "$srcdir/out"
   python3 -I "$srcdir/make-ramdisks" "$srcdir/init" "$srcdir/unl0kr.conf" "$srcdir/gts9p-encrypt-root" "$srcdir/out" \
-    "$srcdir/gts9p-weaver-probe"
+    "$srcdir/gts9p-weaver-probe" "$srcdir/gts9p-element" /usr/bin/argon2
+  # The copied argon2 gives the key that argon2id is defined to give: the
+  # reference's test vector, which OpenSSL's own argon2id gives as well
+  # (openssl kdf ... ARGON2ID).  Called as init calls it.
+  [ "$(printf %s password | "$srcdir/out/vendor/usr/lib/ld-linux-aarch64.so.1" \
+        --library-path "$srcdir/out/vendor/usr/lib" --inhibit-cache \
+        "$srcdir/out/vendor/usr/bin/argon2" somesalt -id -t 2 -m 16 -p 1 -l 32 -r)" = \
+      09316115d5cf24ed5a15a31a3ba326e5cf32edc24702987c02b6566f61913cf7 ] ||
+    { echo "argon2 in the ramdisk gives another key than the reference" >&2; return 1; }
   # The copied programs start with the copied libraries alone.
   local lib=$srcdir/out/vendor/usr/lib program
   for program in e2fsck resize2fs dumpe2fs; do
@@ -77,11 +87,12 @@ package() {
   cp -a "$srcdir/out/vendor" "$pkgdir/usr/lib/gts9p-early-boot/vendor"
   install -m644 "$srcdir/out/init-ramdisk.cpio" "$pkgdir/usr/lib/gts9p-early-boot/init-ramdisk.cpio"
   install -Dm644 /dev/stdin "$pkgdir/usr/share/licenses/$pkgname/LICENSE" <<'EOL'
-The files of this package's own (init, the generator, gts9p-weaver-probe)
+The files of this package's own (init, gts9p-element, the generator, gts9p-weaver-probe)
 are under the MIT licence of the x810-arch-kde repository; the Weaver tool is
 linked with the QTEE client library and QCBOR (BSD-3-Clause).  The programs and libraries under
 /usr/lib/gts9p-early-boot are copies from Arch Linux ARM packages and keep
 their licences (busybox GPL-2.0-only, cryptsetup GPL-2.0-or-later, systemd
-LGPL-2.1-or-later, unl0kr GPL-3.0-or-later, and those of their libraries).
+LGPL-2.1-or-later, unl0kr GPL-3.0-or-later, argon2 Apache-2.0 or CC0-1.0, and
+those of their libraries).
 EOL
 }

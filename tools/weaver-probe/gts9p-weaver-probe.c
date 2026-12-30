@@ -34,6 +34,11 @@
  *                                      (docs/ENCRYPTION-PIN-BUILD.md, 5)
  * Never: WEAVER_INIT, the migration command 0x2768, anything else.
  *
+ * Slot 14 is for tests.  Slot 15 is the boot PIN's (owner, 2026-12-30): the
+ * mode "serve" is the early boot's dialogue with the element
+ * (packages/gts9p-early-boot/init).  It sends the same commands, prints
+ * neither the key nor the value, and none of the trusted app's log.
+ *
  * The fingerprint driver's own sender (hwvault_send() in el721-qtee.c) keeps
  * its own allowlist, which has no Weaver command, and is not used here: this
  * file comes with its own sender and its own check (check-weaver-commands).
@@ -44,6 +49,12 @@
  */
 #define _GNU_SOURCE
 #include "el721-qtee.c"
+#include <fcntl.h>
+#include <poll.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define KV2_GET_APP_INFO 0x2778U
 #define KV2_INIT 0x277bU
@@ -270,6 +281,14 @@ static guint last_to_element;
 static gboolean last_value_equal;
 static gboolean last_has_wait;
 static guint32 last_wait;
+static gboolean last_has_result;
+static guint32 last_result;   /* 0 right key, 2 wrong key, 3 throttled */
+static guint32 last_failures; /* the element's count of wrong keys */
+
+/* "serve" has dump() keep the value of a read, until it is written out. */
+static gboolean keep_value;
+static guint8 kept_value[WEAVER_MAX];
+static gsize kept_value_size;
 
 /* "wait": how long one session is kept open, and how often it asks.  The
  * element starts a wait over with every new session (seen on the tablet:
@@ -297,6 +316,9 @@ dump (const char *label, const guint8 *out, const guint8 *expect,
   last_value_equal = FALSE;
   last_has_wait = FALSE;
   last_wait = 0;
+  last_has_result = FALSE;
+  last_result = 0;
+  last_failures = 0;
   if (payload > HWVAULT_WIRE_SIZE - 8)
     {
       g_print ("%s: implausible payload length %u\n", label, payload);
@@ -329,6 +351,13 @@ dump (const char *label, const guint8 *out, const guint8 *expect,
               last_has_wait = TRUE;
               last_wait = v;
             }
+          if (tag == HV_TAG_WEAVER_CD)
+            {
+              last_has_result = TRUE;
+              last_result = v;
+            }
+          if (tag == HV_TAG_WEAVER_CB)
+            last_failures = v;
         }
       else if ((tag >> 24) == 2)
         {
@@ -348,6 +377,11 @@ dump (const char *label, const guint8 *out, const guint8 *expect,
               /* the value itself is not printed */
               last_value_equal = expect && v == expect_size &&
                                  !memcmp (out + off, expect, v);
+              if (keep_value && v >= 1 && v <= WEAVER_MAX)
+                {
+                  memcpy (kept_value, out + off, v);
+                  kept_value_size = v;
+                }
               g_print ("  tag %08x value len=%u: %s\n", tag, v,
                        !expect ? "nothing to compare with" :
                        last_value_equal ? "EQUAL to the value written" :
@@ -478,6 +512,212 @@ load (const char *path, guint8 **data, gsize *size)
   return TRUE;
 }
 
+/* ---- "serve": the early boot's dialogue ----
+ *
+ * One session with the element for as long as the tablet asks for its PIN,
+ * because the element counts a wait down only inside a session and starts
+ * it over with a new one (seen on the tablet).  The other side writes one
+ * key to a line of standard input, as hexadecimal digits, and reads lines
+ * from standard output:
+ *
+ *   wait SECONDS        a wait is pending; said again every few seconds
+ *   ready               the next key is read now
+ *   open                the key was right: the value is in OUTFILE; the end
+ *   wrong COUNT SECONDS the key was wrong; the element's count and its wait
+ *   throttled COUNT SECONDS  the element's other refusal, with its wait
+ *   error WORD          setup, init, wait, key (a line that is no key; no
+ *                       read was sent for it), read, result, file
+ *
+ * After "wrong", "throttled" and "error key" it goes on with the wait, if
+ * there is one, and "ready".  The other errors end it, and so does the
+ * line "quit" or the end of the input; during a wait any input ends it,
+ * and what it holds is not looked at.  A read is never sent while the
+ * element reports a wait.  Nothing else is written to standard output, and
+ * neither the key nor the value to anything but the request and OUTFILE. */
+
+static void
+print_nothing (const gchar *text)
+{
+  (void) text;
+}
+
+static void tell (const char *format, ...) G_GNUC_PRINTF (1, 2);
+
+static void
+tell (const char *format, ...)
+{
+  va_list arguments;
+
+  va_start (arguments, format);
+  vdprintf (STDOUT_FILENO, format, arguments);
+  va_end (arguments);
+}
+
+/* The bytes of a line of hexadecimal digits, or -1 if it is no key. */
+static gssize
+parse_key (const char *line, guint8 *key)
+{
+  gsize n = strlen (line);
+
+  if (!n || line[n - 1] != '\n')
+    return -1;
+  n--;
+  if (n < 2 || n > 2 * WEAVER_MAX || n % 2)
+    return -1;
+  for (gsize i = 0; i < n; i += 2)
+    {
+      int high = g_ascii_xdigit_value (line[i]);
+      int low = g_ascii_xdigit_value (line[i + 1]);
+
+      if (high < 0 || low < 0)
+        return -1;
+      key[i / 2] = (guint8) (high << 4 | low);
+    }
+  return (gssize) (n / 2);
+}
+
+enum serve_verdict { SERVE_OPEN, SERVE_WRONG, SERVE_THROTTLED, SERVE_ERROR };
+
+/* What the answer to a read, as dump() left it, means. */
+static enum serve_verdict
+read_verdict (void)
+{
+  if (!last_has_result)
+    return SERVE_ERROR;
+  if (last_result == 0)
+    return last_has_status && !last_status && kept_value_size ? SERVE_OPEN :
+                                                                 SERVE_ERROR;
+  if (last_result == 2)
+    return SERVE_WRONG;
+  if (last_result == 3)
+    return SERVE_THROTTLED;
+  return SERVE_ERROR;
+}
+
+static guint
+wait_seconds (guint32 milliseconds)
+{
+  return milliseconds / 1000U + (milliseconds % 1000U ? 1U : 0U);
+}
+
+/* Asks for the pending wait until it is 0, and says it while it is not.
+ * 1: no wait is left.  0: the element does not say, or WAIT_LIMIT_SECONDS
+ * have passed.  -1: the other side wrote something, or closed its end. */
+static int
+serve_wait (struct qcomtee_object *vault)
+{
+  gint64 start = g_get_monotonic_time ();
+
+  for (;;)
+    {
+      struct pollfd input = { .fd = STDIN_FILENO, .events = POLLIN };
+
+      if (!SIMPLE (WEAVER_GET_THROTTLE_TIME, "WEAVER_GET_THROTTLE_TIME") ||
+          !last_has_wait || !last_has_status || last_status)
+        return 0;
+      if (!last_wait)
+        return 1;
+      if ((g_get_monotonic_time () - start) / G_USEC_PER_SEC >=
+          (gint64) WAIT_LIMIT_SECONDS)
+        return 0;
+      tell ("wait %u\n", wait_seconds (last_wait));
+      if (poll (&input, 1, (int) (WAIT_STEP_SECONDS * 1000U)) > 0)
+        return -1;
+    }
+}
+
+static int
+serve (struct qcomtee_object *vault, int slot, int out)
+{
+  char line[2 * WEAVER_MAX + 16];
+  guint8 key[WEAVER_MAX];
+  int rc = 7;
+
+  keep_value = TRUE;
+  for (;;)
+    {
+      gssize n;
+      gboolean sent;
+      int waited = serve_wait (vault);
+
+      if (waited < 0)
+        {
+          rc = 9;
+          break;
+        }
+      if (!waited)
+        {
+          tell ("error wait\n");
+          break;
+        }
+      tell ("ready\n");
+      if (!fgets (line, sizeof line, stdin) || !strcmp (line, "quit\n"))
+        {
+          rc = 9;
+          break;
+        }
+      n = parse_key (line, key);
+      if (n < 0)
+        {
+          /* the rest of a line that is too long is no key either */
+          while (!strchr (line, '\n') && fgets (line, sizeof line, stdin))
+            ;
+          secure_clear (line, sizeof line);
+          secure_clear (key, sizeof key);
+          tell ("error key\n");
+          continue;
+        }
+      secure_clear (line, sizeof line);
+      /* asked once more right before the read: never one during a wait */
+      waited = serve_wait (vault);
+      if (waited <= 0)
+        {
+          secure_clear (key, sizeof key);
+          if (waited < 0)
+            rc = 9;
+          else
+            tell ("error wait\n");
+          break;
+        }
+      kept_value_size = 0;
+      sent = ask (vault, WEAVER_READ, "WEAVER_READ", slot, key, (gsize) n,
+                  NULL, 0, FALSE, 0, 0, 0, 0);
+      secure_clear (key, sizeof key);
+      if (!sent)
+        {
+          tell ("error read\n");
+          break;
+        }
+      switch (read_verdict ())
+        {
+        case SERVE_OPEN:
+          if (write (out, kept_value, kept_value_size) !=
+              (gssize) kept_value_size)
+            {
+              tell ("error file\n");
+              goto end;
+            }
+          tell ("open\n");
+          rc = 0;
+          goto end;
+        case SERVE_WRONG:
+          tell ("wrong %u %u\n", last_failures, wait_seconds (last_wait));
+          break;
+        case SERVE_THROTTLED:
+          tell ("throttled %u %u\n", last_failures, wait_seconds (last_wait));
+          break;
+        default:
+          tell ("error result\n");
+          goto end;
+        }
+    }
+end:
+  secure_clear (kept_value, sizeof kept_value);
+  kept_value_size = 0;
+  keep_value = FALSE;
+  return rc;
+}
+
 static int
 usage (void)
 {
@@ -486,7 +726,8 @@ usage (void)
            "         read SLOT KEYFILE [VALUEFILE] |\n"
            "         write-read SLOT KEYFILE VALUEFILE |\n"
            "         seed-write-read SLOT KEYFILE VALUEFILE |\n"
-           "         wait | wait-read SLOT KEYFILE [VALUEFILE]]\n"
+           "         wait | wait-read SLOT KEYFILE [VALUEFILE] |\n"
+           "         serve SLOT OUTFILE]\n"
            "  SLOT is 14 or 15; the files hold 1 to 32 raw bytes;\n"
            "  read compares the value it gets with VALUEFILE;\n"
            "  seed-write-read sets the slot's state to 1 first, goes on to the\n"
@@ -495,7 +736,11 @@ usage (void)
            "  answered with status 0;\n"
            "  wait keeps one session open and asks for the pending wait every\n"
            "  few seconds until it is 0 (the read-only query, nothing else);\n"
-           "  wait-read then reads, and does not read if the wait is not 0\n");
+           "  wait-read then reads, and does not read if the wait is not 0;\n"
+           "  serve keeps one session open, takes keys as lines of\n"
+           "  hexadecimal digits on standard input, answers each on standard\n"
+           "  output and writes the value of a right one to OUTFILE, which\n"
+           "  must not exist\n");
   return 2;
 }
 
@@ -509,6 +754,8 @@ main (int argc, char **argv)
   gboolean do_wait = !strcmp (mode, "wait") || !strcmp (mode, "wait-read");
   gboolean do_read = !strcmp (mode, "read") || !strcmp (mode, "write-read") ||
                      !strcmp (mode, "wait-read") || do_seed;
+  gboolean do_serve = !strcmp (mode, "serve");
+  int out = -1;
   g_autoptr (GError) error = NULL;
   El721Qtee *s = g_new0 (El721Qtee, 1);
   qcomtee_result_t result = QCOMTEE_ERROR;
@@ -529,6 +776,22 @@ main (int argc, char **argv)
       if (!load (argv[3], &key, &key_size) ||
           (argc == 5 && !load (argv[4], &value, &value_size)))
         return 2;
+    }
+  else if (do_serve)
+    {
+      if (argc != 4)
+        return usage ();
+      slot = !strcmp (argv[2], "14") ? 14 : !strcmp (argv[2], "15") ? 15 : -1;
+      if (slot < 0)
+        return usage ();
+      g_set_print_handler (print_nothing);
+      out = open (argv[3], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                  S_IRUSR | S_IWUSR);
+      if (out < 0)
+        {
+          tell ("error file\n");
+          return 7;
+        }
     }
   else if (argc > 2 || (strcmp (mode, "config") && strcmp (mode, "select") &&
                         strcmp (mode, "throttle") && strcmp (mode, "update") &&
@@ -591,6 +854,16 @@ main (int argc, char **argv)
       SIMPLE (WEAVER_UPDATE, "WEAVER_UPDATE");
     }
   rc = 0;
+  if (do_serve)
+    {
+      if (!last_has_status || last_status)
+        {
+          tell ("error init\n");
+          rc = 7;
+        }
+      else
+        rc = serve (vault, slot, out);
+    }
   if (do_wait)
     {
       gint64 start = g_get_monotonic_time ();
@@ -668,6 +941,15 @@ main (int argc, char **argv)
   SIMPLE (KV2_DEINIT, "KV2_DEINIT");
 
 done:
+  if (do_serve)
+    {
+      if (rc == 1)
+        tell ("error setup\n");
+      if (close (out))
+        rc = rc ? rc : 7;
+      if (rc)
+        unlink (argv[3]);
+    }
   if (key)
     secure_clear (key, key_size);
   if (value)

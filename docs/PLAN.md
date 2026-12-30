@@ -55,13 +55,24 @@ Stage 5 of [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md), with the root still plain.
       not: the test removed `qcomtee` again and the second loading broke the
       fingerprint start for that boot. Fixed in gts9p-early-boot -8 (on the
       tablet); the test with it needs the owner's yes again.
-- [ ] The boot's own flow: argon2id in the ramdisk, the salt and the slot as
-      a token in the LUKS header, a mode of the tool that hands the value to
-      `cryptsetup` without printing it, the wait after refused PINs served in
-      one session, the recovery key always offered. In the virtual machine
-      with a stand-in for the tool first.
-- [ ] Overwriting slot 15 once it has been set up: needed for the real PIN and
-      for every change of it, and never tried.
+- [x] The boot's own flow, in the virtual machine with a stand-in for the
+      element (gts9p-early-boot -11, on the tablet as linux-gts9p -39):
+      argon2id in the ramdisk, slot, salt and cost as a token in the LUKS
+      header, the tool's mode `serve` (the value goes to a file in memory
+      for `cryptsetup`, never printed), a wait served in one session, the
+      recovery key taken at any time, a PIN set or changed at a start on
+      request.
+- [ ] The same on the tablet, with the self-test's volume and a PIN that
+      protects nothing: set a PIN (this overwrites slot 15, which holds the
+      test value, by seed, write and read: never tried on a slot that has
+      been set up), open by it at the next start, wrong PINs up to a wait,
+      set another. The fingerprint after each. Needs the owner at the
+      tablet and the owner's yes.
+- [ ] Screens that last: the keyboard without touch and a wait of minutes
+      still stand as they are drawn. Panel off after a while without touch,
+      and a number pad instead of the keyboard for a PIN.
+- [ ] A way to take a PIN off again, and the request itself from the
+      running system (a command or the Companion).
 
 ## 3. Before encrypting
 

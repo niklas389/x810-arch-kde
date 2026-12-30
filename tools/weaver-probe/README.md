@@ -54,6 +54,18 @@ The files hold 1 to
 answer ends with the number of messages the trusted app's log shows going to
 the element: a read can be answered from the trusted app's memory.
 
+`serve SLOT OUTFILE` is the early boot's dialogue for the boot PIN
+(`packages/gts9p-early-boot/init`): one session for as long as the tablet
+asks for its PIN, since a wait is served only inside one. Keys come as
+lines of hexadecimal digits on standard input; the answers are the lines
+`wait SECONDS`, `ready`, `open` (the value is then in OUTFILE, which must
+not exist beforehand), `wrong COUNT SECONDS`, `throttled COUNT SECONDS` and
+`error WORD` on standard output. No read is sent while the element reports
+a wait; any input during a wait ends the session. In this mode nothing of
+the trusted app's log is printed, and neither key nor value anywhere but
+the request and OUTFILE. It sends the commands of the other modes, no new
+one; `test-guard` also tries what it takes a line and an answer for.
+
 Build: `UPSTREAM=... QTEE=... ./build.sh`, with the tree of a
 `gts9p-fingerprint` package build (see the script).
 

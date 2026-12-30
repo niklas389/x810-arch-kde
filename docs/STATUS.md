@@ -15,13 +15,13 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   `vbmeta` has verification disabled. `recovery` is TWRP 3.7.1 with our
   device-tree fix.
 - Installed: release image of 2026-12-28 with updates by pacman since.
-  Kernel r60 (linux-gts9p 7.4.0-37: r57, the storage link at gear 5, plus
+  Kernel r60 (linux-gts9p 7.4.0-39: r57, the storage link at gear 5, plus
   the panel's own 60 Hz drive in the 60 and 30 Hz modes, and switches and
   test files for the display's idle power that change nothing by default;
   the command line without `pd_ignore_unused` and
   `regulator_ignore_unused`) since 2026-12-30 00:17; the early boot of
-  -37 (the root by its partition, and the Weaver tool for the test of
-  stage 5) since 01:07.
+  -39 (gts9p-early-boot -11: the root by its partition, the Weaver tool,
+  and the boot PIN's whole way) since 01:55.
 - **The root file system is not encrypted yet.**
 - Permission: since 2026-12-29 the owner treats this installation as a test
   system. `boot`, `vendor_boot` and `init_boot` may be written as tests need;
@@ -40,7 +40,7 @@ installation has the same packages. What was not looked at again since is under
 |---|---|
 | Desktop | Plasma 6.8 on Wayland, Adreno 740, 120/60/30/24/10 Hz, touch, S Pen with button and hover circle, rounded corners |
 | Boot | The bootloader's picture stays until the splash; 1.7 s kernel, 17.8 s userspace. Password at the first login, finger afterwards |
-| Early boot | Ours: on-screen keyboard and `cryptsetup` before the root file system, tested on the tablet with a LUKS volume in a file; an encrypted root and encrypting in place only in a virtual machine |
+| Early boot | Ours: on-screen keyboard and `cryptsetup` before the root file system, tested on the tablet with a LUKS volume in a file; an encrypted root, encrypting in place, and opening by a PIN and setting one only in a virtual machine, the PIN's with a stand-in for the secure element |
 | Wi-Fi, Bluetooth | Work. In sleep Wi-Fi is off, or stays connected if chosen (15 of 15 sleeps on r40) |
 | Sleep | s2idle, the SoC reaches its deepest state; drain about 0.85 % per hour with Wi-Fi off, cause of the rest unknown |
 | Sound | Speakers with Samsung's tuning, microphones, back after a restart of the audio DSP. The exact port of Samsung's processing is installed but not heard yet |
@@ -91,6 +91,20 @@ query and a read of slot 15 with the test key 1.8 s after the kernel's start,
 0.9 s for both. `qcomtee` must not be removed afterwards: its second loading
 breaks the fingerprint start for that boot. Not seen: that test with the
 fix and the fingerprint start after it in the same boot.
+
+The boot PIN (gts9p-early-boot -11, on the tablet since 2026-12-30 01:55):
+`init` opens a volume by a PIN through the Weaver tool's mode `serve` (one
+session for the whole dialogue, a wait served in it, the recovery key taken
+at any time) and sets or changes a PIN on request
+(`/var/lib/gts9p-arch/set-boot-pin`, only with a recovery key on the
+volume). **Seen in the virtual machine only**, with a stand-in for the
+element: nine scenarios of `test-vm`. On the tablet: the plain start with
+it, and the key made from a PIN in 0.65 s (argon2id, 256 MiB). Not seen on
+the tablet: the mode `serve` against the element (and with it several keys
+in one session; `init` asks once more in a new session if the element
+stops answering), a PIN typed on the keyboard, a PIN set. The self-test's volume is the way to see them with a
+PIN that protects nothing (`early-unlock-test.set-pin`); each run needs the
+owner's yes.
 
 Weaver, not seen: a read while a wait is pending, whether a wait holds other
 slots, waits after the seventh failure, overwriting a slot that has been set up.

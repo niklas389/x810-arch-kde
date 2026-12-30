@@ -5,12 +5,15 @@
 #
 #   test-vm IMAGE_GZ EARLY_BOOT_PACKAGE WORKDIR [SCENARIO...]
 #
-# Run where qemu-system-aarch64, cryptsetup, e2fsprogs, sfdisk and cpio are
-# (the x86_64 kernel builder: docs/BUILDING.md); nothing here needs root or
-# a tablet.  It tries init's own logic with the real kernel, busybox,
-# cryptsetup and udev.  Not tried here, because the machine has neither: the
-# on-screen keyboard (a stand-in answers from a list), the panel, the
-# battery gauge (test-init has its rule) and the secure element.
+# Run where qemu-system-aarch64, cryptsetup, e2fsprogs, sfdisk, cpio and
+# openssl are (the x86_64 kernel builder: docs/BUILDING.md); nothing here
+# needs root or a tablet.  It tries init's own logic with the real kernel,
+# busybox, cryptsetup, argon2 and udev.  Not tried here, because the machine
+# has neither: the on-screen keyboard (a stand-in answers from a list), the
+# panel, the battery gauge (test-init has its rule) and the secure element.
+# For the element there are stand-ins of gts9p-element and of the Weaver
+# tool, which keep one slot on a third disk and speak the tool's lines: what
+# init makes of them is tried, the tool and the element are not.
 #
 # Each disk has a second one in front of it that carries a file system with
 # the root's label and is not the root: init must never start from it.
@@ -22,16 +25,31 @@
 #   recovery   a recovery key typed in upper case without dashes
 #   encrypt    a request to encrypt: done in place, then started again
 #   declined   a request to encrypt, answered with nothing
+#   pin        a PIN: too short, wrong, the same again, right
+#   pin-wait   three wrong PINs, a wait, the right one typed during it
+#   pin-recovery   a PIN is set, the recovery key is typed
+#   pin-no-element  a PIN is set, the element does not answer
+#   pin-one-read    an element that takes one key per session: asked again
+#   pin-set    a request for a PIN: set, used at the next start, changed
+#              at that start, the new one used at the third
+#   pin-set-no-recovery  a request for a PIN without a recovery key
+#   pin-set-refused      a request for a PIN that the element does not take
+#   pin-set-garbled      a new PIN that the element stores wrongly: the one
+#                        before is gone with it, the recovery key opens
 set -euo pipefail
 image=$(realpath "${1:?IMAGE_GZ}"); package=$(realpath "${2:?EARLY_BOOT_PACKAGE}")
 work=${3:?WORKDIR}; shift 3
-scenarios=("$@"); [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain fallback luks recovery encrypt declined)
+scenarios=("$@"); [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain fallback luks recovery encrypt declined \
+	pin pin-wait pin-recovery pin-no-element pin-one-read pin-set pin-set-no-recovery pin-set-refused \
+	pin-set-garbled)
 mkdir -p "$work"; work=$(cd "$work" && pwd)
 rm -rf "$work/base"; mkdir -p "$work/base"; cd "$work/base"
 
 good='right horse battery'
 key=cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv
 part_mib=300
+pin=271828
+salt=00112233445566778899aabbccddeeff
 
 # The kernel and the two ramdisks, as the bootloader would hand them over.
 gzip -dc "$image" > Image
@@ -51,6 +69,15 @@ b=/bin/busybox
 root=$($b awk '$2 == "/" { device = $1 } END { print device }' /proc/mounts)
 request=gone; [ ! -e /var/lib/gts9p-arch/encrypt-root ] || request=present
 echo "vm-system: started; id $($b cat /etc/vm-id); root $root; request $request" > /dev/kmsg
+d=/var/lib/gts9p-arch
+[ ! -e $d/set-boot-pin ] || echo "vm-system: the request for a PIN is still there" > /dev/kmsg
+[ ! -e $d/set-boot-pin.result ] || echo "vm-system: PIN: $($b cat $d/set-boot-pin.result)" > /dev/kmsg
+# A second request, for the start after this one.
+if [ -e $d/vm-ask-again ] && [ ! -e $d/set-boot-pin ] && $b mount -o remount,rw /; then
+	$b mv $d/vm-ask-again $d/set-boot-pin
+	$b rm -f $d/set-boot-pin.result
+	$b mount -o remount,ro /
+fi
 $b sync
 $b poweroff -f
 EOF
@@ -82,15 +109,147 @@ esac
 EOF
 chmod 755 stub/usr/bin/unl0kr
 
-#   disk NAME PARTITION_NAME KIND [REQUEST]
+# The stand-ins for the secure element.  Its one slot is the first sector of
+# the third disk: key and value as hexadecimal digits, the count of wrong
+# keys, the seconds of wait.  The third wrong key in a row brings a wait of
+# 4 seconds, which runs down only while "serve" runs.
+cat > stub/usr/bin/gts9p-element <<'EOF'
+#!/bin/busybox sh
+echo "vm-element: $1" > /dev/kmsg
+[ ! -e /vm-no-element ] || exit 1
+[ "$1" != up ] || echo /tmp/vm-firmware
+EOF
+cat > stub/usr/bin/gts9p-weaver-probe <<'EOF'
+#!/bin/busybox sh
+disk=/dev/vdc
+key= value= failures=0 wait=0 answered=
+load() {
+	eval "$(dd if=$disk bs=512 count=1 2>/dev/null | tr -d '\000' |
+		grep -E '^(key|value|failures|wait)=[0-9a-f]*$')"
+}
+save() {
+	{
+		printf 'key=%s\nvalue=%s\nfailures=%s\nwait=%s\n' "$key" "$value" "$failures" "$wait"
+		head -c 512 /dev/zero
+	} | dd of=$disk bs=512 count=1 conv=notrunc 2>/dev/null
+}
+hex() {
+	od -An -v -tx1 "$1" | tr -d ' \n'
+}
+[ "$WEAVER_HWVAULT_DIR" = /tmp/vm-firmware ] || { echo "vm-element: no firmware directory" > /dev/kmsg; exit 1; }
+load
+case "$1" in
+serve)
+	[ "$2" = 15 ] && [ ! -e "$3" ] || { echo "error file"; exit 7; }
+	: > "$3"
+	echo "vm-element: session opened" > /dev/kmsg
+	while :; do
+		while [ "$wait" -gt 0 ]; do
+			echo "wait $wait"
+			if read -t 1 -r line; then
+				save
+				rm -f "$3"
+				echo "vm-element: session closed during a wait" > /dev/kmsg
+				exit 9
+			fi
+			wait=$((wait - 1))
+		done
+		save
+		echo ready
+		if ! read -r line || [ "$line" = quit ]; then
+			rm -f "$3"
+			echo "vm-element: session closed" > /dev/kmsg
+			exit 9
+		fi
+		case "$line" in
+			''|*[!0-9a-f]*) echo "error key"; continue ;;
+		esac
+		[ ${#line} = 64 ] || { echo "error key"; continue; }
+		if [ -e /vm-element-one-read ] && [ -n "$answered" ]; then
+			echo "vm-element: a second key in one session" > /dev/kmsg
+			rm -f "$3"
+			echo "error read"
+			exit 7
+		fi
+		answered=yes
+		echo "vm-element: a read" > /dev/kmsg
+		if [ -n "$key" ] && [ "$line" = "$key" ]; then
+			failures=0
+			save
+			printf "$(printf %s "$value" | sed 's/../\\x&/g')" > "$3"
+			echo open
+			echo "vm-element: session closed after the right key" > /dev/kmsg
+			exit 0
+		fi
+		failures=$((failures + 1))
+		if [ $failures -ge 3 ]; then
+			wait=4
+			save
+			echo "throttled $failures $wait"
+		else
+			save
+			echo "wrong $failures 0"
+		fi
+	done ;;
+seed-write-read)
+	[ "$2" = 15 ] && [ -f "$3" ] && [ -f "$4" ] || exit 2
+	echo "vm-element: a write" > /dev/kmsg
+	if [ -e /vm-element-refuses ]; then
+		echo "STOP: the seed was not answered with status 0 and no message to the element; no write, no read"
+		exit 3
+	fi
+	[ "$(wc -c < "$3")" = 32 ] && [ "$(wc -c < "$4")" = 32 ] || exit 2
+	key=$(hex "$3") value=$(hex "$4") failures=0 wait=0
+	if [ -e /vm-element-garbles ]; then
+		# the write goes out, and what is read back is something else
+		value=$(printf %s "$value" | tr 0-9a-f 1-9a-f0)
+		save
+		echo "WEAVER_WRITE: status-word=0x2788 payload=0 bytes"
+		echo "RESULT: the value read is NOT the value written"
+		exit 5
+	fi
+	save
+	echo "WEAVER_WRITE: status-word=0x2788 payload=0 bytes"
+	echo "RESULT: the value read is the value written" ;;
+*)
+	exit 2 ;;
+esac
+EOF
+chmod 755 stub/usr/bin/gts9p-element stub/usr/bin/gts9p-weaver-probe
+
+# The key that init makes of a PIN, made here by another program.
+#   pin_key PIN SALT T M(log2 KiB) P
+pin_key() {
+	openssl kdf -keylen 32 -kdfopt "pass:$1" -kdfopt "salt:$2" -kdfopt "iter:$3" \
+		-kdfopt "memcost:$((1 << $4))" -kdfopt "lanes:$5" ARGON2ID | tr -d ':\n' | tr A-F a-f
+}
+
+#   element KEY VALUE FAILURES WAIT   (the stand-in's slot; no arguments: empty)
+element() {
+	truncate -s 0 element.img; truncate -s 1M element.img
+	[ $# = 0 ] || printf 'key=%s\nvalue=%s\nfailures=%s\nwait=%s\n' "$@" |
+		dd of=element.img conv=notrunc status=none
+}
+element_state() {
+	head -c 512 element.img | tr -d '\000' | tr '\n' ' '
+}
+element
+
+#   disk NAME PARTITION_NAME KIND [FILE...]
 # KIND plain: the file system fills the partition.  luks: an encrypted
 # volume that opens with $good and with the recovery key $key.
+# luks-recovery: the same, and the key is marked as systemd-cryptenroll
+# marks its recovery keys.  luks-pin: that, and the PIN $pin, with its
+# value in the stand-in's slot.  Each FILE is made in /var/lib/gts9p-arch.
 disk() {
-	local name=$1 label=$2 kind=$3 request=${4:-}
+	local name=$1 label=$2 kind=$3 file
+	shift 3
 	rm -rf "$name-tree"; root_tree "$name-tree" real
-	[ -z "$request" ] || : > "$name-tree/var/lib/gts9p-arch/encrypt-root"
+	for file in "$@"; do
+		: > "$name-tree/var/lib/gts9p-arch/$file"
+	done
 	rm -f "$name.part" "$name.img"
-	if [ "$kind" = luks ]; then
+	if [ "$kind" != plain ]; then
 		truncate -s $((part_mib - 32))M "$name.part"
 		mkfs.ext4 -q -b 4096 -L ARCH_X810 -d "$name-tree" "$name.part"
 		truncate -s ${part_mib}M "$name.part"
@@ -101,6 +260,21 @@ disk() {
 		printf %s "$good" | cryptsetup luksAddKey --batch-mode --key-file=- --pbkdf argon2id \
 			--pbkdf-memory 32768 --pbkdf-parallel 1 --pbkdf-force-iterations 4 "$name.part" key.new
 		rm key.new
+		if [ "$kind" != luks ]; then
+			printf '{"type":"systemd-recovery","keyslots":["1"]}' > token.json
+			cryptsetup token import --json-file token.json "$name.part"
+		fi
+		if [ "$kind" = luks-pin ]; then
+			head -c 32 /dev/urandom > secret.new
+			printf %s "$good" | cryptsetup luksAddKey --batch-mode --key-file=- --new-key-slot 5 \
+				--pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$name.part" secret.new
+			printf '{"type":"gts9p-weaver","keyslots":["5"],"slot":15,"salt":"%s","t":1,"m":10,"p":1}' \
+				"$salt" > token.json
+			cryptsetup token import --json-file token.json "$name.part"
+			element "$(pin_key "$pin" "$salt" 1 10 1)" "$(od -An -v -tx1 secret.new | tr -d ' \n')" 0 0
+			rm secret.new
+		fi
+		rm -f token.json
 	else
 		truncate -s ${part_mib}M "$name.part"
 		mkfs.ext4 -q -b 4096 -L ARCH_X810 -d "$name-tree" "$name.part"
@@ -111,10 +285,22 @@ disk() {
 	rm "$name.part"
 }
 
-#   boot NAME LOG ANSWER...
+# The LUKS header of a disk's partition, as cryptsetup reads it.
+header() {
+	dd if="$1.img" of=header.part bs=1M skip=1 count=32 status=none
+	cryptsetup luksDump header.part
+	rm header.part
+}
+
+#   boot NAME LOG ANSWER...     ($flags: files for the stand-ins, see there)
+flags=
 boot() {
-	local name=$1 log=$2
+	local name=$1 log=$2 flag
 	shift 2
+	rm -f stub/vm-no-element stub/vm-element-refuses stub/vm-element-garbles stub/vm-element-one-read
+	for flag in $flags; do
+		: > "stub/$flag"
+	done
 	printf '%s\n' "$@" > stub/vm-answers
 	(cd stub && find . | LC_ALL=C sort | cpio -o -H newc --quiet) > stub.cpio
 	cat "$early/init-ramdisk.cpio" vendor.cpio stub.cpio > initrd
@@ -123,10 +309,21 @@ boot() {
 		-append "console=ttyAMA0 ignore_loglevel root=LABEL=ARCH_X810 rootfstype=ext4 panic=1" \
 		-drive if=none,file=decoy.img,format=raw,id=d0 -device virtio-blk-pci,drive=d0 \
 		-drive if=none,file="$name.img",format=raw,id=d1 -device virtio-blk-pci,drive=d1 \
+		-drive if=none,file=element.img,format=raw,id=d2 -device virtio-blk-pci,drive=d2 \
 		< /dev/null > "$log" 2>&1 || echo "qemu ended with status $?" >> "$log"
 }
 
 failed=0
+#   same WHAT GOT EXPECTED
+same() {
+	[ "$2" = "$3" ] && return
+	echo "  $1: got '$2', expected '$3'"
+	failed=1
+}
+#   count LOG TEXT   (lines of the log that hold the fixed string)
+count() {
+	grep -cF -- "$2" "$1" || true
+}
 #   expect LOG TEXT...   (each a fixed string that the log must hold)
 expect() {
 	local log=$1 text
@@ -179,7 +376,7 @@ for scenario in "${scenarios[@]}"; do
 			"vm-system: started; id real; root /dev/mapper/root; request gone"
 		never "$log" "vm-unl0kr: asked 2 times" "id decoy" ;;
 	encrypt)
-		disk encrypt linuxroot plain request
+		disk encrypt linuxroot plain encrypt-root
 		boot encrypt "$log" "$good" "$good"
 		expect "$log" "/dev/vdb1 is to be encrypted; asking for a new passphrase" \
 			"the battery's level could not be read" "gts9p-encrypt-root: status 0" \
@@ -190,11 +387,129 @@ for scenario in "${scenarios[@]}"; do
 			"vm-system: started; id real; root /dev/mapper/root; request gone"
 		never "$work/encrypt-again.log" "is to be encrypted" "id decoy" ;;
 	declined)
-		disk declined linuxroot plain request
+		disk declined linuxroot plain encrypt-root
 		boot declined "$log" "<empty>"
 		expect "$log" "no passphrase was given; not encrypting at this start" \
 			"vm-system: started; id real; root /dev/vdb1; request present"
 		never "$log" "id decoy" ;;
+	pin)
+		disk pin linuxroot luks-pin
+		boot pin "$log" 2718 314159 314159 "$pin"
+		expect "$log" "has a PIN; the secure element answers (slot 15, wait 0 s)" \
+			"vm-unl0kr: asked 4 times" "/dev/vdb1 is open, by a pin" \
+			"vm-element: session closed after the right key" "vm-element: rail-off" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$log" "vm-unl0kr: asked 5 times" "id decoy" "vm-element: a write"
+		# too short and the same again are not sent: one wrong key, the right one
+		same "pin: reads" "$(count "$log" "vm-element: a read")" 2
+		same "pin: the slot afterwards" "$(element_state | grep -o 'failures=[0-9]* wait=[0-9]*')" "failures=0 wait=0" ;;
+	pin-wait)
+		disk pin-wait linuxroot luks-pin
+		boot pin-wait "$log" 314159 161803 141421 "$pin"
+		expect "$log" "The secure element makes the next PIN wait, up to 4 seconds." \
+			"The secure element takes the next PIN in" "/dev/vdb1 is open, by a pin" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$log" "id decoy"
+		same "pin-wait: reads" "$(count "$log" "vm-element: a read")" 4
+		same "pin-wait: the slot afterwards" "$(element_state | grep -o 'failures=[0-9]* wait=[0-9]*')" "failures=0 wait=0"
+		# The wait is left where it was when the tablet is given up on...
+		disk pin-wait linuxroot luks-pin
+		boot pin-wait "$work/pin-wait-left.log" 314159 161803 141421
+		same "pin-wait, left: the slot afterwards" "$(element_state | grep -o 'failures=[0-9]* wait=[0-9]*')" "failures=3 wait=4"
+		# ...and the next start says so before anything is typed, and takes
+		# the recovery key during it without asking the element.
+		boot pin-wait "$work/pin-wait-again.log" "$key"
+		expect "$work/pin-wait-again.log" "has a PIN; the secure element answers (slot 15, wait 4 s)" \
+			"vm-element: session closed" "/dev/vdb1 is open, by a passphrase" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$work/pin-wait-again.log" "vm-element: a read" ;;
+	pin-recovery)
+		disk pin-recovery linuxroot luks-pin
+		boot pin-recovery "$log" "$key"
+		expect "$log" "has a PIN; the secure element answers" "vm-unl0kr: asked 1 times" \
+			"/dev/vdb1 is open, by a passphrase" "vm-element: session closed" "vm-element: rail-off" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$log" "vm-element: a read" "id decoy" ;;
+	pin-no-element)
+		disk pin-no-element linuxroot luks-pin
+		flags=vm-no-element
+		boot pin-no-element "$log" "$pin" "$key"
+		flags=
+		expect "$log" "has a PIN, but the secure element does not answer" "vm-unl0kr: asked 2 times" \
+			"/dev/vdb1 is open, by a passphrase" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$log" "vm-element: a read" "vm-element: session opened" "id decoy" ;;
+	pin-one-read)
+		disk pin-one-read linuxroot luks-pin
+		flags=vm-element-one-read
+		boot pin-one-read "$log" 314159 "$pin"
+		flags=
+		expect "$log" "vm-element: a second key in one session" \
+			"the secure element stopped answering; asking it once more" \
+			"vm-unl0kr: asked 2 times" "/dev/vdb1 is open, by a pin" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$log" "vm-unl0kr: asked 3 times"
+		same "pin-one-read: sessions" "$(count "$log" "vm-element: session opened")" 2
+		same "pin-one-read: reads" "$(count "$log" "vm-element: a read")" 2 ;;
+	pin-set)
+		element
+		disk pin-set linuxroot luks-recovery set-boot-pin vm-ask-again
+		# refused as first guesses, too short, not digits, not alike; then set
+		boot pin-set "$log" "$key" 123456 777777 31415 3141x9 135790 135791 135790 135790
+		expect "$log" "/dev/vdb1 is open, by a passphrase" "boot PIN: asked for" \
+			"vm-unl0kr: asked 9 times" "vm-element: a write" "boot PIN: set" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone" "vm-system: PIN: set"
+		never "$log" "the request for a PIN is still there" "vm-element: a read" "vm-unl0kr: asked 10 times"
+		same "pin-set: tokens" "$(header pin-set | grep -cE '^ +[0-9]+: (gts9p-weaver|systemd-recovery)$')" 2
+		same "pin-set: key slots" "$(header pin-set | grep -cE '^ +[0-9]+: luks2$')" 3
+		# The second start: opened by that PIN, and a new one set at once.
+		boot pin-set "$work/pin-set-2.log" 135790 246813 246813
+		expect "$work/pin-set-2.log" "has a PIN; the secure element answers" "/dev/vdb1 is open, by a pin" \
+			"boot PIN: asked for" "vm-element: a write" "boot PIN: set" "vm-system: PIN: set"
+		never "$work/pin-set-2.log" "vm-unl0kr: asked 4 times"
+		same "pin-set, changed: tokens" "$(header pin-set | grep -cE '^ +[0-9]+: (gts9p-weaver|systemd-recovery)$')" 2
+		same "pin-set, changed: key slots" "$(header pin-set | grep -cE '^ +[0-9]+: luks2$')" 3
+		# The third: the old PIN is wrong, the new one opens.
+		boot pin-set "$work/pin-set-3.log" 135790 246813
+		expect "$work/pin-set-3.log" "vm-unl0kr: asked 2 times" "/dev/vdb1 is open, by a pin" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$work/pin-set-3.log" "boot PIN: asked for" "vm-element: a write"
+		same "pin-set, third start: reads" "$(count "$work/pin-set-3.log" "vm-element: a read")" 2 ;;
+	pin-set-no-recovery)
+		element
+		disk pin-set-no-recovery linuxroot luks set-boot-pin
+		boot pin-set-no-recovery "$log" "$good"
+		expect "$log" "boot PIN: not set: this tablet has no recovery key yet" "vm-unl0kr: asked 1 times" \
+			"vm-system: PIN: not set: this tablet has no recovery key yet"
+		never "$log" "vm-element: a write" "the request for a PIN is still there"
+		same "pin-set-no-recovery: key slots" "$(header pin-set-no-recovery | grep -cE '^ +[0-9]+: luks2$')" 2 ;;
+	pin-set-refused)
+		disk pin-set-refused linuxroot luks-pin set-boot-pin
+		flags=vm-element-refuses
+		boot pin-set-refused "$log" "$good" 135790 135790
+		flags=
+		expect "$log" "/dev/vdb1 is open, by a passphrase" "vm-element: a write" \
+			"boot PIN: not set: the secure element did not take it (status 3)" \
+			"vm-system: PIN: not set: the secure element did not take it (status 3)"
+		never "$log" "the PIN from before is gone"
+		# Nothing was written: the PIN from before is as it was.
+		same "pin-set-refused: tokens" "$(header pin-set-refused | grep -cE '^ +[0-9]+: (gts9p-weaver|systemd-recovery)$')" 2
+		same "pin-set-refused: key slots" "$(header pin-set-refused | grep -cE '^ +[0-9]+: luks2$')" 3
+		boot pin-set-refused "$work/pin-set-refused-2.log" "$pin"
+		expect "$work/pin-set-refused-2.log" "/dev/vdb1 is open, by a pin" "vm-system: started" ;;
+	pin-set-garbled)
+		disk pin-set-garbled linuxroot luks-pin set-boot-pin
+		flags=vm-element-garbles
+		boot pin-set-garbled "$log" "$pin" 135790 135790
+		flags=
+		expect "$log" "/dev/vdb1 is open, by a pin" "vm-element: a write" \
+			"boot PIN: not set: the secure element did not take it (status 5); the PIN from before is gone too"
+		# No PIN is left on the volume: no token, neither key slot.
+		same "pin-set-garbled: tokens" "$(header pin-set-garbled | grep -cE '^ +[0-9]+: (gts9p-weaver|systemd-recovery)$')" 1
+		same "pin-set-garbled: key slots" "$(header pin-set-garbled | grep -cE '^ +[0-9]+: luks2$')" 2
+		boot pin-set-garbled "$work/pin-set-garbled-2.log" "$pin" "$key"
+		expect "$work/pin-set-garbled-2.log" "vm-unl0kr: asked 2 times" "/dev/vdb1 is open, by a passphrase"
+		never "$work/pin-set-garbled-2.log" "has a PIN" "vm-element: a read" ;;
 	*)
 		echo "  no such scenario"; failed=1 ;;
 	esac

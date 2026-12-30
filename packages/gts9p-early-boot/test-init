@@ -1,14 +1,16 @@
 #!/bin/busybox sh
 # SPDX-License-Identifier: MIT
 # The parts of init that can be tried without a tablet: its functions
-# recovery_form and battery_ok, cut out of the script itself.
+# recovery_form and battery_ok, and what the boot PIN's way needs besides the
+# programs (a token's fields, the kinds of PIN refused, a key's bytes,
+# times in words), cut out of the script itself.
 #   busybox sh test-init INIT
 set -u
 init=${1:?INIT}
 bad=0
 t=$(mktemp -d)
 trap 'rm -r "$t"' EXIT
-for name in recovery_form battery_ok; do
+for name in recovery_form battery_ok pin_fields weak_pin hex_bytes span ticks; do
 	sed -n "/^$name() {\$/,/^}\$/p" "$init" > "$t/$name"
 	[ -s "$t/$name" ] || { echo "init has no function $name" >&2; exit 1; }
 	. "$t/$name"
@@ -69,5 +71,68 @@ battery "not a number" "n/a" Discharging 0 0 "the battery's level could not be r
 rm -rf "$t/ps"; mkdir "$t/ps"
 battery_ok; same "no supplies at all: status" $? 0
 
-[ $bad = 0 ] && echo "test-init: recovery key forms and the battery rule are as described"
+# A PIN's token, as set_pin writes it and as cryptsetup hands it back.
+token='{"type":"gts9p-weaver","keyslots":["3"],"slot":15,"salt":"00112233445566778899aabbccddeeff","t":4,"m":18,"p":4}'
+pin_fields "$token"; same "token: status" $? 0
+same "token: fields" "$pin_keyslot $pin_slot $pin_salt $pin_t $pin_m $pin_p" \
+	"3 15 00112233445566778899aabbccddeeff 4 18 4"
+pin_fields '{"type":"gts9p-weaver","m":18,"p":4,"salt":"00112233445566778899aabbccddeeff","slot":14,"t":4,"keyslots":["12"]}'
+same "token, another order: status" $? 0
+same "token, another order: fields" "$pin_keyslot $pin_slot $pin_t $pin_m $pin_p" "12 14 4 18 4"
+#   refused WHAT TOKEN
+refused() {
+	pin_fields "$2"
+	same "token, $1: status" $? 1
+}
+refused "slot 13" "$(printf %s "$token" | sed 's/"slot":15/"slot":13/')"
+refused "slot 150" "$(printf %s "$token" | sed 's/"slot":15/"slot":150/')"
+refused "no slot" "$(printf %s "$token" | sed 's/"slot":15,//')"
+refused "a short salt" "$(printf %s "$token" | sed 's/ccddeeff/ccddee/')"
+refused "a salt with other letters" "$(printf %s "$token" | sed 's/ccddeeff/ccddeegg/')"
+refused "no key slot" "$(printf %s "$token" | sed 's/\["3"\]/[]/')"
+refused "two key slots" "$(printf %s "$token" | sed 's/\["3"\]/["3","4"]/')"
+refused "no passes" "$(printf %s "$token" | sed 's/"t":4/"t":0/')"
+refused "too much memory" "$(printf %s "$token" | sed 's/"m":18/"m":22/')"
+refused "too little memory" "$(printf %s "$token" | sed 's/"m":18/"m":9/')"
+refused "no lanes" "$(printf %s "$token" | sed 's/"p":4/"p":0/')"
+refused "empty" ""
+
+#   weak PIN EXPECTED_STATUS
+weak() {
+	weak_pin "$1"
+	same "weak_pin $1" $? "$2"
+}
+weak 000000 0
+weak 77777777 0
+weak 123456 0
+weak 456789 0
+weak 890123 0
+weak 987654 0
+weak 210987 0
+weak 0123456789 0
+weak 123457 1
+weak 112233 1
+weak 271828 1
+weak 135790 1
+weak 000001 1
+
+# A key's bytes: every value of a byte, also 00 and 0a.
+all=$(i=0; while [ $i -lt 256 ]; do printf %02x $i; i=$((i + 1)); done)
+hex_bytes "$all" > "$t/bytes"
+same "hex_bytes: size" "$(wc -c < "$t/bytes")" 256
+same "hex_bytes: back again" "$(od -An -v -tx1 "$t/bytes" | tr -d ' \n')" "$all"
+hex_bytes 000a00ff > "$t/bytes"
+same "hex_bytes: 00 0a 00 ff" "$(od -An -v -tx1 "$t/bytes" | tr -d ' \n')" 000a00ff
+
+same "span 0" "$(span 0)" "0 seconds"
+same "span 1" "$(span 1)" "1 second"
+same "span 54" "$(span 54)" "54 seconds"
+same "span 119" "$(span 119)" "119 seconds"
+same "span 120" "$(span 120)" "2 minutes"
+same "span 270" "$(span 270)" "5 minutes"
+same "span 810" "$(span 810)" "14 minutes"
+a=$(ticks); sleep 0.3; b=$(ticks)
+[ $((b - a)) -ge 25 ] && [ $((b - a)) -le 200 ] || same "ticks over 0.3 s" $((b - a)) "about 30"
+
+[ $bad = 0 ] && echo "test-init: recovery key forms, the battery rule and the PIN's small parts are as described"
 exit $bad

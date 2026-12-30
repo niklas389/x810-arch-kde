@@ -91,6 +91,9 @@ def collect(extra):
         if not os.path.isfile(program):
             sys.exit('%s is missing here' % program)
         files['/usr/bin/' + os.path.basename(program)] = os.path.realpath(program)
+        with open(program, 'rb') as f:
+            if f.read(2) == b'#!':    # a script: nothing to look up
+                continue
         interp, needed, paths = elf_needs(program)
         if not interp:
             sys.exit('%s is not a dynamically linked program' % program)

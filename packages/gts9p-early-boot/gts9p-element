@@ -1,0 +1,73 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: MIT
+#
+# What the secure element of the Galaxy Tab S9+ needs around it before the
+# system runs (docs/ENCRYPTION-PLAN.md, stage 5).  init calls this, and then
+# the Weaver tool (gts9p-weaver-probe, built from tools/weaver-probe), which
+# is the only program that talks to the element.  Nothing here does.
+#
+#   gts9p-element up        the firmware partition mounted read-only, the
+#                           kernel's door to TrustZone open (qcomtee,
+#                           /dev/tee0); prints the directory of the trusted
+#                           app's signed files, which stay on that partition
+#   gts9p-element rail-on   the element's power.  It takes one session per
+#   gts9p-element rail-off  power-on: on right before a run of the tool,
+#                           off after it, so that the system finds the
+#                           element switched off as at any start
+#   gts9p-element down      the firmware partition unmounted
+#
+# qcomtee stays loaded: TrustZone gives it the memory for the secure
+# processor once per start and refuses a second loading, on which the
+# fingerprint start then fails (seen on the tablet, 2026-12-30).
+modules=/usr/lib/gts9p-early-boot/modules
+mounted=/tmp/apnhlos
+
+case "$1" in
+up)
+	part=
+	for entry in /sys/class/block/*; do
+		if grep -qx 'PARTNAME=apnhlos' "$entry/uevent" 2>/dev/null; then
+			part=/dev/${entry##*/}
+			break
+		fi
+	done
+	[ -n "$part" ] || { echo "gts9p-element: no partition apnhlos" >&2; exit 1; }
+	mkdir -p "$mounted"
+	if ! grep -q " $mounted vfat " /proc/mounts; then
+		mount -t vfat -o ro,nodev,nosuid,noexec "$part" "$mounted" ||
+			{ echo "gts9p-element: $part could not be mounted" >&2; exit 1; }
+	fi
+	if [ ! -f "$mounted/image/hwvault.mdt" ]; then
+		echo "gts9p-element: no image/hwvault.mdt on $part" >&2
+		umount "$mounted"
+		exit 1
+	fi
+	if [ ! -c /dev/tee0 ]; then
+		if [ ! -d /sys/module/qcomtee ] && ! insmod "$modules/qcomtee.ko"; then
+			echo "gts9p-element: qcomtee could not be loaded" >&2
+			umount "$mounted"
+			exit 1
+		fi
+		i=0
+		while [ ! -c /dev/tee0 ] && [ $i -lt 50 ]; do
+			sleep 0.1
+			i=$((i + 1))
+		done
+		if [ ! -c /dev/tee0 ]; then
+			echo "gts9p-element: /dev/tee0 did not appear" >&2
+			umount "$mounted"
+			exit 1
+		fi
+	fi
+	echo "$mounted/image" ;;
+rail-on)
+	insmod "$modules/gts9p_k250a_power.ko" ||
+		{ echo "gts9p-element: the element's rail could not be switched on" >&2; exit 1; } ;;
+rail-off)
+	[ ! -d /sys/module/gts9p_k250a_power ] || rmmod gts9p_k250a_power ;;
+down)
+	! grep -q " $mounted vfat " /proc/mounts || umount "$mounted" ;;
+*)
+	echo "usage: gts9p-element up | rail-on | rail-off | down" >&2
+	exit 2 ;;
+esac
