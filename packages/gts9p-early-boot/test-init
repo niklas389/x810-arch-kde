@@ -3,14 +3,15 @@
 # The parts of init that can be tried without a tablet: its functions
 # recovery_form and battery_ok, and what the boot PIN's way needs besides the
 # programs (a token's fields, the kinds of PIN refused, a key's bytes,
-# times in words), cut out of the script itself.
+# times in words) and which volumes go to the storage controller's engine,
+# cut out of the script itself.
 #   busybox sh test-init INIT
 set -u
 init=${1:?INIT}
 bad=0
 t=$(mktemp -d)
 trap 'rm -r "$t"' EXIT
-for name in recovery_form battery_ok pin_fields weak_pin hex_bytes span ticks pause first_free; do
+for name in recovery_form battery_ok pin_fields weak_pin hex_bytes span ticks pause first_free inline_segment; do
 	sed -n "/^$name() {\$/,/^}\$/p" "$init" > "$t/$name"
 	[ -s "$t/$name" ] || { echo "init has no function $name" >&2; exit 1; }
 	. "$t/$name"
@@ -142,5 +143,37 @@ a=$(ticks); (sleep 0.3) & pause 1; b=$(ticks); wait
 a=$(ticks); sleep 0.3; b=$(ticks)
 [ $((b - a)) -ge 25 ] && [ $((b - a)) -le 200 ] || same "ticks over 0.3 s" $((b - a)) "about 30"
 
-[ $bad = 0 ] && echo "test-init: recovery key forms, the battery rule and the PIN's small parts are as described"
+# inline_segment: which volumes go to the storage controller's engine, from
+# what cryptsetup luksDump prints.
+#   dump SECTOR CIPHER KEY_BITS LENGTH OFFSET [LINE_BEFORE_THE_SEGMENTS]
+dump() {
+	printf 'LUKS header information\nVersion:       \t2\nEpoch:         \t3\n'
+	printf 'Flags:       \t(no flags)\n'
+	[ -z "${6:-}" ] || printf '%s\n' "$6"
+	printf '\nData segments:\n  0: crypt\n\toffset: %s [bytes]\n\tlength: %s\n\tcipher: %s\n\tsector: %s [bytes]\n' \
+		"$5" "$4" "$2" "$1"
+	printf '\nKeyslots:\n  0: luks2\n\tKey:        %s bits\n\tPriority:   normal\n\tCipher:     aes-xts-plain64\n' "$3"
+	printf '\tCipher key: 512 bits\n\tPBKDF:      argon2id\n  1: luks2\n\tKey:        %s bits\n' "$3"
+	printf 'Tokens:\n  0: systemd-recovery\n\tKeyslot:    1\nDigests:\n  0: pbkdf2\n\tHash:       sha256\n'
+}
+whole="(whole device)"
+same "engine: 512-byte sectors" "$(dump 512 aes-xts-plain64 512 "$whole" 16777216 | inline_segment)" 16777216
+same "engine: 4096-byte sectors" "$(dump 4096 aes-xts-plain64 512 "$whole" 16777216 | inline_segment)" ""
+same "engine: a 256-bit key" "$(dump 512 aes-xts-plain64 256 "$whole" 16777216 | inline_segment)" ""
+same "engine: another cipher" "$(dump 512 aes-cbc-essiv:sha256 512 "$whole" 16777216 | inline_segment)" ""
+same "engine: a segment with an end" "$(dump 512 aes-xts-plain64 512 "1073741824 [bytes]" 16777216 | inline_segment)" ""
+same "engine: an offset off the 4096-byte grid" "$(dump 512 aes-xts-plain64 512 "$whole" 16777728 | inline_segment)" ""
+same "engine: a re-encryption pending" \
+	"$(dump 512 aes-xts-plain64 512 "$whole" 16777216 "$(printf 'Requirements:\tonline-reencrypt-v2')" | inline_segment)" ""
+same "engine: two segments" \
+	"$(dump 512 aes-xts-plain64 512 "$whole" 16777216 | sed 's/^Keyslots:$/  1: crypt\n\toffset: 0 [bytes]\n\nKeyslots:/' | inline_segment)" ""
+same "engine: with integrity" \
+	"$(dump 512 aes-xts-plain64 512 "$whole" 16777216 | sed 's/^\tcipher: .*/&\n\tintegrity: hmac(sha256)/' | inline_segment)" ""
+same "engine: not a header at all" "$(echo "Device is not a valid LUKS device." | inline_segment)" ""
+dump 512 aes-xts-plain64 512 "$whole" 16777216 | inline_segment > /dev/null
+same "engine: status for a volume that fits" $? 0
+dump 4096 aes-xts-plain64 512 "$whole" 16777216 | inline_segment > /dev/null
+same "engine: status for one that does not" $? 1
+
+[ $bad = 0 ] && echo "test-init: recovery key forms, the battery rule, the PIN's small parts and the engine's volumes are as described"
 exit $bad

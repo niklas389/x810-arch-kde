@@ -25,6 +25,8 @@ import struct
 import sys
 
 PROGRAMS = ['/usr/bin/cryptsetup', '/usr/bin/dmsetup', '/usr/bin/unl0kr', '/usr/bin/udevadm',
+            # takes the volume's key off the kernel keyring again (init, the engine's way)
+            '/usr/bin/keyctl',
             # for encrypting a root partition in place: check, shrink, grow
             '/usr/bin/e2fsck', '/usr/bin/resize2fs', '/usr/bin/dumpe2fs']
 # Loaded by name at run time, so no ELF file names them: glibc wants libgcc_s

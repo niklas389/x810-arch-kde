@@ -45,6 +45,7 @@ truncate -s 32M "$t/part"
 run "" status;                want "plain: status" 0 "is not encrypted"
 run "" pin;                   want "plain: pin" 1 "is not encrypted"; gone set-boot-pin "plain: pin"
 run "" header-backup "$t/h";  want "plain: header" 1 "it has no header"
+run "linuxroot" engine;       want "plain: engine" 1 "is not encrypted"
 run "no" encrypt;             want "plain: encrypt, declined" 1 "not asked for"; gone encrypt-root "declined"
 run "" encrypt;               want "plain: encrypt, no answer" 1 "not asked for"; gone encrypt-root "no answer"
 run "LINUXROOT" encrypt;      want "plain: encrypt, another spelling" 1 "not asked for"; gone encrypt-root "spelling"
@@ -60,12 +61,19 @@ if [ "$(id -u)" != 0 ]; then
 fi
 chmod 755 "$t/state"
 
-# An encrypted one, first without a recovery key.
-printf %s 'a passphrase' | cryptsetup luksFormat --batch-mode --type luks2 --key-file=- \
+# An encrypted one, first without a recovery key.  512-byte sectors, as the
+# early boot makes them (cryptsetup by itself may choose larger ones).
+printf %s 'a passphrase' | cryptsetup luksFormat --batch-mode --type luks2 --sector-size 512 --key-file=- \
 	--pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$t/part" || { echo "luksFormat failed" >&2; exit 1; }
 run "" status
 want "luks: status" 0 "is encrypted; 1 key slots" "Recovery key: NONE" "Boot PIN: none" "Header backup: none"
 run "linuxroot" encrypt;      want "luks: encrypt" 1 "encrypted already"; gone encrypt-root "luks: encrypt"
+# How it is opened, and whether there is something to rewrite for the engine.
+GTS9P_MAPPING=gts9p-inline-root run "" status
+want "luks: status, through the engine" 0 "Opened through the storage controller's engine"
+GTS9P_MAPPING=CRYPT-LUKS2-0123-root run "" status
+want "luks: status, 512-byte sectors by dm-crypt" 0 "Opened by dm-crypt" "though it is laid out for the storage"
+run "linuxroot" engine;       want "luks: engine, nothing to rewrite" 1 "512-byte sectors already"
 run "" pin;                   want "luks: pin without a recovery key" 1 "no recovery key yet"; gone set-boot-pin "no recovery key"
 
 # With one, as systemd-cryptenroll marks it.
@@ -111,6 +119,37 @@ printf %s 'a recovery key' > "$t/new"
 cryptsetup open --test-passphrase --key-file "$t/new" "$t/part" ||
 	{ echo "FAIL pin-off: the recovery key does not open any more" >&2; bad=1; }
 run "a passphrase" pin-off;   want "pin-off, no PIN" 1 "there is no boot PIN"
+
+# A volume in the layout of before: 4096-byte sectors.
+rm -f "$t/part"; truncate -s 32M "$t/part"
+printf %s 'a passphrase' | cryptsetup luksFormat --batch-mode --type luks2 --sector-size 4096 --key-file=- \
+	--pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$t/part" || { echo "luksFormat failed" >&2; exit 1; }
+printf %s 'a recovery key' > "$t/new"
+printf %s 'a passphrase' | cryptsetup luksAddKey --batch-mode --key-file=- \
+	--pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$t/part" "$t/new"
+printf '{"type":"systemd-recovery","keyslots":["1"]}' > "$t/token"
+cryptsetup token import --json-file "$t/token" "$t/part"
+GTS9P_MAPPING=CRYPT-LUKS2-0123-root run "" status
+want "4096: status" 0 "Opened by dm-crypt" "With 4096-byte sectors it is not laid" "'gts9p-encryption engine' rewrites it"
+before=$(cryptsetup luksDump "$t/part" | sed -n 's/^Epoch:[[:space:]]*//p')
+run "no" engine;              want "4096: engine, declined" 1 "cryptsetup asks for the key of every key slot in turn: 0 1" \
+	"slot 1 holds the recovery key" "not asked for"
+run "" engine;                want "4096: engine, no answer" 1 "not asked for"
+# With a PIN its key slot could not come along.
+printf %s 'the value from the element' > "$t/new"
+printf %s 'a passphrase' | cryptsetup luksAddKey --batch-mode --key-file=- \
+	--pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$t/part" "$t/new"
+printf '{"type":"gts9p-weaver","keyslots":["2"],"slot":15,"salt":"00112233445566778899aabbccddeeff","t":4,"m":18,"p":4}' > "$t/token"
+cryptsetup token import --json-file "$t/token" "$t/part"
+before=$(cryptsetup luksDump "$t/part" | sed -n 's/^Epoch:[[:space:]]*//p')
+run "linuxroot" engine;       want "4096: engine with a PIN" 1 "take it off first"
+same_epoch=$(cryptsetup luksDump "$t/part" | sed -n 's/^Epoch:[[:space:]]*//p')
+[ "$before" = "$same_epoch" ] || { echo "FAIL engine, refused: the header changed" >&2; bad=1; }
+# Agreed to, it is cryptsetup's turn; cryptsetup does not do this to a file
+# and says so before it changes anything.
+run "a passphrase" pin-off
+run "linuxroot" engine;       want "4096: engine, cryptsetup refuses a file" 1 "cryptsetup did not begin" "nothing changed"
+run "" status;                want "4096: status afterwards" 0 "2 key slots" "Recovery key: there is one"
 
 [ $bad = 0 ] && echo "test-encryption: gts9p-encryption says, asks and refuses as described"
 exit $bad

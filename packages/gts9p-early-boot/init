@@ -103,11 +103,13 @@ show() {
 root=
 fstype=ext4
 crypt=PARTLABEL=linuxroot
+inline=auto
 for arg in $(cat /proc/cmdline); do
 	case "$arg" in
 		root=*) root=${arg#root=} ;;
 		rootfstype=*) fstype=${arg#rootfstype=} ;;
 		gts9p.cryptroot=*) crypt=${arg#gts9p.cryptroot=} ;;
+		gts9p.inline=*) inline=${arg#gts9p.inline=} ;;
 	esac
 done
 [ -n "$root" ] || fail "no root= on the kernel command line"
@@ -180,11 +182,151 @@ ask() {
 	fi
 }
 
+# The storage controller's engine.  A LUKS2 volume that it can serve is
+# opened with the kernel's dm-inlinecrypt target in place of dm-crypt: the
+# controller encrypts on the way to the flash, and the processors do not.
+# Such a volume has AES-XTS with a 512-bit key, sectors of 512 bytes (LUKS2
+# numbers larger ones in a way the target does not know) and one segment up
+# to the end of the device.  cryptsetup checks the key as ever and hands
+# the volume's key to the kernel keyring as a logon key, which nothing
+# outside the kernel can read; the target takes it from there, and the key
+# is taken off the keyring again.  Everything else gets dm-crypt as before:
+# another volume, a kernel without the target, storage without an engine.
+# gts9p.inline=off on the kernel command line: never the target;
+# gts9p.inline=software: also where the block layer would do the
+# encrypting itself (the tests' machine has no engine).
+
+# Reads what cryptsetup luksDump says; prints the volume's data offset in
+# bytes if it is a volume for the engine.
+inline_segment() {
+	local dump seg offset
+	dump=$(cat)
+	printf '%s\n' "$dump" | grep -q '^Requirements:' && return 1
+	seg=$(printf '%s\n' "$dump" | sed -n '/^Data segments:/,/^Keyslots:/p')
+	[ "$(printf '%s\n' "$seg" | grep -c '^  [0-9]*: ')" = 1 ] || return 1
+	printf '%s\n' "$seg" | grep -q '^  0: crypt$' || return 1
+	printf '%s\n' "$seg" | grep -q '^[[:space:]]*cipher: aes-xts-plain64$' || return 1
+	printf '%s\n' "$seg" | grep -q '^[[:space:]]*sector: 512 \[bytes\]$' || return 1
+	printf '%s\n' "$seg" | grep -q '^[[:space:]]*length: (whole device)$' || return 1
+	printf '%s\n' "$seg" | grep -q 'integrity' && return 1
+	printf '%s\n' "$dump" | grep -q '^[[:space:]]*Key: *512 bits$' || return 1
+	printf '%s\n' "$dump" | grep '^[[:space:]]*Key:' | grep -q -v 'Key: *512 bits$' && return 1
+	offset=$(printf '%s\n' "$seg" | sed -n 's/^[[:space:]]*offset: \([0-9]*\) \[bytes\]$/\1/p')
+	case "$offset" in ''|*[!0-9]*) return 1 ;; esac
+	[ $((offset % 4096)) = 0 ] || return 1
+	echo "$offset"
+}
+
+#   inline_fits DEVICE
+# Whether DEVICE is opened through the engine; if not, $inline_why says why.
+inline_offset=
+inline_why=
+inline_fits() {
+	local queue mask
+	inline_offset=
+	inline_why="it is switched off (gts9p.inline=off)"
+	[ "$inline" != off ] || return 1
+	inline_why="the early boot has no dmsetup or keyctl"
+	[ -x /usr/bin/dmsetup ] && [ -x /usr/bin/keyctl ] || return 1
+	inline_why="the kernel has no dm-inlinecrypt"
+	dmsetup targets 2>/dev/null | grep -q '^inlinecrypt ' || return 1
+	if [ "$inline" != software ]; then
+		inline_why="its storage has no engine for AES-256-XTS in 512-byte units"
+		queue=/sys/class/block/${1##*/}
+		[ -d "$queue/queue" ] || queue=$queue/..
+		mask=$(cat "$queue/queue/crypto/modes/AES-256-XTS" 2>/dev/null) || return 1
+		[ $((mask & 512)) != 0 ] || return 1
+	fi
+	inline_why="the volume is not laid out for it (512-byte sectors, AES-XTS, a 512-bit key)"
+	inline_offset=$(cryptsetup luksDump "$1" 2>/dev/null | inline_segment) || return 1
+	inline_why=
+}
+
+#   inline_map DEVICE NAME [OPTION...]
+# The mapping, with the key that cryptsetup left in the keyring as
+# gts9p:NAME.  Of cryptsetup's options it knows --allow-discards and
+# --readonly.
+inline_map() {
+	local device=$1 name=$2 size option features=keytype:raw count=1 readonly= id rc
+	shift 2
+	for option in "$@"; do
+		case "$option" in
+			--allow-discards) features="$features allow_discards"; count=2 ;;
+			--readonly) readonly=--readonly ;;
+		esac
+	done
+	size=$(blockdev --getsz "$device")
+	rc=1
+	case "$size" in
+		''|*[!0-9]*) ;;
+		*)
+			if [ $((size - inline_offset / 512)) -gt 0 ]; then
+				echo "0 $((size - inline_offset / 512)) inlinecrypt aes-xts-plain64 :64:logon:gts9p:$name 0 $device $((inline_offset / 512)) $count $features" |
+					dmsetup create $readonly --uuid "gts9p-inline-$name" "$name" 2>/dev/kmsg
+				rc=$?
+			fi ;;
+	esac
+	id=$(keyctl search @u logon "gts9p:$name" 2>/dev/null) && keyctl unlink "$id" @u > /dev/null 2>&1
+	! keyctl search @u logon "gts9p:$name" > /dev/null 2>&1 ||
+		log "the key of $name is still on the keyring"
+	return $rc
+}
+
+#   luks_open DEVICE NAME FILE SLOT [OPTION...]
+# Opens the LUKS volume with the key in FILE, or with $pass if FILE is "-";
+# in the key slot SLOT only, if that is not empty.  $opened_through then
+# says how.  Fails if the key is not one of the volume's.
+opened_through=
+luks_open() {
+	local device=$1 name=$2 file=$3 slot=$4 rc
+	shift 4
+	opened_through=
+	if inline_fits "$device"; then
+		if [ "$file" = - ]; then
+			printf %s "$pass" | cryptsetup open --test-passphrase --type luks2 --key-file=- ${slot:+--key-slot "$slot"} \
+				--link-vk-to-keyring "@u::%logon:gts9p:$name" "$device" 2>/dev/kmsg
+		else
+			cryptsetup open --test-passphrase --type luks2 --key-file "$file" ${slot:+--key-slot "$slot"} \
+				--link-vk-to-keyring "@u::%logon:gts9p:$name" "$device" 2>/dev/kmsg
+		fi
+		rc=$?
+		# 2 is cryptsetup's word for a key that is not the volume's.
+		[ $rc != 2 ] || return 1
+		if [ $rc != 0 ]; then
+			inline_why="cryptsetup could not hand the key to the kernel (status $rc)"
+		elif inline_map "$device" "$name" "$@"; then
+			opened_through="the storage controller's engine"
+			[ "$inline" != software ] || opened_through="dm-inlinecrypt, the block layer encrypting"
+			return 0
+		else
+			inline_why="the kernel refused the mapping"
+		fi
+	fi
+	log "$device is not opened through the storage controller's engine: $inline_why"
+	if [ "$file" = - ]; then
+		printf %s "$pass" | cryptsetup open --type luks2 --key-file=- ${slot:+--key-slot "$slot"} \
+			"$@" "$device" "$name" 2>/dev/kmsg || return 1
+	else
+		cryptsetup open --type luks2 --key-file "$file" ${slot:+--key-slot "$slot"} \
+			"$@" "$device" "$name" 2>/dev/kmsg || return 1
+	fi
+	opened_through=dm-crypt
+}
+
+#   close_volume NAME
+# cryptsetup closes what it opened; a mapping of ours is removed as such.
+close_volume() {
+	case "$(dmsetup info -c --noheadings -o uuid "$1" 2>/dev/null)" in
+		gts9p-inline-*) dmsetup remove "$1" 2>/dev/kmsg ;;
+		*) cryptsetup close "$1" 2>/dev/kmsg ;;
+	esac
+}
+
 #   open_volume DEVICE NAME [OPTION...]
 open_volume() {
 	local device=$1 name=$2
 	shift 2
-	printf %s "$pass" | cryptsetup open --type luks2 --key-file=- "$@" "$device" "$name" 2>/dev/kmsg
+	luks_open "$device" "$name" - "" "$@"
 }
 
 # The file system of a volume that was just encrypted takes the 16 MiB that
@@ -593,8 +735,7 @@ unlock() {
 				done
 				case $rc in
 				0)
-					if cryptsetup open --type luks2 --key-file "$pin_dir/secret" \
-							--key-slot "$pin_keyslot" "$@" "$device" "$name" 2>/dev/kmsg; then
+					if luks_open "$device" "$name" "$pin_dir/secret" "$pin_keyslot" "$@"; then
 						key=
 						element_stop
 						unlocked_by=pin
@@ -878,7 +1019,7 @@ if [ -z "$device" ] && [ -n "$luks" ]; then
 	[ -z "$resumed" ] || grow_root /dev/mapper/root
 	udev_stop
 	opened=$luks
-	log "$luks is open, by a $unlocked_by"
+	log "$luks is open, by a $unlocked_by, through $opened_through"
 	# The opened volume itself, not whatever carries the root's label.
 	device=/dev/mapper/root
 	i=0
@@ -927,6 +1068,7 @@ if [ -z "$opened" ] && [ -f "$marker" ] && [ -x /usr/bin/gts9p-encrypt-root ] &&
 		fi
 		if [ $rc = 0 ]; then
 			open_volume "$device" root --allow-discards || fail "the encrypted $device does not open"
+			log "$device is encrypted and open, through $opened_through"
 			grow_root /dev/mapper/root
 			opened=$device
 			device=/dev/mapper/root
@@ -1042,7 +1184,7 @@ else
 				log "self-test: the volume stays open"
 				loop=
 			else
-				cryptsetup close gts9p-selftest 2>/dev/kmsg
+				close_volume gts9p-selftest
 			fi
 		else
 			log "self-test: not opened"

@@ -29,9 +29,15 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   owner's request (223 GiB in 16.3 minutes), aes-xts with 4096-byte
   sectors, discards allowed. Key slot 0 is the temporary passphrase
   (argon2id, 1 GiB), slot 1 the owner's recovery key. No boot PIN yet, no
-  copy of the header yet. Still to do, in order: a cold start with the
-  recovery key, the PIN, the temporary passphrase removed (slot 0), the
-  header's copy off the tablet (section 4 of [PLAN.md](PLAN.md)).
+  copy of the header yet. Still to do, in order: the root moved to the
+  storage controller's engine (a rewrite with 512-byte sectors; the keys
+  get new slots and the volume a new key, so this comes first), a cold
+  start with the recovery key, the PIN, the temporary passphrase removed,
+  the header's copy off the tablet (section 4 of [PLAN.md](PLAN.md)).
+- `userdata` (256 MiB, unused by Linux) holds a test volume since
+  2026-12-30; what it held before is in root's
+  `/var/tmp/userdata-before-ice-test.img` on the tablet and in `device/`
+  on the laptop, and goes back when the engine's tests are done.
 - Permission: since 2026-12-29 the owner treats this installation as a test
   system. `boot`, `vendor_boot` and `init_boot` may be written as tests need;
   every other partition write is asked for. The irreversible HwVault lock is
@@ -174,6 +180,15 @@ writes 5 to 8 % better; with the processors held at full clock, reads reach
 cuts requests into pieces of 128 KiB (its `max_write_size` can only lower
 that), which is what holds the writes. The way out that this hardware has is
 the storage controller's own engine, see [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md).
+
+The engine, seen on the tablet on a test volume on `userdata` (256 MiB,
+LUKS2 with 512-byte sectors, the kernel's `dm-inlinecrypt` as a module):
+the same bytes as dm-crypt in both directions, 150 MiB written at 1.1 to
+1.4 GB/s and read at 1.6 to 1.7, where dm-crypt on the same volume gave
+0.73 to 0.86 and 0.84 to 0.96. The root is not on it yet: it has
+4096-byte sectors, which the engine cannot serve as LUKS2 numbers them,
+and is rewritten first (`gts9p-encryption engine`, in linux-gts9p
+7.4.0-45, which is built and not installed).
 
 **The baseline, not encrypted:**
 

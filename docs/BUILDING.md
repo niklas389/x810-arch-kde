@@ -95,7 +95,11 @@ x86-64 builder system and packaged afterwards; makepkg does not compile it.
 the command `gts9p-encryption` against LUKS volumes in files.
 `X810_VM_SECTOR=4096` in front of `test-vm` gives the root's disk the
 tablet's sector size, `X810_VM_RTC=1970-02-15T17:30:00` the clock that the
-tablet has when `init` runs. `tools/twrp/test-restore.sh` runs `tools/twrp/restore-boot-set.sh` (the boot
+tablet has when `init` runs. The machine has no storage engine: `test-vm`
+boots with `gts9p.inline=software`, so volumes that go to the engine on
+the tablet go to `dm-inlinecrypt` there too and the block layer encrypts
+(a kernel from r61 on: `CONFIG_DM_INLINECRYPT` and
+`CONFIG_BLK_INLINE_ENCRYPTION_FALLBACK`). `tools/twrp/test-restore.sh` runs `tools/twrp/restore-boot-set.sh` (the boot
 set put back through recovery) against a stand-in for adb.
 
 ## The early boot in a virtual machine

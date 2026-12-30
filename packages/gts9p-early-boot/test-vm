@@ -45,6 +45,18 @@
 #                        before is gone with it, the recovery key opens
 #   selftest   the self-test's volume on a plain root, answered from a
 #              file: a PIN set for it, opened by it at the next start
+#   engine     which volumes go to dm-inlinecrypt (the storage controller's
+#              engine on the tablet) and which to dm-crypt: by layout, by
+#              what the storage can do, by the switch
+#   convert    a volume with 4096-byte sectors whose re-encryption to
+#              512-byte sectors was begun: finished at the start, then
+#              opened through dm-inlinecrypt, by both keys
+#
+# The machine has no engine.  Its kernel command line says
+# gts9p.inline=software, so the volumes that would go to the engine on the
+# tablet go to dm-inlinecrypt here as well, and the block layer encrypts.
+# That needs a kernel with dm-inlinecrypt and the block layer's fallback
+# (linux-gts9p from r61 on).
 #
 # X810_VM_SECTOR=4096 gives the root's disk sectors of that size, as the
 # tablet's storage has them (default 512).  X810_VM_RTC=1970-02-15T18:00:00
@@ -55,7 +67,7 @@ image=$(realpath "${1:?IMAGE_GZ}"); package=$(realpath "${2:?EARLY_BOOT_PACKAGE}
 work=${3:?WORKDIR}; shift 3
 scenarios=("$@"); [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain fallback luks recovery encrypt declined resume fsck-refuses clock \
 	pin pin-wait pin-recovery pin-no-element pin-one-read pin-set pin-set-no-recovery pin-set-refused \
-	pin-set-garbled selftest)
+	pin-set-garbled selftest engine convert)
 mkdir -p "$work"; work=$(cd "$work" && pwd)
 rm -rf "$work/base"; mkdir -p "$work/base"; cd "$work/base"
 
@@ -85,6 +97,11 @@ b=/bin/busybox
 root=$($b awk '$2 == "/" { device = $1 } END { print device }' /proc/mounts)
 request=gone; [ ! -e /var/lib/gts9p-arch/encrypt-root ] || request=present
 echo "vm-system: started; id $($b cat /etc/vm-id); root $root; request $request" > /dev/kmsg
+case $($b cat /sys/block/dm-0/dm/uuid 2>/dev/null) in
+	gts9p-inline-root) echo "vm-system: the root is mapped by dm-inlinecrypt" > /dev/kmsg ;;
+	CRYPT-LUKS2-*) echo "vm-system: the root is mapped by dm-crypt" > /dev/kmsg ;;
+esac
+! $b grep -q 'gts9p:' /proc/keys 2>/dev/null || echo "vm-system: THE VOLUME'S KEY IS ON THE KEYRING" > /dev/kmsg
 d=/var/lib/gts9p-arch
 [ "$($b date +%Y)" -ge 2020 ] || echo "vm-system: THE CLOCK IS IN $($b date +%Y)" > /dev/kmsg
 [ ! -e $d/encrypt-root.failed ] || echo "vm-system: not encrypted: $($b tail -n 1 $d/encrypt-root.failed)" > /dev/kmsg
@@ -278,6 +295,9 @@ element
 # luks-recovery: the same, and the key is marked as systemd-cryptenroll
 # marks its recovery keys.  luks-pin: that, and the PIN $pin, with its
 # value in the stand-in's slot.  Each FILE is made in /var/lib/gts9p-arch.
+#   $luks_sector: the sector size of the LUKS volumes made (512: what
+#   gts9p-encrypt-root makes; 4096: what it made before the engine was used)
+luks_sector=512
 disk() {
 	local name=$1 label=$2 kind=$3 file
 	shift 3
@@ -295,14 +315,14 @@ disk() {
 		mkfs.ext4 -q -b 4096 -L ARCH_X810 -d "$name-tree" "$name.part"
 		truncate -s ${part_mib}M "$name.part"
 		printf %s "$good" | cryptsetup reencrypt --encrypt --init-only --type luks2 --reduce-device-size 32M \
-			--sector-size 4096 --batch-mode --key-file=- --pbkdf argon2id --pbkdf-memory 32768 \
+			--sector-size $luks_sector --batch-mode --key-file=- --pbkdf argon2id --pbkdf-memory 32768 \
 			--pbkdf-parallel 1 --pbkdf-force-iterations 4 "$name.part" > /dev/null
 	elif [ "${kind#plain}" = "$kind" ]; then
 		truncate -s $((part_mib - 32))M "$name.part"
 		mkfs.ext4 -q -b 4096 -L ARCH_X810 -d "$name-tree" "$name.part"
 		truncate -s ${part_mib}M "$name.part"
 		printf %s "$good" | cryptsetup reencrypt --encrypt --type luks2 --reduce-device-size 32M \
-			--sector-size 4096 --batch-mode --key-file=- --pbkdf argon2id --pbkdf-memory 32768 \
+			--sector-size $luks_sector --batch-mode --key-file=- --pbkdf argon2id --pbkdf-memory 32768 \
 			--pbkdf-parallel 1 --pbkdf-force-iterations 4 "$name.part" > /dev/null
 		printf %s "$key" > key.new
 		printf %s "$good" | cryptsetup luksAddKey --batch-mode --key-file=- --pbkdf argon2id \
@@ -311,6 +331,14 @@ disk() {
 		if [ "$kind" != luks ]; then
 			printf '{"type":"systemd-recovery","keyslots":["1"]}' > token.json
 			cryptsetup token import --json-file token.json "$name.part"
+		fi
+		if [ "$kind" = luks-to-512 ]; then
+			# As after a stop right at the beginning of
+			# "cryptsetup reencrypt --sector-size 512": both keys have
+			# their new slots, no data has been touched.
+			printf '%s\n%s\n' "$good" "$key" | cryptsetup reencrypt --init-only --force-offline-reencrypt \
+				--sector-size 512 --batch-mode --pbkdf argon2id --pbkdf-memory 32768 \
+				--pbkdf-parallel 1 --pbkdf-force-iterations 4 "$name.part" > /dev/null
 		fi
 		if [ "$kind" = luks-pin ]; then
 			head -c 32 /dev/urandom > secret.new
@@ -351,7 +379,9 @@ header() {
 
 #   boot NAME LOG ANSWER...     ($flags: files for the stand-ins, see there;
 #                               $rtc: where the machine's clock starts)
+#                               $inline: the value of gts9p.inline, if any)
 flags=
+inline=software
 rtc=${X810_VM_RTC:-}
 #   part NAME: the partition of a disk, as NAME.part
 part() {
@@ -370,7 +400,7 @@ boot() {
 	timeout 900 qemu-system-aarch64 -M virt -cpu max -smp 4 -m 3072 -nographic -no-reboot \
 		${rtc:+-rtc base=$rtc} \
 		-kernel Image -initrd initrd \
-		-append "console=ttyAMA0 ignore_loglevel root=LABEL=ARCH_X810 rootfstype=ext4 panic=1" \
+		-append "console=ttyAMA0 ignore_loglevel root=LABEL=ARCH_X810 rootfstype=ext4 panic=1${inline:+ gts9p.inline=$inline}" \
 		-drive if=none,file=decoy.img,format=raw,id=d0 -device virtio-blk-pci,drive=d0 \
 		-drive if=none,file="$name.img",format=raw,id=d1 \
 		-device virtio-blk-pci,drive=d1,logical_block_size=$sector,physical_block_size=$sector \
@@ -432,7 +462,9 @@ for scenario in "${scenarios[@]}"; do
 		disk luks linuxroot luks
 		boot luks "$log" "wrong horse battery" "$good"
 		expect "$log" "is a LUKS volume; asking for its passphrase" "vm-unl0kr: asked 2 times" \
-			"/dev/vdb1 is open" "vm-system: started; id real; root /dev/mapper/root; request gone"
+			"/dev/vdb1 is open, by a passphrase, through dm-inlinecrypt" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone" \
+			"vm-system: the root is mapped by dm-inlinecrypt"
 		never "$log" "vm-unl0kr: asked 3 times" "id decoy" ;;
 	recovery)
 		disk recovery linuxroot luks
@@ -445,11 +477,15 @@ for scenario in "${scenarios[@]}"; do
 		boot encrypt "$log" "$good" "$good"
 		expect "$log" "/dev/vdb1 is to be encrypted; asking for a new passphrase" \
 			"the battery's level could not be read" "gts9p-encrypt-root: status 0" \
-			"vm-system: started; id real; root /dev/mapper/root; request gone"
+			"/dev/vdb1 is encrypted and open, through dm-inlinecrypt" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone" \
+			"vm-system: the root is mapped by dm-inlinecrypt"
 		never "$log" "id decoy"
+		same "encrypt: the volume's sectors" "$(header encrypt | sed -n 's/^[[:space:]]*sector: *//p')" "512 [bytes]"
 		boot encrypt "$work/encrypt-again.log" "$good"
-		expect "$work/encrypt-again.log" "/dev/vdb1 is open" \
-			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		expect "$work/encrypt-again.log" "/dev/vdb1 is open, by a passphrase, through dm-inlinecrypt" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone" \
+			"vm-system: the root is mapped by dm-inlinecrypt"
 		never "$work/encrypt-again.log" "is to be encrypted" "id decoy" ;;
 	resume)
 		disk resume linuxroot begun encrypt-root
@@ -485,7 +521,7 @@ for scenario in "${scenarios[@]}"; do
 		element
 		clock_files() {
 			truncate -s 24M "$1/early-unlock-test.luks"
-			printf %s 'test volume' | cryptsetup luksFormat --batch-mode --type luks2 --key-file=- \
+			printf %s 'test volume' | cryptsetup luksFormat --batch-mode --type luks2 --sector-size 512 --key-file=- \
 				--pbkdf argon2id --pbkdf-memory 32768 --pbkdf-parallel 1 --pbkdf-force-iterations 4 \
 				"$1/early-unlock-test.luks"
 			echo 1 > "$1/vm-clock-step"
@@ -630,7 +666,7 @@ for scenario in "${scenarios[@]}"; do
 		element
 		selftest_files() {
 			truncate -s 24M "$1/early-unlock-test.luks"
-			printf %s 'test volume' | cryptsetup luksFormat --batch-mode --type luks2 --key-file=- \
+			printf %s 'test volume' | cryptsetup luksFormat --batch-mode --type luks2 --sector-size 512 --key-file=- \
 				--pbkdf argon2id --pbkdf-memory 32768 --pbkdf-parallel 1 --pbkdf-force-iterations 4 \
 				"$1/early-unlock-test.luks"
 			printf '%s\n' 'not it' 'test volume' 135790 135790 > "$1/early-unlock-test.answers"
@@ -647,6 +683,10 @@ for scenario in "${scenarios[@]}"; do
 		boot selftest "$work/selftest-2.log"
 		expect "$work/selftest-2.log" "has a PIN; the secure element answers" "self-test: opened by a pin" \
 			"self-test: done" "vm-system: started; id real; root /dev/vdb1; request gone"
+		# The volume has the engine's layout: it is opened and closed as
+		# such a mapping, also by the PIN's key file.
+		never "$log" "is not opened through" "Device or resource busy"
+		never "$work/selftest-2.log" "is not opened through" "Device or resource busy"
 		never "$work/selftest-2.log" "vm-unl0kr" "vm-element: a write"
 		same "selftest, second start: reads" "$(count "$work/selftest-2.log" "vm-element: a read")" 2
 		# A self-test that did not come to its end is not run again.
@@ -670,10 +710,63 @@ for scenario in "${scenarios[@]}"; do
 		boot pin-set-garbled "$work/pin-set-garbled-2.log" "$pin" "$key"
 		expect "$work/pin-set-garbled-2.log" "vm-unl0kr: asked 2 times" "/dev/vdb1 is open, by a passphrase"
 		never "$work/pin-set-garbled-2.log" "has a PIN" "vm-element: a read" ;;
+	engine)
+		# The layout of before: 4096-byte sectors.
+		luks_sector=4096
+		disk engine-4096 linuxroot luks
+		luks_sector=512
+		boot engine-4096 "$log" "$good"
+		expect "$log" "is not opened through the storage controller's engine: the volume is not laid out for it" \
+			"/dev/vdb1 is open, by a passphrase, through dm-crypt" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone" \
+			"vm-system: the root is mapped by dm-crypt"
+		never "$log" "id decoy" "mapped by dm-inlinecrypt"
+		# The layout of now, asked as the tablet asks: this machine's
+		# storage has no engine.
+		disk engine linuxroot luks
+		inline=
+		boot engine "$work/engine-absent.log" "$good"
+		expect "$work/engine-absent.log" "is not opened through the storage controller's engine: its storage has no engine" \
+			"/dev/vdb1 is open, by a passphrase, through dm-crypt" "vm-system: the root is mapped by dm-crypt"
+		never "$work/engine-absent.log" "mapped by dm-inlinecrypt"
+		# Switched off.
+		inline=off
+		boot engine "$work/engine-off.log" "$good"
+		expect "$work/engine-off.log" "is not opened through the storage controller's engine: it is switched off" \
+			"/dev/vdb1 is open, by a passphrase, through dm-crypt" "vm-system: the root is mapped by dm-crypt"
+		# And with the block layer in the engine's place: the same volume,
+		# so both ways read the same data.  By the recovery key this time.
+		inline=software
+		boot engine "$work/engine-software.log" "$(printf %s "$key" | tr -d - | tr a-z A-Z)"
+		expect "$work/engine-software.log" "/dev/vdb1 is open, by a passphrase, through dm-inlinecrypt" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone" \
+			"vm-system: the root is mapped by dm-inlinecrypt"
+		never "$work/engine-software.log" "is not opened through" "id decoy" ;;
+	convert)
+		luks_sector=4096
+		disk convert linuxroot luks-to-512
+		luks_sector=512
+		header convert | grep -q online-reencrypt || same "convert: the disk as made" "no reencryption pending" "pending"
+		boot convert "$log" "not the passphrase" "$good"
+		expect "$log" "Encrypting this tablet was interrupted and goes on now" \
+			"vm-unl0kr: asked 2 times" \
+			"/dev/vdb1 is open, by a passphrase, through dm-inlinecrypt" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone" \
+			"vm-system: the root is mapped by dm-inlinecrypt"
+		never "$log" "id decoy" "vm-unl0kr: asked 3 times"
+		! header convert | grep -q online-reencrypt || same "convert: afterwards" "reencryption still pending" "finished"
+		same "convert: the volume's sectors" "$(header convert | sed -n 's/^[[:space:]]*sector: *//p')" "512 [bytes]"
+		same "convert: key slots" "$(header convert | grep -cE '^ +[0-9]+: luks2$')" 2
+		same "convert: the recovery key's token" "$(header convert | grep -cE '^ +[0-9]+: systemd-recovery$')" 1
+		# The recovery key has come along.
+		boot convert "$work/convert-again.log" "$key"
+		expect "$work/convert-again.log" "/dev/vdb1 is open, by a passphrase, through dm-inlinecrypt" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$work/convert-again.log" "was interrupted" "id decoy" "vm-unl0kr: asked 2 times" ;;
 	*)
 		echo "  no such scenario"; failed=1 ;;
 	esac
-	never "$log" "THE CLOCK IS IN"
+	never "$log" "THE CLOCK IS IN" "THE VOLUME'S KEY IS ON THE KEYRING" "is still on the keyring"
 done
 [ $failed = 0 ] && echo "test-vm: all of ${scenarios[*]} as expected" || echo "test-vm: FAILED, logs in $work"
 exit $failed

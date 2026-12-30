@@ -133,8 +133,11 @@ if [ "$blocks" -gt "$want" ]; then
 fi
 
 note "encrypting $((bytes / 1073741824)) GiB; do not switch off"
+# Sectors of 512 bytes: the layout the storage controller's engine can serve
+# (init, luks_open).  With larger ones LUKS2 numbers the sectors in a way
+# the kernel's target for the engine does not know.
 printf %s "$pass" | cryptsetup reencrypt --encrypt --type luks2 --reduce-device-size 32M \
-	--sector-size 4096 --batch-mode --key-file=- --progress-frequency 10 "$device"
+	--sector-size 512 --batch-mode --key-file=- --progress-frequency 10 "$device"
 rc=$?
 if [ $rc = 0 ]; then
 	note "the encryption of $device is finished"

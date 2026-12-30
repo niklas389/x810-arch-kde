@@ -138,13 +138,23 @@ start only, on the tablet.
    second request; the first was refused by the check, see the log).
 2. The owner runs `systemd-cryptenroll --recovery-key` personally and writes the
    key down. **Done 2026-12-30** (key slot 1).
-3. Cold start with the recovery key alone.
-4. Remove the temporary passphrase **by its slot number**. `--wipe-slot=password`
+3. The storage controller's engine, before the keys are settled (a rewrite
+   gives every slot a new number and the volume a new key):
+   1. linux-gts9p 7.4.0-45 (kernel r62 with `dm-inlinecrypt`, early boot
+      -16) on the tablet: `boot`, `init_boot`, `vendor_boot`; a start, still
+      through dm-crypt.
+   2. A sleep and wake with a test mapping open on `userdata`, then
+      `userdata` put back as it was.
+   3. The owner runs `sudo gts9p-encryption engine` (both keys, about half
+      an hour) and restarts: the root through the engine.
+   4. Storage speed, same script and cores as the baseline.
+4. Cold start with the recovery key alone.
+5. Remove the temporary passphrase **by its slot number**. `--wipe-slot=password`
    also removes other plain slots (seen on the laptop).
-5. Header backup.
-6. The PIN in Weaver slot 15, as a further key slot. Cold starts with both.
-7. Fresh header backup.
-8. Storage speed again, same script and cores as the baseline.
+6. Header backup.
+7. The PIN in Weaver slot 15, as a further key slot. Cold starts with both.
+8. Fresh header backup.
+9. Storage speed again, same script and cores as the baseline.
 
 ## 5. Afterwards
 
@@ -160,6 +170,9 @@ start only, on the tablet.
 - [ ] `super` becomes swap with a fresh key at each boot. First keep what a
       reinstallation reads from it, in the private local archive.
 - [ ] A new install ZIP; the packing with the changes of 2026-12-28 has not run.
+      A root encrypted at install gets the engine's layout from the start
+      (early boot -16 does that); the rootfs image and `check-rootfs.sh`
+      have not run with -45 yet.
 - [ ] Standby drain (0.85 % per hour) and the 2.7 W of an idle screen.
 - [ ] The stutter while scrolling: the blind comparison that was prepared.
 - [ ] The display that stays dark after the first press of the power key at the

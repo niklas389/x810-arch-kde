@@ -21,12 +21,12 @@
 # build this package again when one of them had an update that matters.
 pkgname=gts9p-early-boot
 pkgver=0.1.0
-pkgrel=15
+pkgrel=16
 pkgdesc="Initial ramdisks of the Galaxy Tab S9+: init, and the tools that open an encrypted root"
 arch=('aarch64')
 url='https://github.com/niklas389/x810-arch-kde'
 license=('MIT')
-makedepends=('argon2' 'busybox' 'cryptsetup' 'e2fsprogs' 'glib2' 'libinput' 'pkgconf' 'python' 'systemd' 'unl0kr' 'xkeyboard-config')
+makedepends=('argon2' 'busybox' 'cryptsetup' 'e2fsprogs' 'glib2' 'keyutils' 'libinput' 'pkgconf' 'python' 'systemd' 'unl0kr' 'xkeyboard-config')
 options=('!strip' '!debug' '!zipman')
 source=('init' 'make-ramdisks' 'unl0kr.conf' 'gts9p-encrypt-root' 'gts9p-element' 'test-init')
 sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
@@ -76,7 +76,7 @@ build() {
   # opens nothing.
   "$lib/ld-linux-aarch64.so.1" --library-path "$lib" --inhibit-cache \
     "$srcdir/out/vendor/usr/bin/gts9p-weaver-probe" usage 2>&1 | grep -q '^usage: gts9p-weaver-probe'
-  for program in cryptsetup dmsetup unl0kr udevadm; do
+  for program in cryptsetup dmsetup unl0kr udevadm keyctl; do
     "$lib/ld-linux-aarch64.so.1" --library-path "$lib:$lib/systemd" --inhibit-cache \
       "$srcdir/out/vendor/usr/bin/$program" --version >/dev/null
   done

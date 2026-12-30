@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] dm-inlinecrypt: show a keyring key as its reference, not its
+ bytes
+
+The table of a dm-crypt target whose key came from the kernel keyring
+shows the reference it was given (":64:logon:..."), and a logon key
+cannot be read back from user space: whoever may read the table of a
+running volume does not learn its key.  dm-inlinecrypt copies the key
+out of the keyring when the target is made and printed those bytes in
+its table.
+
+Keep the string the key was given as and print that instead.  A key
+given in hex is shown in hex, as before.
+---
+ drivers/md/dm-inlinecrypt.c | 25 ++++++++++++++++++++++---
+ 1 file changed, 22 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/md/dm-inlinecrypt.c b/drivers/md/dm-inlinecrypt.c
+index 3479dfe5f70806685dbf48ff5a1b64388a55aa17..f9a7cdb102ed2e59f274d3425374bc1007ceac0d 100644
+--- a/drivers/md/dm-inlinecrypt.c
++++ b/drivers/md/dm-inlinecrypt.c
+@@ -35,6 +35,8 @@ static const struct dm_inlinecrypt_cipher {
+  * @sector_bits: log2(sector_size)
+  * @key_type: type of the key -- either raw or hardware-wrapped
+  * @key: the encryption key to use
++ * @key_string: where the key came from when it came from the kernel keyring
++ *		(":<key_size>:logon:<key_description>"), else NULL
+  * @max_dun: the maximum DUN that may be used (computed from other params)
+  */
+ struct inlinecrypt_ctx {
+@@ -47,6 +49,7 @@ struct inlinecrypt_ctx {
+ 	unsigned int sector_bits;
+ 	enum blk_crypto_key_type key_type;
+ 	struct blk_crypto_key key;
++	char *key_string;
+ 	u64 max_dun;
+ };
+ 
+@@ -72,6 +75,7 @@ static void inlinecrypt_dtr(struct dm_target *ti)
+ 		dm_put_device(ti, ctx->dev);
+ 	}
+ 	kfree_sensitive(ctx->cipher_string);
++	kfree_sensitive(ctx->key_string);
+ 	kfree_sensitive(ctx);
+ }
+ 
+@@ -344,6 +348,15 @@ static int inlinecrypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
+ 	}
+ 
+ 	/* <key> */
++	if (argv[1][0] == ':') {
++		/* get_key_size() moves argv[1] past the size */
++		ctx->key_string = kstrdup(argv[1], GFP_KERNEL);
++		if (!ctx->key_string) {
++			ti->error = "Out of memory";
++			err = -ENOMEM;
++			goto bad;
++		}
++	}
+ 	err = get_key_size(&argv[1]);
+ 	if (err < 0) {
+ 		ti->error = "Cannot parse key size";
+@@ -520,10 +533,16 @@ static void inlinecrypt_status(struct dm_target *ti, status_type_t type,
+ 		/*
+ 		 * Warning: like dm-crypt, dm-inlinecrypt includes the key in
+ 		 * the returned table.  Userspace is responsible for redacting
+-		 * the key when needed.
++		 * the key when needed.  Also like dm-crypt, a key that came
++		 * from the kernel keyring is shown as the reference it was
++		 * given as, not as its bytes.
+ 		 */
+-		DMEMIT("%s %*phN %u %llu %s %llu", ctx->cipher_string,
+-		       ctx->key.size, ctx->key.bytes,
++		DMEMIT("%s ", ctx->cipher_string);
++		if (ctx->key_string)
++			DMEMIT("%s", ctx->key_string);
++		else
++			DMEMIT("%*phN", ctx->key.size, ctx->key.bytes);
++		DMEMIT(" %u %llu %s %llu",
+ 		       ctx->key_type, ctx->iv_offset,
+ 		       ctx->dev->name, ctx->start);
+ 		num_feature_args += !!ti->num_discard_bios;

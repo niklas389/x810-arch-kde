@@ -178,32 +178,77 @@ LUKS header (that is the header's copy, put back from recovery or a start
 with `cryptsetup luksHeaderRestore`) and a lost passphrase (the recovery
 key).
 
-**The storage controller's engine** (owner, 2026-12-30: to be looked into;
-losing this much speed is not wanted when the hardware is there). Android
-has the UFS controller encrypt (Qualcomm's inline crypto engine); dm-crypt
-has the processors do it. What was found:
+**The storage controller's engine** (owner, 2026-12-30: losing this much
+speed is not wanted when the hardware is there; go-ahead the same day).
+Android has the UFS controller encrypt (Qualcomm's inline crypto engine);
+dm-crypt has the processors do it, and in this kernel cuts every request
+into pieces of 128 KiB.
 
-- Linux 7.4 has the device-mapper target `dm-inlinecrypt` (the same job as
-  dm-crypt, through the block layer's inline encryption); our configuration
-  does not build it (`CONFIG_DM_INLINECRYPT`). The engine itself is there
-  in the running kernel: AES-256-XTS, units of 512 bytes to 64 KiB, 64 key
-  slots, ordinary keys (`/sys/block/sda/queue/crypto`). No wrapped keys,
-  and none are needed: the key is the kernel's, as with dm-crypt.
-- Seen on the tablet, read-only over `userdata` with a test key and the
-  target built as a module for the running kernel: the engine returns the
-  same bytes as dm-crypt for units of 512 bytes, and for units of 4096
-  bytes numbered by unit (`iv_large_sectors`). **It cannot do units of 4096
-  bytes numbered the way LUKS2 numbers them**, which is what the root has
-  now: the target refuses that table.
-- So a root that the engine serves needs its data written again, as LUKS2
-  with 512-byte sectors (still a standard volume that any `cryptsetup`
-  opens) or outside of what LUKS2 can describe. `cryptsetup` itself does
-  not set up `dm-inlinecrypt`: the early boot would unlock the header as
-  now, hand the volume's key to the kernel and make the mapping with
-  `dmsetup`.
-- Not seen: writing through the engine, its speed on the root, a sleep and
-  wake with a mapping open, `cryptsetup reencrypt` to 512-byte sectors and
-  what it does to the key slots, the whole of it in the early boot.
+*How it works here.* Linux 7.4 has the device-mapper target
+`dm-inlinecrypt`: the same job as dm-crypt, done by the block layer's
+inline encryption, which on this tablet is the engine (AES-256-XTS, units
+of 512 bytes to 64 KiB, 64 key slots, ordinary keys; no wrapped keys, and
+none are needed). The volume stays a LUKS2 volume that any `cryptsetup`
+opens; only the way the early boot maps it changes:
+
+- `init` (`luks_open`) looks at the header. A volume with AES-XTS, a
+  512-bit key, **512-byte sectors** and one segment to the end of the
+  device goes to the engine; any other volume, a kernel without the target
+  or storage without an engine gets dm-crypt as before, and the log says
+  why. The engine cannot serve 4096-byte sectors as LUKS2 numbers them (by
+  512-byte sector; the target numbers by unit), which is why the layout is
+  512: seen on the tablet, the target refuses such a table.
+- `cryptsetup open --test-passphrase --link-vk-to-keyring` checks the key
+  and leaves the volume's key in the kernel keyring as a logon key, which
+  nothing outside the kernel can read. `dmsetup` makes the mapping with a
+  reference to it (`:64:logon:gts9p:root`), and `keyctl` takes the key off
+  the keyring again. The key is in no file and no command line.
+- Kernel patch 0207: the target printed its key's bytes in its table also
+  when the key came from the keyring; it now shows the reference, as
+  dm-crypt does. Without it root could read the volume's key off the
+  running mapping.
+- The mapping's device-mapper id is `gts9p-inline-root`, not cryptsetup's
+  `CRYPT-…`: `cryptsetup status`, `refresh` and a re-encryption of the
+  running volume do not work on it (cryptsetup refuses a device that is in
+  use). Everything in the header does: keys, the PIN, the recovery key,
+  the header's copy.
+- `gts9p-encrypt-root` makes 512-byte sectors from early boot -16 on. A
+  volume made before (the tablet's) is rewritten by
+  `gts9p-encryption engine`: `cryptsetup reencrypt --sector-size 512`
+  while the system runs, every key asked for, a new volume key. An
+  interruption is finished at the next start like an interrupted first
+  encryption. A boot PIN has to be taken off first and set again after:
+  its key slot cannot be typed.
+- `gts9p.inline=off` on the kernel command line keeps dm-crypt;
+  `gts9p.inline=software` is for the tests' machine, which has no engine.
+
+*Seen on the tablet* (2026-12-30, on `userdata`, 256 MiB, with test keys
+and the target as a module for the running kernel r60; the partition's
+content from before is kept in `device/`):
+
+- Read-only: the engine returns dm-crypt's bytes for 512-byte units and
+  for 4096-byte units numbered by unit; the LUKS2 numbering of 4096-byte
+  units is refused.
+- A LUKS2 volume with 512-byte sectors, used through dm-crypt and through
+  the engine in turn: a file written through one reads the same through
+  the other, both ways; `fstrim` works; `e2fsck` clean. 150 MiB written at
+  1.1 to 1.4 GB/s through the engine against 0.73 to 0.86 through
+  dm-crypt, read at 1.6 to 1.7 against 0.84 to 0.96 (short runs).
+- The rewrite rehearsed on a volume laid out like the root (4096-byte
+  sectors, passphrase and recovery key with its token): closed and while
+  mounted, both keys open afterwards, the token is kept, the data is as
+  written through the engine. Given one key only (`--key-slot`), the other
+  slot is gone: hence every key is asked for.
+
+*Seen in the virtual machine* (kernel r61, early boot -16, the block layer
+in the engine's place): all scenarios of `test-vm` with volumes in the new
+layout, among them the PIN's whole way; `engine` (which volume goes
+where) and `convert` (a begun rewrite finished at a start, then opened
+with both keys).
+
+*Not seen yet:* the root itself through the engine, the early boot's path
+on the tablet, a sleep and wake with a mapping open, the speed on the
+root.
 
 **6. Setting it up and release.** The order is in section 4 of
 [PLAN.md](PLAN.md). Then PIN change and lockout help in the Companion, and a new

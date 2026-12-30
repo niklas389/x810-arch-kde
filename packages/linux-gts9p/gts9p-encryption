@@ -14,17 +14,23 @@
 #   gts9p-encryption pin-off             take the boot PIN off the volume
 #                                        (asks for the passphrase or the
 #                                        recovery key)
+#   gts9p-encryption engine              rewrite the encrypted root with
+#                                        512-byte sectors, the layout that the
+#                                        storage controller's engine serves
+#                                        (asks for every key of the volume)
 #   gts9p-encryption cancel              take both requests back
 #   gts9p-encryption header-backup FILE  copy the volume's LUKS header to FILE
 #
 # Nothing here touches the partition except header-backup, which reads it,
-# and pin-off, which removes the PIN's key slot and token from its header.
+# pin-off, which removes the PIN's key slot and token from its header, and
+# engine, which has cryptsetup encrypt all of it again while it is in use.
 # Nothing here talks to the secure element.
 # A request is a file in /var/lib/gts9p-arch; init takes it back when it has
 # acted on it and leaves what came of it next to it.
 #
 # For tests the places can be named: GTS9P_STATE (the directory),
-# GTS9P_ROOT_PART (the partition) and GTS9P_MOUNTED_ROOT (what / is on).
+# GTS9P_ROOT_PART (the partition), GTS9P_MOUNTED_ROOT (what / is on) and
+# GTS9P_MAPPING (the device-mapper id of what / is on).
 set -u
 
 state=${GTS9P_STATE:-/var/lib/gts9p-arch}
@@ -61,6 +67,24 @@ has_token() {
 	dump | grep -q "^ *[0-9][0-9]*: $1\$"
 }
 
+# The sector size of the volume's data, in bytes.
+sector() {
+	dump | sed -n '/^Data segments:/,/^Keyslots:/s/^[[:space:]]*sector: *\([0-9][0-9]*\) \[bytes\]$/\1/p' | head -n 1
+}
+
+# The device-mapper id of the mapping that / is on, or nothing.  The early
+# boot names its mapping through the storage controller's engine
+# gts9p-inline-root; cryptsetup's own begin with CRYPT-.
+mapping() {
+	local device
+	if [ -n "${GTS9P_MAPPING+set}" ]; then
+		echo "$GTS9P_MAPPING"
+		return
+	fi
+	device=$(readlink -f "$(mounted_root)" 2>/dev/null)
+	cat "/sys/class/block/${device##*/}/dm/uuid" 2>/dev/null
+}
+
 need_partition() {
 	[ -e "$part" ] || die "there is no partition $name here ($part)"
 }
@@ -78,6 +102,17 @@ status() {
 		if dump | grep -q online-reencrypt; then
 			echo "  Encrypting it was interrupted: it goes on at the next start, after the passphrase."
 		fi
+		case "$(mapping)" in
+			gts9p-inline-*) echo "  Opened through the storage controller's engine: it encrypts, not the processors." ;;
+			CRYPT-*)
+				if [ "$(sector)" = 512 ]; then
+					echo "  Opened by dm-crypt (the processors encrypt), though it is laid out for the storage"
+					echo "  controller's engine: the early boot's messages say why (dmesg | grep gts9p-initramfs)."
+				else
+					echo "  Opened by dm-crypt: the processors encrypt. With $(sector)-byte sectors it is not laid"
+					echo "  out for the storage controller's engine; 'gts9p-encryption engine' rewrites it."
+				fi ;;
+		esac
 		if has_token systemd-recovery; then
 			echo "  Recovery key: there is one."
 		else
@@ -193,6 +228,66 @@ destroy such copies, and make a new one (gts9p-encryption header-backup FILE).
 EOF
 }
 
+# The volume written again with 512-byte sectors, which is what the early
+# boot hands to the storage controller's engine (dm-inlinecrypt) in place of
+# dm-crypt.  cryptsetup does it while the system runs from the volume, keeps
+# its place in the header, and gives every key slot whose key it is told a
+# new one for the new volume key.
+engine() {
+	need_partition
+	local typed slots recovery rc
+	is_luks || die "the root partition is not encrypted"
+	dump | grep -q online-reencrypt &&
+		die "the root partition is being encrypted already: it goes on at the next start"
+	[ "$(sector)" != 512 ] || die "the volume has 512-byte sectors already: nothing to rewrite"
+	has_token gts9p-weaver &&
+		die "there is a boot PIN on the volume, and its key slot cannot be carried over: take it off first (gts9p-encryption pin-off) and set it again afterwards"
+	if [ -z "${GTS9P_STATE:-}" ]; then
+		[ -t 0 ] || die "this is asked for at a terminal only"
+		[ "$(id -u)" = 0 ] || die "run this as root"
+		dmsetup targets 2>/dev/null | grep -q '^inlinecrypt ' ||
+			die "this kernel has no dm-inlinecrypt: the volume would be rewritten and still be opened by dm-crypt"
+	fi
+	slots=$(dump | sed -n 's/^ *\([0-9][0-9]*\): luks2$/\1/p' | tr '\n' ' ')
+	recovery=$(dump | sed -n '/^Tokens:/,/^Digests:/p' | sed -n '/: systemd-recovery$/,/Keyslot:/s/^[[:space:]]*Keyslot: *\([0-9][0-9]*\)$/\1/p' | head -n 1)
+	cat <<EOF
+This encrypts the root partition ($name) again, with 512-byte sectors and a
+new volume key, while the system runs. From the next start on the storage
+controller then does the encrypting, not the processors.
+
+  - cryptsetup asks for the key of every key slot in turn: ${slots:-none}
+    ${recovery:+(slot $recovery holds the recovery key). }A slot whose key is not given stops it
+    before anything is changed.
+  - It takes about half an hour. The tablet stays usable and is kept awake;
+    plugged in is best. Interrupted, it goes on at the next start, after a
+    passphrase.
+  - Copies of the header from before do not fit afterwards: make a new one
+    (gts9p-encryption header-backup FILE).
+
+EOF
+	printf 'Type the partition'"'"'s name (%s) to begin, anything else not to: ' "$name"
+	IFS= read -r typed || typed=
+	[ "$typed" = "$name" ] || die "not asked for"
+	if [ -z "${GTS9P_STATE:-}" ]; then
+		systemd-inhibit --what=sleep:idle --who=gts9p-encryption --why="the root partition is being re-encrypted" \
+			cryptsetup reencrypt --sector-size 512 "$part"
+	else
+		cryptsetup reencrypt --sector-size 512 "$part"
+	fi
+	rc=$?
+	if [ $rc != 0 ]; then
+		if dump | grep -q online-reencrypt; then
+			die "cryptsetup stopped (status $rc); it goes on at the next start, after a passphrase"
+		fi
+		die "cryptsetup did not begin (status $rc); nothing changed"
+	fi
+	cat <<EOF
+Done: the volume has 512-byte sectors and a new volume key. Restart; the
+next start opens it through the storage controller's engine ('gts9p-encryption
+status' says so afterwards). Make a new copy of the header.
+EOF
+}
+
 cancel() {
 	need_write
 	local was=
@@ -234,6 +329,7 @@ case "${1:-}" in
 	encrypt) encrypt ;;
 	pin) pin ;;
 	pin-off) pin_off ;;
+	engine) engine ;;
 	cancel) cancel ;;
 	header-backup) header_backup "${2:-}" ;;
 	*)
