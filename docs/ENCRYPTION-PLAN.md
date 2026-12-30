@@ -178,6 +178,33 @@ LUKS header (that is the header's copy, put back from recovery or a start
 with `cryptsetup luksHeaderRestore`) and a lost passphrase (the recovery
 key).
 
+**The storage controller's engine** (owner, 2026-12-30: to be looked into;
+losing this much speed is not wanted when the hardware is there). Android
+has the UFS controller encrypt (Qualcomm's inline crypto engine); dm-crypt
+has the processors do it. What was found:
+
+- Linux 7.4 has the device-mapper target `dm-inlinecrypt` (the same job as
+  dm-crypt, through the block layer's inline encryption); our configuration
+  does not build it (`CONFIG_DM_INLINECRYPT`). The engine itself is there
+  in the running kernel: AES-256-XTS, units of 512 bytes to 64 KiB, 64 key
+  slots, ordinary keys (`/sys/block/sda/queue/crypto`). No wrapped keys,
+  and none are needed: the key is the kernel's, as with dm-crypt.
+- Seen on the tablet, read-only over `userdata` with a test key and the
+  target built as a module for the running kernel: the engine returns the
+  same bytes as dm-crypt for units of 512 bytes, and for units of 4096
+  bytes numbered by unit (`iv_large_sectors`). **It cannot do units of 4096
+  bytes numbered the way LUKS2 numbers them**, which is what the root has
+  now: the target refuses that table.
+- So a root that the engine serves needs its data written again, as LUKS2
+  with 512-byte sectors (still a standard volume that any `cryptsetup`
+  opens) or outside of what LUKS2 can describe. `cryptsetup` itself does
+  not set up `dm-inlinecrypt`: the early boot would unlock the header as
+  now, hand the volume's key to the kernel and make the mapping with
+  `dmsetup`.
+- Not seen: writing through the engine, its speed on the root, a sleep and
+  wake with a mapping open, `cryptsetup reencrypt` to 512-byte sectors and
+  what it does to the key slots, the whole of it in the early boot.
+
 **6. Setting it up and release.** The order is in section 4 of
 [PLAN.md](PLAN.md). Then PIN change and lockout help in the Companion, and a new
 install ZIP.

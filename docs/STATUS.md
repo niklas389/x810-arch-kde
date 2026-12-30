@@ -166,9 +166,14 @@ script, median of three):
 Against the baseline below: sequential writes a fifth, sequential reads
 half, small reads two thirds, small synced writes nine tenths. The kernel
 encrypts with the processor's AES instructions (`xts-aes-ce`); the volume is
-opened with dm-crypt's default queues. Not tried yet: opening without the
-read and write queues (`--perf-no_read_workqueue`,
-`--perf-no_write_workqueue`), which needs a key and so the owner.
+opened with dm-crypt's default queues. Tried the same afternoon, the
+mapping refreshed by the owner: without the read and write queues
+sequential writes are 271 MB/s and reads 932 (worse), small reads and
+writes 5 to 8 % better; with the processors held at full clock, reads reach
+1572 MB/s and writes stay at 428 with 2 % of the processors busy. dm-crypt
+cuts requests into pieces of 128 KiB (its `max_write_size` can only lower
+that), which is what holds the writes. The way out that this hardware has is
+the storage controller's own engine, see [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md).
 
 **The baseline, not encrypted:**
 
