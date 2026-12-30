@@ -43,7 +43,9 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   set after a wait of the secure element that the tool served itself.
   Not seen yet: the number pad taking the PIN, the power-off, the
   Companion's page. -21 left its reader of the brightness key running
-  in the system; -22 (built, virtual machine) stops it.
+  in the system; -22 stops it (virtual machine). Installed about 21:50
+  and **not started yet**: linux-gts9p 7.4.0-50 with early boot -22
+  (only `init_boot` differs from -49).
 - **The root file system is encrypted, and the storage controller
   encrypts it** (2026-12-30): a LUKS2 volume on `linuxroot`, made in
   place by the early boot at the owner's request (13:40 to 13:56, 223 GiB
