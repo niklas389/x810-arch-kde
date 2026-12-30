@@ -81,10 +81,10 @@ Stage 5 of [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md), with the root still plain.
       copies of the header.
 - [x] The request for a PIN from the running system: `gts9p-encryption
       pin`. No button in the Companion yet.
-- [ ] Changing the PIN from the running system as well, not only at a
-      start (owner, 2026-12-30). There the fingerprint service holds the
-      trusted app, and the element takes one session per power-on: to be
-      worked out.
+- [x] Changing the PIN from the running system: not done, on purpose (the
+      owner, 2026-12-30). The PIN stays set and changed at a start only,
+      where nothing of the running system can see it and the element's one
+      session per power-on is free.
 
 ## 3. Before encrypting
 
@@ -270,10 +270,13 @@ start only, on the tablet.
 
 ## Upkeep
 
-- [ ] A signed `[x810]` package repository, placed before Arch's in
-      `pacman.conf`, so that an update keeps our patched `ffmpeg` and
-      `networkmanager`. **Until then no full `pacman -Syu` on the tablet without
-      reading the package list first**: it can replace both.
+- [x] A signed `[x810]` package repository before Arch's in `pacman.conf`
+      (2026-12-30, log): on the tablet in `/var/lib/x810-repo`, so an update
+      keeps our patched `ffmpeg` and `networkmanager`. After each package
+      build: `tools/make-repo.sh`, then the copy on the tablet. Not public:
+      some packages carry firmware or Steam. Left: a full update really
+      done; the repository in a new installation (the image has the key and
+      the command `x810-repo`, not the packages).
 - [ ] `gts9p-pen-cursor` works with exactly one KWin version: rebuild it with
       every KWin update, also with a repository of our own. Without that the pen
       circle is gone and the cursor back.
@@ -298,5 +301,6 @@ start only, on the tablet.
 | 2026-12-29 | Encrypted root with a PIN at boot; device-encrypted Weaver slot |
 | 2026-12-29 | The secure element is brought up before root first, encryption after |
 | 2026-12-29 | Slot 15 is the only slot used |
+| 2026-12-30 | The PIN is changed at a start only, not from the running system |
 | 2026-12-29 | PIN of six digits or more |
 | 2026-12-29 | Recovery key made by `systemd-cryptenroll` |

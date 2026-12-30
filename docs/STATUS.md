@@ -39,8 +39,8 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   reader's target; seen working by the owner; the GTK one is removed),
   galaxy-companion-gts9p 1.1.0.166-28. Seen after the start: the PIN taken,
   the volume opened through the engine, swap on `super` by itself, 0 failed
-  units. Not seen yet: Proton using ntsync; a finger after the old overlay
-  was removed.
+  units. The finger works without the old overlay (the owner). Not seen yet:
+  Proton using ntsync.
 - From 2026-12-30 22:25: linux-gts9p 7.4.0-51 (kernel r64: the
   multi-generation LRU and zswap; kexec and the crash-dump kernel off),
   early boot -22 (black prompt that names no kind of key, number pad,
@@ -48,8 +48,8 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   answers), gts9p-device 1.0.982-26, galaxy-companion-kde 0.4.6. Seen at
   that start: the number pad took the PIN (the owner; it could be a
   little smaller), the volume opened through the engine, nothing of the
-  early boot left running, 0 failed units. Not seen yet: the brightness
-  steps and the power-off.
+  early boot left running, 0 failed units; the brightness steps work
+  (the owner). Not seen yet: the power-off.
 - **Swap: memory, then zswap, then `super`** (since 2026-12-30, seen):
   10.9 GiB, a new random key at every start, encrypted by the storage
   controller; zram is off then. `gts9p-swap status`. `super` holds no
@@ -74,9 +74,8 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   the PIN off for the count test below and set a new one at the start
   after it (two key slots again: the PIN's and the recovery key's). The
   copy of the header in `device/luks-header/` on the laptop (epoch
-  29095, not on the tablet) is from before that: it no longer matches
-  the volume's key slots, and **a new one is due**. It is still kept
-  like a key. `cryptsetup status`, `refresh` and a re-encryption
+  29101, not on the tablet) is from after that and matches; the older
+  one there is deleted. It is kept like a key. `cryptsetup status`, `refresh` and a re-encryption
   of the running root do not work on this mapping; everything in the
   header does.
 - `userdata` (256 MiB, unused by Linux) carried test volumes for the
@@ -111,6 +110,10 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   element's credential store has the record that goes with the slot,
   which nothing we may send removes.
 
+- **Packages**: `[x810]`, a signed repository in `/var/lib/x810-repo`, comes
+  first in `pacman.conf` (the file before: `/etc/pacman.conf.before-x810`).
+  The signing key is only on the laptop.
+
 ## What works (seen)
 
 Most of it was seen on the test installation before 2026-12-28; the release
@@ -124,7 +127,7 @@ installation has the same packages. What was not looked at again since is among 
 | Early boot | Ours: on-screen keyboard and `cryptsetup` before the root file system; the root partition encrypted in place by it and opened at the start (2026-12-30); the root opened by the boot PIN and by the recovery key at a start, a PIN set for it at a start (the owner, 2026-12-30). An encryption that is interrupted and goes on: virtual machine and files only. Built and in the virtual machine only (early boot -21, 2026-12-30): a number pad for the PIN, a black prompt at 7 % backlight that volume down steps up, power off after 5 minutes without input, the fixes from the security review (log) |
 | Wi-Fi, Bluetooth | Work. In sleep Wi-Fi is off, or stays connected if chosen (15 of 15 sleeps on r40) |
 | Sleep | s2idle, the SoC reaches its deepest state; drain about 0.85 % per hour with Wi-Fi off, cause of the rest unknown |
-| Sound | Speakers with Samsung's tuning, microphones, back after a restart of the audio DSP. The exact port of Samsung's processing is installed but not heard yet |
+| Sound | Speakers with Samsung's tuning, microphones, back after a restart of the audio DSP. With the exact port of Samsung's processing installed they sound good (the owner) |
 | Cameras | All three, in Snapshot |
 | Fingerprint | Enrolment, lock screen, `sudo`; also with the Weaver record present |
 | USB-C | Monitor at 3840x2160@60, sleep with a monitor, USB sticks, network to a computer |

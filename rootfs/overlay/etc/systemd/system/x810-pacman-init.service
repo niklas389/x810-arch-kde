@@ -6,7 +6,7 @@ After=time-sync.target
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/pacman-key --init
-ExecStart=/usr/bin/pacman-key --populate archlinuxarm
+ExecStart=/usr/bin/pacman-key --populate archlinuxarm x810
 
 [Install]
 WantedBy=multi-user.target

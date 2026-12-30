@@ -1,0 +1,27 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Put the repository [x810] into pacman's configuration, before all others, so
+# that an update keeps our builds of packages that Arch has as well.
+#   x810-repo SERVER    file:///var/lib/x810-repo or https://...
+#   x810-repo off
+set -euo pipefail
+conf=${X810_PACMAN_CONF:-/etc/pacman.conf}
+case ${1:-} in
+  file:///?*|https://?*) [[ $1 != *[[:space:]]* ]] || { echo "x810-repo: no blanks in a server" >&2; exit 1; } ;;
+  off) ;;
+  *) sed -n '3,7s/^# \{0,1\}//p' "$0" >&2; exit 1 ;;
+esac
+new=$(mktemp "$conf.XXXXXX"); trap 'rm -f "$new"' EXIT
+awk -v server="$1" '
+  /^[[:space:]]*\[/ {
+    ours = ($0 ~ /^[[:space:]]*\[x810\]/)
+    if (!ours && $0 !~ /\[options\]/ && !done && server != "off") {
+      print "[x810]\nSigLevel = Required\nServer = " server "\n"; done = 1
+    }
+  }
+  !ours { print }
+  END { if (!done && server != "off") print "\n[x810]\nSigLevel = Required\nServer = " server }
+' "$conf" > "$new"
+pacman-conf --config "$new" >/dev/null
+chmod --reference="$conf" "$new"; mv "$new" "$conf"
+pacman-conf --config "$conf" --repo-list | tr '\n' ' '; echo

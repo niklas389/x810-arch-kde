@@ -9,7 +9,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 order=(qrtr rmtfs tqftpserv lv2-bankstown gts9p-wifi-firmware gts9p-sensors
   gts9p-fingerprint gts9p-camera unl0kr gts9p-early-boot linux-gts9p gts9p-speaker-dsp gts9p-device galaxy-companion-gts9p
   galaxy-companion-kde gts9p-screen-corners gts9p-fingerprint-target gts9p-pen-cursor gts9p-display-calibration gts9p-battery-health networkmanager
-  ffmpeg)
+  ffmpeg x810-keyring)
 [ $# = 0 ] || order=("$@")
 pacman -S --needed --noconfirm base-devel git meson rust zstd linux-firmware-atheros
 id builder >/dev/null 2>&1 || useradd -m builder

@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+# The public key the packages of [x810] are signed with, for pacman, and the
+# command that puts that repository into pacman's configuration.
+pkgname=x810-keyring
+pkgver=1
+pkgrel=1
+pkgdesc="Signing key and repository setup of x810-arch-kde"
+arch=('any')
+url='https://github.com/niklas389/x810-arch-kde'
+license=('MIT')
+depends=('pacman')
+install=x810-keyring.install
+source=('x810.pub' 'x810-trusted' 'x810-repo')
+sha256sums=('SKIP' 'SKIP' 'SKIP')
+
+package() {
+  local k=$pkgdir/usr/share/pacman/keyrings
+  install -d "$k"
+  gpg --batch --dearmor < "$srcdir/x810.pub" > "$k/x810.gpg"
+  chmod 644 "$k/x810.gpg"
+  install -m644 "$srcdir/x810-trusted" "$k/"
+  : > "$k/x810-revoked"; chmod 644 "$k/x810-revoked"
+  install -Dm755 "$srcdir/x810-repo" "$pkgdir/usr/bin/x810-repo"
+}

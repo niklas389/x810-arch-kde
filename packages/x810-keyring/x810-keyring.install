@@ -1,0 +1,5 @@
+post_install() {
+  [ ! -s /etc/pacman.d/gnupg/pubring.gpg ] && [ ! -s /etc/pacman.d/gnupg/pubring.kbx ] ||
+    pacman-key --populate x810 >/dev/null 2>&1 || echo "x810-keyring: run 'pacman-key --populate x810'"
+}
+post_upgrade() { post_install; }
