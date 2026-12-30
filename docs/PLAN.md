@@ -145,8 +145,8 @@ start only, on the tablet.
 
 ## 5. Afterwards
 
-- Recovery: the owner has seen faults in TWRP and wants it mended. First
-  write down which; the way back of section 3 depends on it.
+- [ ] Recovery: the owner has seen faults in TWRP and wants it mended.
+      First write down which; the way back of section 3 depends on it.
 - [ ] PIN change and what to do after a lockout, in the Companion.
 - [ ] Encryption progress and long waits in the prompt's own look, dim and
       moving (OLED).
