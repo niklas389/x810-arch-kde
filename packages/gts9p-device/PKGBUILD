@@ -3,7 +3,7 @@
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=gts9p-device
 pkgver=1.0.982
-pkgrel=26
+pkgrel=27
 pkgdesc="Services, audio, power, GPS and firmware provisioning for the Galaxy Tab S9+ Wi-Fi on Arch"
 arch=('aarch64')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
@@ -296,6 +296,28 @@ UNIT
     usr/share/wireplumber/wireplumber.conf.d/53-gts9p-speakers.conf
   grep -q 'filter-path = "/etc/gts9p-audio/speakers.conf"' usr/share/wireplumber/wireplumber.conf.d/53-gts9p-speakers.conf
   echo 'enable gts9p-speaker-tuning.service' >> usr/lib/systemd/system-preset/80-gts9p.preset
+  # Upstream sets TU_DEBUG=flushall (Vulkan flushes after every draw) for the
+  # whole session, because GTK 4 programs showed broken text and switches.
+  # Games paid for it as well.  GSK_RENDERER is read by GTK 4 alone, and
+  # upstream found its cairo renderer clean too, so the session gets that.  The
+  # fingerprint overlay, GTK 4 as well, keeps Vulkan with the flushes: the
+  # hardware service starts it.
+  f=usr/lib/systemd/user-environment-generators/60-gts9p-turnip-flushall
+  grep -q '^echo "TU_DEBUG=' "$f" || { echo "$f is not what it was" >&2; return 1; }
+  rm "$f"
+  install -Dm755 /dev/stdin usr/lib/systemd/user-environment-generators/60-gts9p-gtk4-renderer <<'SH'
+#!/usr/bin/sh
+# GTK 4 draws with cairo: with Vulkan on this graphics chip its text and
+# switches break (upstream's docs/porting-log.md, "GTK 4").  Nothing but
+# GTK 4 reads this.  One that is set already is kept.
+grep -qa 'samsung,gts9pwifi' /proc/device-tree/compatible 2>/dev/null || exit 0
+[ -n "${GSK_RENDERER:-}" ] || echo "GSK_RENDERER=cairo"
+SH
+  install -Dm644 /dev/stdin usr/lib/systemd/user/galaxy-companion-hardware.service.d/20-gts9p-gtk4.conf <<'UNIT'
+[Service]
+UnsetEnvironment=GSK_RENDERER
+Environment=TU_DEBUG=flushall
+UNIT
   # Swap on `super` behind zswap, once the owner has given the partition up;
   # and what an installation reads from it, from a copy kept before that.
   install -Dm755 "$srcdir/gts9p-swap" usr/bin/gts9p-swap

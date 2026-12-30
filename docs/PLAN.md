@@ -241,12 +241,12 @@ start only, on the tablet.
       again; the start by itself; a copy of `device/super-kept/` and of
       the partition's image off the laptop; a whole installation from a
       ZIP with the kept copy.
-- [ ] Games (log, 2026-12-30: the processor is the limit): a launcher for
-      Steam's launch options that drops `TU_DEBUG` and keeps the game's
-      main thread on the fastest core (a quarter faster, measured);
-      ship the ntsync module.
-- [ ] `TU_DEBUG=flushall` for GTK 4 programs only, not the whole session;
-      look at one of them without it first.
+- [ ] Games (log, 2026-12-30: the processor is the limit). Keeping the main
+      thread on the fastest core made one game a quarter faster; no
+      launcher for it unless a second game shows the same (the owner).
+      ntsync comes with kernel r65: seen in use by Proton or not?
+- [ ] GTK 4 draws with cairo since gts9p-device -27: look at the
+      fingerprint target on the lock screen and at a Steam dialog.
 - [ ] The number pad at the start a little smaller (the owner; not urgent).
 - [ ] `systemd-oomd` stays out for now (the owner, 2026-12-30).
 - [ ] Heat: the CPU zones have no cooling device, only the hardware's
