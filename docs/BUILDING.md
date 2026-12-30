@@ -94,7 +94,8 @@ x86-64 builder system and packaged afterwards; makepkg does not compile it.
 `packages/linux-gts9p/test-encryption` runs at every build of the package:
 the command `gts9p-encryption` against LUKS volumes in files.
 `X810_VM_SECTOR=4096` in front of `test-vm` gives the root's disk the
-tablet's sector size. `tools/twrp/test-restore.sh` runs `tools/twrp/restore-boot-set.sh` (the boot
+tablet's sector size, `X810_VM_RTC=1970-02-15T17:30:00` the clock that the
+tablet has when `init` runs. `tools/twrp/test-restore.sh` runs `tools/twrp/restore-boot-set.sh` (the boot
 set put back through recovery) against a stand-in for adb.
 
 ## The early boot in a virtual machine
@@ -106,7 +107,8 @@ set put back through recovery) against a stand-in for adb.
 The tablet's kernel and both ramdisks under `qemu-system-aarch64` (in the
 kernel builder: `pacman -S qemu-system-aarch64 cpio`), with made-up disks: a
 plain root, an encrypted one, a recovery key typed another way, encrypting
-in place, an encryption that was begun and goes on, and the boot PIN: opened by it, wrong ones and a wait, set,
+in place, an encryption that was begun and goes on, a file system that the
+check refuses, the clock in 1970, and the boot PIN: opened by it, wrong ones and a wait, set,
 changed, refused by the element, and the self-test's volume with a PIN. For the secure element there are stand-ins
 that speak the Weaver tool's lines, so `init` is tried there and the tool
 and the element are not; `openssl` makes the PIN's key a second way. About

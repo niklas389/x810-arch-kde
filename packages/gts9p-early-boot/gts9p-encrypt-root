@@ -11,7 +11,9 @@
 # end.  DEVICE must not be mounted or open.  Progress goes to standard
 # output, what went wrong to standard error.
 #
-# encrypt: the file system is checked and made 32 MiB smaller, which is the
+# encrypt: the file system is checked (first without changing anything: if
+# that finds something, nothing is touched and nothing is encrypted) and
+# made 32 MiB smaller, which is the
 # room cryptsetup needs for the header and for moving the data; then every
 # block of the partition is read, encrypted and written back.  cryptsetup
 # keeps a record of where it is in the header, so that a power cut loses
@@ -91,10 +93,33 @@ esac
 [ $((bytes % 4096)) = 0 ] || { note "$device is not a whole number of 4096-byte sectors"; exit 1; }
 want=$(((bytes - room) / block))
 
+# A clock that is not set makes e2fsck leave out the time of its check, and
+# resize2fs then refuses; files deleted under it look damaged to e2fsck.
+if [ "$(date +%s)" -lt 1577836800 ]; then
+	note "the clock is not set ($(date +%Y-%m-%d)); not encrypting"
+	exit 1
+fi
+
+# First a look that changes nothing.  What it says goes to the screen and
+# to the record, so that a refusal can be read afterwards.  Only a file
+# system without findings is touched: e2fsck -p stops at what it does not
+# mend by itself and marks the file system as faulty when it does, and the
+# system's own check at the next start would then stop at the same place.
 note "checking the file system"
-e2fsck -f -p "$device"
+out=$(e2fsck -f -n "$device" 2>&1)
 rc=$?
+echo "$out"
+echo "$out" >&2
+if [ $rc != 0 ]; then
+	note "e2fsck found something (status $rc); nothing was changed, not encrypting"
+	exit 1
+fi
+# The same again, to have the check written down: resize2fs asks for that.
+out=$(e2fsck -f -p "$device" 2>&1)
+rc=$?
+echo "$out" >&2
 if [ $rc -gt 1 ]; then
+	echo "$out"
 	note "e2fsck found errors it does not repair by itself (status $rc); not encrypting"
 	exit 1
 fi

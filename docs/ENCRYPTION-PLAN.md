@@ -78,6 +78,13 @@ root partition is not encrypted yet.
   and in the virtual machine on a disk with sectors of 4096 bytes like the
   tablet's storage, also begun and finished at the next start (`resume`).
   The partition itself is the first time on real storage.
+- The first try on the tablet (2026-12-30) was refused by the check, see
+  the log of that day: the early boot's clock stood in 1970. Since
+  gts9p-early-boot -15 `init` sets the clock from the root's own files
+  (never backwards) before it writes there, `gts9p-encrypt-root` refuses
+  without a clock, checks with `e2fsck -n` first and only then lets
+  `e2fsck -p` write the check down, and a refusal leaves the file system
+  untouched with e2fsck's words in `encrypt-root.failed`.
 - Missing: the preparations in section 3 of [PLAN.md](PLAN.md).
 
 **4. Weaver in the running system.** Done with test keys on slot 15.

@@ -25,6 +25,11 @@
 #   recovery   a recovery key typed in upper case without dashes
 #   encrypt    a request to encrypt: done in place, then started again
 #   declined   a request to encrypt, answered with nothing
+#   fsck-refuses   a request to encrypt a file system in which e2fsck finds
+#              something: nothing is changed, the system starts as it was
+#   clock      the machine's clock in 1970, as the tablet's is at that time:
+#              files are deleted at such a start, and a later request to
+#              encrypt is still carried out
 #   resume     an encryption that was begun and not finished: a wrong
 #              passphrase, then it goes on and the system starts
 #   pin        a PIN: too short, wrong, the same again, right
@@ -42,11 +47,13 @@
 #              file: a PIN set for it, opened by it at the next start
 #
 # X810_VM_SECTOR=4096 gives the root's disk sectors of that size, as the
-# tablet's storage has them (default 512).
+# tablet's storage has them (default 512).  X810_VM_RTC=1970-02-15T18:00:00
+# starts the machine's clock there: the tablet's clock is not set yet when
+# init runs.
 set -euo pipefail
 image=$(realpath "${1:?IMAGE_GZ}"); package=$(realpath "${2:?EARLY_BOOT_PACKAGE}")
 work=${3:?WORKDIR}; shift 3
-scenarios=("$@"); [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain fallback luks recovery encrypt declined resume \
+scenarios=("$@"); [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain fallback luks recovery encrypt declined resume fsck-refuses clock \
 	pin pin-wait pin-recovery pin-no-element pin-one-read pin-set pin-set-no-recovery pin-set-refused \
 	pin-set-garbled selftest)
 mkdir -p "$work"; work=$(cd "$work" && pwd)
@@ -68,7 +75,8 @@ mkdir busybox && (cd busybox && cpio -id --quiet bin/busybox < "../$early/init-r
 
 # A root file system that says what it was started from and switches off.
 root_tree() {	# DIRECTORY ID
-	mkdir -p "$1"/{bin,dev,proc,sys,run,tmp,etc,usr/lib/systemd,var/lib/gts9p-arch}
+	mkdir -p "$1"/{bin,dev,proc,sys,run,tmp,etc,usr/lib/systemd,var/lib/gts9p-arch,var/lib/systemd/timesync}
+	: > "$1/var/lib/systemd/timesync/clock"
 	cp busybox/bin/busybox "$1/bin/busybox"
 	echo "$2" > "$1/etc/vm-id"
 	cat > "$1/usr/lib/systemd/systemd" <<'EOF'
@@ -78,6 +86,20 @@ root=$($b awk '$2 == "/" { device = $1 } END { print device }' /proc/mounts)
 request=gone; [ ! -e /var/lib/gts9p-arch/encrypt-root ] || request=present
 echo "vm-system: started; id $($b cat /etc/vm-id); root $root; request $request" > /dev/kmsg
 d=/var/lib/gts9p-arch
+[ "$($b date +%Y)" -ge 2020 ] || echo "vm-system: THE CLOCK IS IN $($b date +%Y)" > /dev/kmsg
+[ ! -e $d/encrypt-root.failed ] || echo "vm-system: not encrypted: $($b tail -n 1 $d/encrypt-root.failed)" > /dev/kmsg
+# The clock scenario's steps, one at each start.
+if [ -e $d/vm-clock-step ] && $b mount -o remount,rw /; then
+	case $($b cat $d/vm-clock-step) in
+		1)
+			$b rm -f $d/early-unlock-test.luks
+			echo 2 > $d/vm-clock-step ;;
+		2)
+			$b rm -f $d/vm-clock-step
+			: > $d/encrypt-root ;;
+	esac
+	$b mount -o remount,ro /
+fi
 [ ! -e $d/set-boot-pin ] || echo "vm-system: the request for a PIN is still there" > /dev/kmsg
 [ ! -e $d/set-boot-pin.result ] || echo "vm-system: PIN: $($b cat $d/set-boot-pin.result)" > /dev/kmsg
 # The self-test's answers for the start after this one.
@@ -117,7 +139,7 @@ echo $n > /tmp/vm-asked
 answer=$(sed -n "${n}p" /vm-answers)
 echo "vm-unl0kr: asked $n times" > /dev/kmsg
 case "$answer" in
-	'') echo "vm-unl0kr: no answer left" > /dev/kmsg; poweroff -f; sleep 60 ;;
+	'') echo "vm-unl0kr: no answer left" > /dev/kmsg; sync; poweroff -f; sleep 60 ;;
 	'<empty>') ;;
 	*) printf %s "$answer" ;;
 esac
@@ -146,7 +168,7 @@ save() {
 	{
 		printf 'key=%s\nvalue=%s\nfailures=%s\nwait=%s\n' "$key" "$value" "$failures" "$wait"
 		head -c 512 /dev/zero
-	} | dd of=$disk bs=512 count=1 conv=notrunc 2>/dev/null
+	} | dd of=$disk bs=512 count=1 conv=notrunc,fsync 2>/dev/null
 }
 hex() {
 	od -An -v -tx1 "$1" | tr -d ' \n'
@@ -275,7 +297,7 @@ disk() {
 		printf %s "$good" | cryptsetup reencrypt --encrypt --init-only --type luks2 --reduce-device-size 32M \
 			--sector-size 4096 --batch-mode --key-file=- --pbkdf argon2id --pbkdf-memory 32768 \
 			--pbkdf-parallel 1 --pbkdf-force-iterations 4 "$name.part" > /dev/null
-	elif [ "$kind" != plain ]; then
+	elif [ "${kind#plain}" = "$kind" ]; then
 		truncate -s $((part_mib - 32))M "$name.part"
 		mkfs.ext4 -q -b 4096 -L ARCH_X810 -d "$name-tree" "$name.part"
 		truncate -s ${part_mib}M "$name.part"
@@ -304,6 +326,14 @@ disk() {
 	else
 		truncate -s ${part_mib}M "$name.part"
 		mkfs.ext4 -q -b 4096 -L ARCH_X810 -d "$name-tree" "$name.part"
+		if [ "$kind" = plain-deleted-in-1970 ]; then
+			# A file deleted five seconds into 1970: to e2fsck a number
+			# that small is a place in the list of unfinished deletions.
+			file=$(debugfs -R "stat /var/lib/gts9p-arch/deleted-early" "$name.part" 2>/dev/null |
+				sed -n 's/^Inode: \([0-9]*\) .*/\1/p')
+			debugfs -w -R "rm /var/lib/gts9p-arch/deleted-early" "$name.part" 2>/dev/null
+			debugfs -w -R "sif <$file> dtime 5" "$name.part" 2>/dev/null
+		fi
 	fi
 	truncate -s $((part_mib + 2))M "$name.img"
 	printf 'label: gpt\nstart=%d, size=%d, name=%s\n' $((1048576 / sector)) $((part_mib * 1048576 / sector)) "$label" |
@@ -319,8 +349,14 @@ header() {
 	rm header.part
 }
 
-#   boot NAME LOG ANSWER...     ($flags: files for the stand-ins, see there)
+#   boot NAME LOG ANSWER...     ($flags: files for the stand-ins, see there;
+#                               $rtc: where the machine's clock starts)
 flags=
+rtc=${X810_VM_RTC:-}
+#   part NAME: the partition of a disk, as NAME.part
+part() {
+	dd if="$1.img" of="$1.part" bs=1M skip=1 count=$part_mib status=none
+}
 boot() {
 	local name=$1 log=$2 flag
 	shift 2
@@ -332,6 +368,7 @@ boot() {
 	(cd stub && find . | LC_ALL=C sort | cpio -o -H newc --quiet) > stub.cpio
 	cat "$early/init-ramdisk.cpio" vendor.cpio stub.cpio > initrd
 	timeout 900 qemu-system-aarch64 -M virt -cpu max -smp 4 -m 3072 -nographic -no-reboot \
+		${rtc:+-rtc base=$rtc} \
 		-kernel Image -initrd initrd \
 		-append "console=ttyAMA0 ignore_loglevel root=LABEL=ARCH_X810 rootfstype=ext4 panic=1" \
 		-drive if=none,file=decoy.img,format=raw,id=d0 -device virtio-blk-pci,drive=d0 \
@@ -427,6 +464,57 @@ for scenario in "${scenarios[@]}"; do
 		expect "$work/resume-again.log" "/dev/vdb1 is open" \
 			"vm-system: started; id real; root /dev/mapper/root; request gone"
 		never "$work/resume-again.log" "was interrupted" "id decoy" ;;
+	fsck-refuses)
+		disk fsck-refuses linuxroot plain-deleted-in-1970 encrypt-root deleted-early
+		boot fsck-refuses "$log" "$good" "$good"
+		expect "$log" "/dev/vdb1 is to be encrypted; asking for a new passphrase" \
+			"gts9p-encrypt-root: status 1" \
+			"vm-system: started; id real; root /dev/vdb1; request gone" \
+			"vm-system: not encrypted: gts9p-encrypt-root: e2fsck found something (status 4); nothing was changed, not encrypting"
+		never "$log" "id decoy" "root /dev/mapper/root"
+		# Nothing was changed: no mark of a fault, and what e2fsck said is kept.
+		part fsck-refuses
+		same "fsck-refuses: the file system's state" \
+			"$(dumpe2fs -h fsck-refuses.part 2>/dev/null | sed -n 's/^Filesystem state: *//p')" clean
+		debugfs -R "cat /var/lib/gts9p-arch/encrypt-root.failed" fsck-refuses.part 2>/dev/null |
+			grep -q "was part of the orphaned inode list" ||
+			same "fsck-refuses: the record" "without e2fsck's words" "with them"
+		! cryptsetup isLuks fsck-refuses.part || same "fsck-refuses: the partition" "a LUKS volume" "as it was"
+		rm -f fsck-refuses.part ;;
+	clock)
+		element
+		clock_files() {
+			truncate -s 24M "$1/early-unlock-test.luks"
+			printf %s 'test volume' | cryptsetup luksFormat --batch-mode --type luks2 --key-file=- \
+				--pbkdf argon2id --pbkdf-memory 32768 --pbkdf-parallel 1 --pbkdf-force-iterations 4 \
+				"$1/early-unlock-test.luks"
+			echo 1 > "$1/vm-clock-step"
+		}
+		tree=clock_files
+		disk clock linuxroot plain
+		tree=
+		# The self-test writes and removes its mark; the system then removes
+		# the volume.  Ten minutes into 1970 is earlier than this small file
+		# system has inodes, as February 1970 is for the tablet's.
+		rtc=1970-01-01T00:10:00
+		boot clock "$log" "test volume"
+		expect "$log" "the clock stood at 1970-01-01; set to where the system left it" \
+			"self-test: opened by a passphrase" "self-test: done" \
+			"vm-system: started; id real; root /dev/vdb1; request gone"
+		# A start with the right time, as the tablet has had many since.
+		rtc=${X810_VM_RTC:-}
+		boot clock "$work/clock-2.log"
+		expect "$work/clock-2.log" "vm-system: started; id real; root /dev/vdb1; request gone"
+		never "$work/clock-2.log" "self-test: asking"
+		# And the request to encrypt, again with the clock in 1970.
+		rtc=1970-01-01T00:10:00
+		boot clock "$work/clock-3.log" "$good" "$good"
+		rtc=${X810_VM_RTC:-}
+		expect "$work/clock-3.log" "/dev/vdb1 is to be encrypted; asking for a new passphrase" \
+			"gts9p-encrypt-root: status 0" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$work/clock-3.log" "not encrypted" "THE CLOCK IS IN"
+		never "$log" "THE CLOCK IS IN" ;;
 	declined)
 		disk declined linuxroot plain encrypt-root
 		boot declined "$log" "<empty>"
@@ -585,6 +673,7 @@ for scenario in "${scenarios[@]}"; do
 	*)
 		echo "  no such scenario"; failed=1 ;;
 	esac
+	never "$log" "THE CLOCK IS IN"
 done
 [ $failed = 0 ] && echo "test-vm: all of ${scenarios[*]} as expected" || echo "test-vm: FAILED, logs in $work"
 exit $failed

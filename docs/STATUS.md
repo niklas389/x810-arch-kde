@@ -24,7 +24,12 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   and the boot PIN's whole way) since 02:36. -43 has the same boot set and
   adds the command `gts9p-encryption` (how things stand, the requests for
   the next start, a copy of the LUKS header, the PIN taken off).
-- **The root file system is not encrypted yet.**
+- **The root file system is not encrypted yet.** The owner's first request
+  (2026-12-30 03:49) was refused by the check before encrypting; nothing
+  was changed. Cause and fix below ("The first try to encrypt"); the fix
+  (gts9p-early-boot -15, linux-gts9p -44) is built and **not on the tablet
+  yet**: it did not answer when the package was to be installed (04:40,
+  probably asleep). No second try before -44 is on it.
 - Permission: since 2026-12-29 the owner treats this installation as a test
   system. `boot`, `vendor_boot` and `init_boot` may be written as tests need;
   every other partition write is asked for. The irreversible HwVault lock is
@@ -58,6 +63,15 @@ installation has the same packages. What was not looked at again since is under
 
 ## Known faults and limits
 
+- The first try to encrypt (2026-12-30): `e2fsck -p` stopped at files that
+  the early boot had deleted while the tablet's clock stood in February
+  1970 (it is not set that early): such a time of deletion looks to it
+  like the trace of an unfinished deletion. The refusal marked the file
+  system as faulty, the system's own check at that start mended it and
+  restarted the tablet once. A read-only check afterwards found nothing.
+  Fixed in gts9p-early-boot -15, seen in the virtual machine only: the
+  clock is set from the root's files before anything is written, the check
+  looks first without changing anything, and what it says is kept.
 - Recovery (TWRP) has faults that the owner has seen and wants mended
   later; which ones is not written down yet. For the way back it did what
   was needed on 2026-12-30 (adb, `getprop`, `blockdev`, `sha256sum`, `dd`).

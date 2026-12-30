@@ -257,6 +257,30 @@ battery_ok() {
 	[ "$level" -ge 40 ] || { [ -n "$charger" ] && [ "$level" -ge 15 ]; }
 }
 
+# The clock.  The tablet's own clock is not set when this runs: it stands in
+# February 1970 until the system has the time from the network.  A file that
+# is deleted then gets a time of deletion that e2fsck takes for the trace of
+# a deletion that was cut short, which it does not mend by itself (seen on
+# 2026-12-30: the check before encrypting refused the root for it, after the
+# self-test's runs had removed their files).  So before anything is written
+# to the root the clock is put to where the system left it: the youngest of
+# the files that it writes while it runs and when it stops.  Never backwards.
+clock_from_root() {
+	local file t now best=0
+	for file in var/lib/systemd/timesync/clock var/lib/systemd/random-seed \
+			var/lib/gts9p-arch etc/machine-id usr/lib/os-release; do
+		t=$(stat -c %Y "/sysroot/$file" 2>/dev/null) || continue
+		[ "$t" -le "$best" ] || best=$t
+	done
+	now=$(date +%s)
+	[ "$best" -gt "$now" ] || return 0
+	if date -s "@$((best + 1))" > /dev/null 2>&1; then
+		log "the clock stood at $(date -d "@$now" +%Y-%m-%d); set to where the system left it"
+	else
+		log "the clock stands at $(date -d "@$now" +%Y-%m-%d) and could not be set"
+	fi
+}
+
 # ---- The boot PIN ----
 
 pin_dir=/tmp/pin	# in memory, like everything in the initial ramdisk
@@ -868,6 +892,7 @@ fi
 
 mount -t "$fstype" -o ro "$device" /sysroot || fail "cannot mount $device ($root)"
 [ -x /sysroot/usr/lib/systemd/systemd ] || fail "$device has no /usr/lib/systemd/systemd"
+clock_from_root
 
 # Encrypting the root partition in place, if the system asked for it.
 marker=/sysroot/var/lib/gts9p-arch/encrypt-root
