@@ -11,7 +11,13 @@ t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 bad=0
 export GTS9P_STATE=$t/state GTS9P_ROOT_PART=$t/part GTS9P_MOUNTED_ROOT=$t/part
+# What it accepts of its own changes is in test-boot-check; no unit of this
+# machine is started or stopped.
+export GTS9P_BOOT_CHECK=$t/boot-check GTS9P_SYSTEMCTL=$t/systemctl
 mkdir "$t/state"
+printf '#!/bin/sh\necho "boot-check: $*"\n' > "$t/boot-check"
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$t/systemctl.log" > "$t/systemctl"
+chmod 755 "$t/boot-check" "$t/systemctl"
 
 #   run INPUT ARGUMENT...   -> $out, $rc
 run() {
@@ -46,7 +52,7 @@ says() {
 	[ "$(printf '%s\n' "$out" | sed 's/=.*//' | tr '\n' ' ')" = "$state_keys" ] ||
 		{ echo "FAIL $what: state has other keys: $out" >&2; bad=1; }
 }
-state_keys="format partition device encrypted encrypting opened sector_size key_slots recovery_key boot_pin header_copy request_encrypt request_pin encrypt_failed pin_result "
+state_keys="format partition device encrypted encrypting opened sector_size key_slots recovery_key boot_pin header_copy request_encrypt request_pin encrypt_failed pin_result switch_off "
 gone() {
 	[ ! -e "$t/state/$1" ] || { echo "FAIL $2: $1 is there" >&2; bad=1; }
 }
@@ -93,6 +99,33 @@ if [ "$(id -u)" != 0 ]; then
 	run "linuxroot" encrypt;  want "no write access" 1 "run this as root"
 fi
 chmod 755 "$t/state"
+
+# Switching off when locked or asleep: one of the choices, and the service
+# is told.
+says "no setting" switch_off=never
+for hours in 4 8 12 24 48; do
+	run "" switch-off $hours;     want "switch-off $hours" 0 "after $hours hours"
+	says "switch-off $hours" switch_off=$hours
+	[ "$(cat "$t/state/switch-off-hours")" = $hours ] || { echo "FAIL switch-off $hours: the file" >&2; bad=1; }
+done
+[ "$(stat -c %a "$t/state/switch-off-hours")" = 644 ] || { echo "FAIL switch-off: mode" >&2; bad=1; }
+run "" status;                want "status, switch-off" 0 "Switches off after 48 hours"
+for wrong in "" 0 5 -8 "8 " 08 8h Never '8;id' "8
+4"; do
+	run "" switch-off "$wrong"; want "switch-off '$wrong'" 1 "usage: gts9p-encryption switch-off"
+done
+says "after refused ones" switch_off=48
+[ "$(sort "$t/systemctl.log" | uniq -c | sed 's/^ *//')" = "5 restart gts9p-switch-off.service" ] ||
+	{ echo "FAIL switch-off: systemctl: $(cat "$t/systemctl.log")" >&2; bad=1; }
+for damage in "" 5 "48 hours" $'\001'; do
+	printf '%s\n' "$damage" > "$t/state/switch-off-hours"
+	says "a damaged setting" switch_off=damaged
+done
+run "" switch-off never;      want "switch-off never" 0 "stays on"; gone switch-off-hours "never"
+[ "$(tail -n 1 "$t/systemctl.log")" = "stop gts9p-switch-off.service" ] ||
+	{ echo "FAIL switch-off never: systemctl" >&2; bad=1; }
+says "never again" switch_off=never
+run "" accept-changes;        want "accept-changes" 0 "boot-check: accept"
 
 # An encrypted one, first without a recovery key.  512-byte sectors, as the
 # early boot makes them (cryptsetup by itself may choose larger ones).
@@ -249,7 +282,9 @@ as_run() {
 export BASH_ENV=$t/rc ENV=$t/rc LANG=tr_TR.UTF-8 PYTHONPATH=$t
 OLD_PATH=$PATH
 PATH=$t/libexec:$PATH
-for pair in state:state request-pin:pin cancel:cancel; do
+for pair in state:state request-pin:pin cancel:cancel accept-changes:accept-changes \
+		"switch-off-never:switch-off never" "switch-off-4:switch-off 4" "switch-off-8:switch-off 8" \
+		"switch-off-12:switch-off 12" "switch-off-24:switch-off 24" "switch-off-48:switch-off 48"; do
 	helper helper "something typed" "${pair%:*}"
 	[ "$rc" = 0 ] && [ "$out" = "$(as_run "${pair#*:}" "")" ] || fail "helper ${pair%:*}: $out"
 done
@@ -258,9 +293,9 @@ helper helper "linuxroot" request-encrypt
 helper helper-state "something typed"
 [ "$rc" = 0 ] && [ "$out" = "$(as_run state "")" ] || fail "helper-state: $out"
 # Nothing else gets as far as the command.
-for word in "" status pin encrypt pin-off engine header-backup --help -c "state " "cancel;id" "$t/part"; do
+for word in "" status pin encrypt pin-off engine switch-off switch-off- switch-off-5 "switch-off 8" "switch-off-8 " accept header-backup --help -c "state " "cancel;id" "$t/part"; do
 	helper helper "linuxroot" "$word"
-	want "helper, the word '$word'" 2 "usage: gts9p-encryption-companion state|request-pin|request-encrypt|cancel"
+	want "helper, the word '$word'" 2 "usage: gts9p-encryption-companion state|request-pin|request-encrypt|cancel|accept-changes|switch-off-never|"
 done
 helper helper "linuxroot";                      want "helper, no word" 2 "usage"
 helper helper "linuxroot" state "$t/part";      want "helper, a second word" 2 "usage"
@@ -274,7 +309,7 @@ unset BASH_ENV ENV LANG PYTHONPATH
 # for its place: the helper would not let them through.
 {
 	echo '#!/bin/bash'
-	for knob in GTS9P_STATE GTS9P_ROOT_PART GTS9P_MOUNTED_ROOT; do printf 'export %s=%q\n' $knob "${!knob}"; done
+	for knob in GTS9P_STATE GTS9P_ROOT_PART GTS9P_MOUNTED_ROOT GTS9P_BOOT_CHECK GTS9P_SYSTEMCTL; do printf 'export %s=%q\n' $knob "${!knob}"; done
 	printf 'exec %q "$@"\n' "$tool"
 } > "$t/libexec/command"
 rm -f "$t/state"/*
@@ -292,6 +327,10 @@ gone encrypt-root "helper, another name"
 helper helper "" request-encrypt;               want "helper: encrypt, no name" 1 "not asked for"
 helper helper "linuxroot" request-encrypt;      want "helper: encrypt" 0 "Asked for"; there encrypt-root "helper"
 helper helper "" cancel;                        want "helper: cancel, encrypting" 0 "Taken back: encrypting"
+
+helper helper "" switch-off-12;                 want "helper: switch-off" 0 "after 12 hours"; there switch-off-hours "helper"
+helper helper "" switch-off-never;              want "helper: switch-off never" 0 "stays on"; gone switch-off-hours "helper"
+helper helper "" accept-changes;                want "helper: accept-changes" 0 "boot-check: accept"
 
 # Each program under the action meant for it: the reading one without a
 # question, the other one never without.

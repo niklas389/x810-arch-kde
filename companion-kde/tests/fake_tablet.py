@@ -27,7 +27,7 @@ from galaxy_companion import spen_info, touch_sensitivity, usb_data, wifi_sleep
 from galaxy_companion.fingerprint_state import FingerprintState
 from galaxy_companion.hardware import HardwareState
 
-from galaxy_companion_kde import battery_bridge, dualboot_bridge, encryption_bridge
+from galaxy_companion_kde import battery_bridge, boot_check, dualboot_bridge, encryption_bridge
 from galaxy_companion_kde import fingerprint_bridge
 from galaxy_companion_kde.settings_bridge import SCHEMA
 
@@ -256,8 +256,10 @@ class FakeEncryption:
             "device": "/dev/disk/by-partlabel/linuxroot", "encrypted": "yes", "encrypting": "no",
             "opened": "engine", "sector_size": "512", "key_slots": "2", "recovery_key": "yes",
             "boot_pin": "yes", "header_copy": "current", "request_encrypt": "no",
-            "request_pin": "no", "encrypt_failed": "", "pin_result": ""}
+            "request_pin": "no", "encrypt_failed": "", "pin_result": "", "switch_off": "never"}
         self.values.update(values)
+        # What boot_check.read() gives: None, {} or the results.
+        self.check = None
         self.reads = 0
         # Every request: the program, its word and what it could read.
         self.requests = []
@@ -276,6 +278,16 @@ class FakeEncryption:
             return {"error": self.unreadable}
         return encryption_bridge.parse(self.text())
 
+    def found(self, **results):
+        """The check of this start is done: everything as it should be, but
+        for `results`."""
+        self.check = {"start": "", "result": "ok", "encrypted": self.values["encrypted"],
+                      **dict.fromkeys(("boot", "init_boot", "vendor_boot", "dtbo", "vbmeta",
+                                       "recovery", "header"), "ok"), **results}
+
+    def read_check(self):
+        return self.check
+
     def privileged(self, _parent, argv, done, typed=None):
         self.requests.append((*argv, typed))
         if self.refusal is None:
@@ -283,6 +295,10 @@ class FakeEncryption:
                 self.values.update(request_pin="yes", pin_result="")
             elif argv[1] == "request-encrypt":
                 self.values["request_encrypt"] = "yes"
+            elif argv[1] == "accept-changes":
+                self.found()
+            elif argv[1].startswith("switch-off-"):
+                self.values["switch_off"] = argv[1].removeprefix("switch-off-")
             else:
                 self.values.update(request_pin="no", request_encrypt="no")
         QTimer.singleShot(0, partial(done, self.refusal))
@@ -416,6 +432,7 @@ class FakeTablet:
             (encryption_bridge, "COMMAND", str(self.encryption_command)),
             (encryption_bridge, "STATE_HELPER", str(root / "companion-state")),
             (encryption_bridge, "REQUEST_HELPER", str(root / "companion")),
+            (boot_check, "RESULT", str(root / "boot-check.result")),
             # Not the names whoever runs the tests gave their own fingers.
             (fingerprint_bridge, "names_file", lambda: self.finger_names),
         )

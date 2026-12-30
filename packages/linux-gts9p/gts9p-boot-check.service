@@ -1,0 +1,23 @@
+[Unit]
+Description=Compare the startup software with what is installed
+Documentation=file:///usr/bin/gts9p-boot-check
+# Only on the tablet.
+ConditionPathExists=/dev/disk/by-partlabel/vendor_boot
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# Once per start.
+RemainAfterExit=yes
+ExecStart=/usr/bin/gts9p-boot-check run
+# It waits for a package update to end, half an hour for each image at most.
+TimeoutStartSec=3h
+Nice=19
+IOSchedulingClass=idle
+# Partitions are read and never written: the kernel holds it to that.
+DevicePolicy=closed
+DeviceAllow=block-* r
+ProtectSystem=full
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes

@@ -4,7 +4,7 @@
 #
 #   /usr/lib/gts9p-early-boot/init-ramdisk.cpio   for init_boot: init, busybox
 #   /usr/lib/gts9p-early-boot/vendor/             for vendor_boot: cryptsetup,
-#       the on-screen keyboard unl0kr, udev, the ext4 tools, their libraries
+#       the on-screen keyboard and status screen unl0kr, udev, the ext4 tools, their libraries
 #       and data, gts9p-encrypt-root (a root partition encrypted in place),
 #       and gts9p-weaver-probe for the secure element test of stage 5
 #
@@ -21,7 +21,7 @@
 # build this package again when one of them had an update that matters.
 pkgname=gts9p-early-boot
 pkgver=0.1.0
-pkgrel=22
+pkgrel=24
 pkgdesc="Initial ramdisks of the Galaxy Tab S9+: init, and the tools that open an encrypted root"
 arch=('aarch64')
 url='https://github.com/niklas389/x810-arch-kde'
@@ -76,6 +76,9 @@ build() {
   # opens nothing.
   "$lib/ld-linux-aarch64.so.1" --library-path "$lib" --inhibit-cache \
     "$srcdir/out/vendor/usr/bin/gts9p-weaver-probe" usage 2>&1 | grep -q '^usage: gts9p-weaver-probe'
+  # The keyboard's program is the one with a status screen.
+  "$lib/ld-linux-aarch64.so.1" --library-path "$lib:$lib/systemd" --inhibit-cache \
+    "$srcdir/out/vendor/usr/bin/unl0kr" --help 2>&1 | grep -q -e '--status=DIR'
   for program in cryptsetup dmsetup unl0kr udevadm keyctl; do
     "$lib/ld-linux-aarch64.so.1" --library-path "$lib:$lib/systemd" --inhibit-cache \
       "$srcdir/out/vendor/usr/bin/$program" --version >/dev/null

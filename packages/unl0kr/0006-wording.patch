@@ -1,0 +1,56 @@
+unl0kr: wording
+
+The entry box repeats nothing under a message that already says what is asked for
+(it also named a PIN where the message does not); the question at the power button
+names what its buttons do; some room between the layout's name and its arrow.
+
+diff -ruN b/shared/header.c c/shared/header.c
+--- b/shared/header.c	2026-12-30 23:54:36.992746334 +0100
++++ c/shared/header.c	2026-12-31 00:08:58.220353159 +0100
+@@ -11,7 +11,7 @@
+     config->show_layout_dropdown = true;
+     config->show_shutdown_button = true;
+     config->dropdown_options = "Option 1\nOption 2\nOption 3";
+-    config->dropdown_width = 90;
++    config->dropdown_width = 120; /* room between "us" and the arrow */
+     config->theme_symbol = LV_SYMBOL_SETTINGS;
+     config->keyboard_symbol = LV_SYMBOL_KEYBOARD;
+     config->shutdown_symbol = LV_SYMBOL_POWER;
+diff -ruN b/unl0kr/main.c c/unl0kr/main.c
+--- b/unl0kr/main.c	2026-12-30 23:54:36.993541244 +0100
++++ c/unl0kr/main.c	2026-12-31 00:08:58.220314286 +0100
+@@ -348,7 +348,6 @@
+     lv_obj_set_size(keyboard, show_numpad ? LV_MIN(numpad_height, hor_res) : hor_res, height);
+     lv_obj_set_flag(layout_dropdown, LV_OBJ_FLAG_HIDDEN, show_numpad);
+     lv_label_set_text(numpad_toggle_btn_label, show_numpad ? "Full keyboard" : "Number pad");
+-    lv_textarea_set_placeholder_text(lv_keyboard_get_textarea(keyboard), show_numpad ? "Enter PIN..." : "Enter password...");
+ 
+     content_height_with_kb = content_height_without_kb - height;
+     if (!is_keyboard_hidden) {
+@@ -369,12 +368,12 @@
+ static void shutdown_btn_clicked_cb(lv_event_t *event) {
+     LV_UNUSED(event);
+     lv_obj_t *mbox = lv_msgbox_create(NULL);
+-    lv_msgbox_add_title(mbox, "Shutdown device?");
+-    lv_obj_t *confirm_btn = lv_msgbox_add_footer_button(mbox, "Yes");
++    lv_msgbox_add_title(mbox, "Power off?");
++    lv_obj_t *confirm_btn = lv_msgbox_add_footer_button(mbox, "Power off");
+     lv_obj_add_event_cb(confirm_btn, shutdown_mbox_confirmed_cb, LV_EVENT_CLICKED, NULL);
+-    lv_obj_t *decline_btn = lv_msgbox_add_footer_button(mbox, "No");
++    lv_obj_t *decline_btn = lv_msgbox_add_footer_button(mbox, "Cancel");
+     lv_obj_add_event_cb(decline_btn, shutdown_mbox_declined_cb, LV_EVENT_CLICKED, NULL);
+-    lv_obj_set_size(mbox, 400, LV_SIZE_CONTENT);
++    lv_obj_set_size(mbox, 480, LV_SIZE_CONTENT);
+     lv_obj_center(mbox);
+ }
+ 
+@@ -644,7 +643,8 @@
+     lv_textarea_set_password_mode(textarea, conf_opts.textarea.obscured);
+     is_password_obscured = conf_opts.textarea.obscured;
+     lv_textarea_set_password_bullet(textarea, conf_opts.textarea.bullet);
+-    lv_textarea_set_placeholder_text(textarea, "Enter password...");
++    if (!cli_opts.message) /* a message says by itself what is asked for */
++        lv_textarea_set_placeholder_text(textarea, "Enter password...");
+     lv_obj_add_event_cb(textarea, textarea_ready_cb, LV_EVENT_READY, NULL);
+     lv_obj_set_flex_grow(textarea, 1);
+     lv_obj_add_state(textarea, LV_STATE_FOCUSED);

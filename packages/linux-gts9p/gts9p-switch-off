@@ -1,0 +1,310 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Switches the tablet off when it was locked or asleep for some hours.
+
+While the tablet runs or sleeps, the key of the encrypted root is in memory;
+switched off, it is not.  "gts9p-encryption switch-off HOURS" writes the
+setting and starts this service (gts9p-switch-off.service); without a setting
+it does not run.
+
+The time runs while every graphical session is locked, or while there is only
+the login screen, awake or asleep.  An unlocked session stops it and sets it
+back; so does a login on a text console, which has no lock.  Remote logins do
+not count: whoever has the tablet in hand is not the one at the other end.
+
+The clock is CLOCK_BOOTTIME, which goes on in sleep and is never set.  The
+wall clock may jump by months here, until the system has corrected it.  The
+alarm is a timer of the same clock that wakes the tablet from sleep.
+
+Before switching off everything is asked again.  Not while pacman works or
+while a program of the system holds logind's "shutdown" (rewriting the
+encrypted root does): then it is tried again.  A tablet that this alarm woke
+and that stays on goes back to sleep.
+"""
+import os
+import subprocess
+import sys
+import time
+
+SETTING = "/var/lib/gts9p-arch/switch-off-hours"
+PACMAN_LOCK = "/var/lib/pacman/db.lck"
+HOURS = (4, 8, 12, 24, 48)
+# From linux/time.h; Python has no name for it.
+CLOCK_BOOTTIME_ALARM = 9
+
+# After the alarm, before the decision: an unlock at the same moment is heard.
+SETTLE_SECONDS = 5
+# Something is in the way: a few tries a minute apart, awake, then seldom.
+RETRY_SECONDS = 60
+RETRIES = 5
+LATER_SECONDS = 900
+
+
+def read_setting(path=SETTING):
+    """The hours, or None when the file does not hold one of the choices."""
+    try:
+        with open(path, encoding="ascii") as file:
+            text = file.read(16)
+        return next((hours for hours in HOURS if text == f"{hours}\n"), None)
+    except (OSError, ValueError):
+        return None
+
+
+def all_locked(sessions):
+    """Whether nobody is at the tablet: `sessions` are the properties of
+    logind's sessions.  The login screen's own session is no user's."""
+    for session in sessions:
+        if (not session["Class"].startswith("user") or session["State"] == "closing"
+                or session["Remote"]):
+            continue
+        # "unspecified" is a session without a screen (cron, su).
+        if session["Type"] != "unspecified" and not session["LockedHint"]:
+            return False
+    return True
+
+
+def held_open(path, proc="/proc"):
+    """Whether a process has the file open, as pacman has its lock file for as
+    long as it works.  One that nobody holds is left over from a crash, and
+    would keep the tablet on for ever."""
+    try:
+        wanted = os.stat(path)
+    except OSError:
+        return False
+    for process in os.listdir(proc):
+        if not process.isdigit():
+            continue
+        try:
+            files = os.listdir(f"{proc}/{process}/fd")
+        except OSError:
+            continue
+        for file in files:
+            try:
+                found = os.stat(f"{proc}/{process}/fd/{file}")
+            except OSError:
+                continue
+            if (found.st_dev, found.st_ino) == (wanted.st_dev, wanted.st_ino):
+                return True
+    return False
+
+
+class SwitchOff:
+    """The rules.  `tablet` does what touches the system:
+        now()            seconds of CLOCK_BOOTTIME
+        alarm(when)      calls due() then, from sleep too; None: no alarm
+        locked()         all_locked() of the sessions now; None: not known
+        in_the_way()     why it cannot be switched off now, or ""
+        power_off()      whether that was accepted
+        sleep()
+        log(text)
+    """
+
+    def __init__(self, tablet, hours):
+        self.tablet = tablet
+        self.seconds = hours * 3600
+        self.locked_since = None
+        self.alarm_at = None
+        # The alarm that ends the hours came; the next one decides.
+        self.settling = False
+        self.tries = 0
+        self.asleep = False
+        self.slept_at = self.woke_at = float("-inf")
+        # This alarm ended a sleep: the tablet goes back to it.
+        self.woken_here = False
+
+    def _alarm(self, when):
+        self.alarm_at = when
+        self.tablet.alarm(when)
+
+    def _start_over(self, locked):
+        self.settling, self.tries, self.woken_here = False, 0, False
+        self.locked_since = self.tablet.now() if locked else None
+        self._alarm(self.locked_since + self.seconds if locked else None)
+
+    def sessions_changed(self):
+        """A session came, went, or changed; also called once at the start."""
+        locked = self.tablet.locked()
+        if locked is None:
+            # Not known: asked again soon, and nothing is decided before.
+            if self.locked_since is None:
+                self._alarm(self.tablet.now() + RETRY_SECONDS)
+        elif not locked:
+            self._start_over(False)
+        elif self.locked_since is None:
+            self._start_over(True)
+
+    def unlocked(self):
+        """A session was unlocked, whatever it is by now."""
+        self._start_over(False)
+
+    def sleep_changed(self, asleep):
+        """logind: about to sleep, or awake again."""
+        self.asleep = asleep
+        if asleep:
+            self.slept_at = self.tablet.now()
+            self.woken_here = False
+        else:
+            self.woke_at = self.tablet.now()
+
+    def due(self):
+        """The alarm went off."""
+        now = self.tablet.now()
+        if self.asleep:
+            # Still on the way out of the sleep, or into it: a moment later.
+            self.woken_here = True
+            self._alarm(now + SETTLE_SECONDS)
+            return
+        if self.alarm_at is not None and self.slept_at <= self.alarm_at <= self.woke_at:
+            self.woken_here = True
+        if self.locked_since is None:
+            self.sessions_changed()
+        elif now < self.locked_since + self.seconds:
+            self._alarm(self.locked_since + self.seconds)
+        elif not self.settling:
+            self.settling = True
+            self._alarm(now + SETTLE_SECONDS)
+        else:
+            self._decide(now)
+
+    def _decide(self, now):
+        locked = self.tablet.locked()
+        if locked is False:
+            self._start_over(False)
+            return
+        reason = "logind does not answer" if locked is None else self.tablet.in_the_way()
+        if not reason:
+            self.tablet.log(f"locked or asleep for {(now - self.locked_since) / 3600:.1f} hours: "
+                            "switching off")
+            if self.tablet.power_off():
+                # Should it not happen after all, it is tried again.
+                self._alarm(now + LATER_SECONDS)
+                return
+            reason = "systemctl poweroff failed"
+        self.tries += 1
+        if self.tries <= RETRIES:
+            self._alarm(now + RETRY_SECONDS)
+            return
+        self.tablet.log(f"not switched off, tried again later: {reason}")
+        self.tries = 0
+        self._alarm(now + LATER_SECONDS)
+        if self.woken_here:
+            self.woken_here = False
+            self.tablet.sleep()
+
+
+class Tablet:
+    """The system's side: logind over D-Bus, a timerfd, systemctl."""
+
+    LOGIND = "org.freedesktop.login1"
+
+    def __init__(self):
+        from gi.repository import Gio, GLib
+        self.gio, self.glib = Gio, GLib
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        self.timer = os.timerfd_create(CLOCK_BOOTTIME_ALARM, flags=os.TFD_CLOEXEC | os.TFD_NONBLOCK)
+        self.rules = None
+
+    def run(self, hours):
+        self.rules = SwitchOff(self, hours)
+        flags = self.gio.DBusSignalFlags.NONE
+        manager = f"{self.LOGIND}.Manager"
+        for signal in ("SessionNew", "SessionRemoved"):
+            self.bus.signal_subscribe(self.LOGIND, manager, signal, None, None, flags,
+                                      lambda *_: self.rules.sessions_changed())
+        self.bus.signal_subscribe(self.LOGIND, manager, "PrepareForSleep", None, None, flags,
+                                  lambda *signal: self.rules.sleep_changed(signal[5].unpack()[0]))
+        # Every session's changes; only its lock and its end matter.
+        self.bus.signal_subscribe(
+            self.LOGIND, "org.freedesktop.DBus.Properties", "PropertiesChanged", None,
+            f"{self.LOGIND}.Session", flags, self._session_changed)
+        self.glib.unix_fd_add_full(self.glib.PRIORITY_DEFAULT, self.timer,
+                                   self.glib.IOCondition.IN, self._timer_fired)
+        self.rules.sessions_changed()
+        self.glib.MainLoop().run()
+
+    def _session_changed(self, *signal):
+        _interface, changed, invalidated = signal[5].unpack()
+        if {"LockedHint", "State"} & {*changed, *invalidated}:
+            # What it says now, not what it is by the time it is asked: an
+            # unlock that a new lock follows at once counts.
+            if changed.get("LockedHint") is False:
+                self.rules.unlocked()
+            self.rules.sessions_changed()
+
+    def _timer_fired(self, *_arguments):
+        try:
+            os.read(self.timer, 8)
+        except BlockingIOError:
+            return True  # set anew in the meantime
+        self.rules.due()
+        return True
+
+    def _call(self, path, interface, method, *arguments):
+        variant = self.glib.Variant(*arguments) if arguments else None
+        return self.bus.call_sync(self.LOGIND, path, interface, method, variant, None,
+                                  self.gio.DBusCallFlags.NONE, 10000, None).unpack()
+
+    def now(self):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+    def alarm(self, when):
+        # 0 turns the timer off.
+        os.timerfd_settime(self.timer, flags=os.TFD_TIMER_ABSTIME, initial=when or 0)
+
+    def locked(self):
+        manager = "/org/freedesktop/login1", f"{self.LOGIND}.Manager"
+        sessions = []
+        try:
+            for *_rest, path in self._call(*manager, "ListSessions")[0]:
+                try:
+                    sessions += self._call(path, "org.freedesktop.DBus.Properties", "GetAll",
+                                           "(s)", (f"{self.LOGIND}.Session",))
+                except self.glib.Error as error:
+                    # That session ended just now.
+                    if not any(name in error.message for name in
+                               ("UnknownObject", "UnknownMethod", "NoSuchSession")):
+                        raise
+            return all_locked(sessions)
+        except (self.glib.Error, KeyError) as error:
+            self.log(f"the sessions cannot be read: {error}")
+            return None
+
+    def in_the_way(self):
+        if held_open(PACMAN_LOCK):
+            return "pacman is working"
+        try:
+            inhibitors = self._call("/org/freedesktop/login1", f"{self.LOGIND}.Manager",
+                                    "ListInhibitors")[0]
+        except self.glib.Error as error:
+            return f"logind does not answer: {error.message}"
+        for what, who, _why, mode, uid, _pid in inhibitors:
+            # Only the system's own: a program of the session could keep the
+            # tablet on for ever.
+            if uid == 0 and mode == "block" and "shutdown" in what.split(":"):
+                return f"{who} must not be interrupted"
+        return ""
+
+    def power_off(self):
+        return subprocess.run(["systemctl", "poweroff"], check=False).returncode == 0
+
+    def sleep(self):
+        subprocess.run(["systemctl", "suspend"], check=False)
+
+    def log(self, text):
+        print(text, flush=True)
+
+
+def main():
+    hours = read_setting()
+    if hours is None:
+        print(f"{SETTING} does not hold one of the choices; choose again "
+              "(gts9p-encryption switch-off)", file=sys.stderr)
+        return 78  # EX_CONFIG: not started again
+    tablet = Tablet()
+    tablet.log(f"switching off after {hours} hours locked or asleep")
+    tablet.run(hours)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

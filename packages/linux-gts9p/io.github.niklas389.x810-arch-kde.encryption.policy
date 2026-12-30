@@ -25,10 +25,12 @@
        every time (no "keep").  A finger is enough where polkit takes one: a
        request opens nothing and changes no key by itself.  What comes of it
        is typed at the tablet at that start, a new PIN only after the tablet
-       was opened as usual. -->
+       was opened as usual.  The same program accepts what the check at the
+       start found changed, and sets when a locked tablet switches off: both
+       weaken a protection, so they ask every time too. -->
   <action id="io.github.niklas389.x810-arch-kde.encryption-request">
-    <description>Ask the next start to encrypt the tablet or to set a boot PIN</description>
-    <message>Authentication is required to change what the next start does about the encryption</message>
+    <description>Change the tablet's encryption and security settings</description>
+    <message>Authentication is required to change the tablet's encryption and security settings</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

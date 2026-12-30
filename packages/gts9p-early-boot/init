@@ -84,6 +84,17 @@
 # that wait runs down only while the tablet is on.  See switch_off for what
 # each prompt leaves behind.  The self-test's prompts never switch off.
 #
+# What goes on between the prompts is shown in the prompt's own look, by the
+# keyboard's program in another mode ("unl0kr --status": a title, a line, a
+# bar).  The same is written to the console as text, which nobody sees while
+# that program holds the console in graphics mode; if it is missing, ends or
+# hangs, the console goes back to text and all is as without it.  Nothing here
+# ever waits for it without an end, and no key is given to it (see status).
+#
+# A root that is not encrypted is said on that screen for up to three seconds
+# before the system starts (plain_notice; gts9p.plain-notice=off on the kernel
+# command line: not).
+#
 # On failure it says why on the screen and the kernel log, then exits: init
 # exiting panics the kernel, and panic=10 on the command line reboots.
 
@@ -98,21 +109,136 @@ log() {
 	echo "gts9p-initramfs: $*" > /dev/kmsg
 }
 
-say() {
-	log "$*"
-	echo "gts9p-initramfs: $*" > /dev/tty0 2>/dev/null
+# Hundredths of a second since the kernel started.
+ticks() {
+	local up
+	read -r up _ < /proc/uptime
+	echo $((${up%.*} * 100 + 1${up#*.} - 100))
 }
 
 fail() {
-	say "$*"
-	say "rebooting in 10 seconds"
+	log "$*"
+	log "rebooting in 10 seconds"
+	status_runs || status_start
+	status text "Your tablet couldn't start" "It will restart in 10 seconds. Details: $*."
+	if [ -n "$status_pid" ]; then
+		status_seen 300 || status_drop "it does not show the last words"
+	fi
 	exit 1
 }
 
-# Text on the panel, for the minutes in which no keyboard is shown.
-show() {
-	log "$*"
-	echo "  $*" > /dev/tty0 2>/dev/null
+# ---- The status screen ----
+#
+# "unl0kr --status=DIR" shows what the file DIR/state says and puts that
+# file's first line into DIR/shown when it has done so.  The file is replaced
+# as a whole, so writing it takes no time whatever that program does.  From
+# its start to its end the program holds the console in graphics mode, also
+# while the keyboard has the screen ("hide"): so there is no console text
+# between the two.  It puts the console back when it ends, watches itself for
+# hanging, and what it cannot do itself (killed) is done by status_drop.
+#
+# What is written there is written here in this file, but for times, counts
+# and an error's words: never what somebody typed, nor anything made of it.
+#
+# What the owner reads (here and on the keyboard) says what happens and what
+# to do, in words that need no knowledge of what is behind it.  The kernel log
+# has its own words, which name the parts; tests and health checks read those.
+status_dir=/tmp/status
+status_pid=
+status_word=0
+status_off=	# not empty: it failed at this start and is not started again
+
+#   status_put WHAT TITLE TEXT   (WHAT: hide, text, busy, "wait SECONDS",
+#                                 "progress PERMILLE SECONDS_LEFT")
+status_put() {
+	status_word=$((status_word + 1))
+	printf '%s\n' "$status_word" "$1" "${2:-}" "${3:-}" > "$status_dir/state.new" &&
+		mv -f "$status_dir/state.new" "$status_dir/state"
+} 2>/dev/null
+
+status_start() {
+	[ -z "$status_pid" ] || return 0
+	[ -z "$status_off" ] && [ -x /usr/bin/unl0kr ] || return 1
+	rm -rf "$status_dir"
+	mkdir -m 700 "$status_dir" && status_put hide || return 1
+	unl0kr --status="$status_dir" < /dev/null > /dev/null 2>/dev/kmsg &
+	status_pid=$!
+}
+
+# Whether it runs (ended and not yet waited for does not count).
+status_runs() {
+	[ -n "$status_pid" ] && [ -d "/proc/$status_pid" ] &&
+		! grep -q '^State:[[:space:]]*Z' "/proc/$status_pid/status" 2>/dev/null
+}
+
+# The console's text takes the screen, for the rest of this start.
+#   status_drop WHY
+status_drop() {
+	[ -n "$status_pid" ] || return 0
+	log "no status screen: $1; the console's text in its place"
+	! status_runs || kill -9 "$status_pid" 2>/dev/null
+	status_pid=
+	status_off=yes
+	timeout -s KILL 2 unl0kr --console-text < /dev/null > /dev/null 2>&1
+}
+
+#   status WHAT TITLE TEXT   (see status_put)
+status() {
+	# The console's copy.  The countdown and the progress have lines of their own.
+	case "$1" in
+		hide|"wait "*|"progress "*) ;;
+		*) printf '\n  %s\n  %s\n' "$2" "$3" > /dev/tty0 ;;
+	esac 2>/dev/null
+	[ -n "$status_pid" ] || return 0
+	if ! status_runs; then
+		status_drop "it has ended"
+		return 0
+	fi
+	status_put "$@"
+}
+
+# Whether the last state is on the screen, waited for that many hundredths
+# of a second at most.
+#   status_seen HUNDREDTHS
+status_seen() {
+	local end=$(($(ticks) + $1)) word
+	while :; do
+		word=
+		read -r word 2>/dev/null < "$status_dir/shown"
+		[ "$word" != "$status_word" ] || return 0
+		status_runs && [ "$(ticks)" -lt $end ] || return 1
+		sleep 0.02
+	done 2>/dev/null
+}
+
+# Another program is about to draw: only when this one has stopped.
+status_hide() {
+	status hide
+	[ -n "$status_pid" ] || return 0
+	status_seen 200 || status_drop "it does not answer"
+}
+
+# Before the system starts.  The console is emptied first: it comes back in
+# text mode, and what the picture stood for would be drawn.
+status_end() {
+	local end
+	[ -n "$status_pid" ] || return 0
+	if ! status_runs; then
+		status_drop "it has ended"
+		return 0
+	fi
+	status_seen 30
+	printf '\033[H\033[2J\033[3J' > /dev/tty0 2>/dev/null
+	kill "$status_pid" 2>/dev/null
+	end=$(($(ticks) + 100))
+	while status_runs && [ "$(ticks)" -lt $end ]; do
+		sleep 0.02
+	done
+	if status_runs; then
+		status_drop "it does not end"
+	else
+		status_pid=
+	fi
 }
 
 root=
@@ -120,12 +246,14 @@ fstype=ext4
 crypt=PARTLABEL=linuxroot
 inline=auto
 idle_seconds=300
+plain_said=on
 for arg in $(cat /proc/cmdline); do
 	case "$arg" in
 		root=*) root=${arg#root=} ;;
 		rootfstype=*) fstype=${arg#rootfstype=} ;;
 		gts9p.cryptroot=*) crypt=${arg#gts9p.cryptroot=} ;;
 		gts9p.inline=*) inline=${arg#gts9p.inline=} ;;
+		gts9p.plain-notice=*) plain_said=${arg#gts9p.plain-notice=} ;;
 		gts9p.idle=*) idle_seconds=${arg#gts9p.idle=} ;;
 	esac
 done
@@ -295,6 +423,7 @@ ask() {
 		# is not held against anybody; the first one after it is.
 		counts=yes
 		! element_waits || counts=
+		status_hide
 		keyboard "$1" "$kind" "$idle"
 		rc=$?
 		[ $rc != 0 ] && [ -z "$pass" ] || return 0
@@ -325,8 +454,8 @@ ask() {
 #   as its result.  The root is open at that point, with nobody there.
 # The session with the secure element is closed.
 switch_off() {
-	show ""
-	show "No input for $(span "$idle_seconds"). Switching off."
+	log "No input for $(span "$idle_seconds"). Switching off."
+	status text "Powering off" "No activity for $(span "$idle_seconds")."
 	element_stop
 	pause 5
 	sync
@@ -506,18 +635,18 @@ grow_root() {
 
 # A new passphrase, typed twice alike, in $pass.  Fails on an empty answer.
 ask_new() {
-	local first message="Encrypt this tablet: choose a passphrase (leave empty for not now)"
+	local first message="Choose a passphrase to encrypt your tablet, at least 8 characters long. To skip, leave this empty."
 	while :; do
 		ask "$message"
 		[ -n "$pass" ] || return 1
 		if [ ${#pass} -lt 8 ]; then
-			message="At least 8 characters. Choose a passphrase (leave empty for not now)"
+			message="That's too short. Use at least 8 characters, or leave this empty to skip."
 			continue
 		fi
 		first=$pass
-		ask "Enter the same passphrase once more"
+		ask "Enter the passphrase again to confirm"
 		[ "$pass" = "$first" ] && return 0
-		message="The two were not the same. Choose a passphrase (leave empty for not now)"
+		message="The passphrases didn't match. Choose a passphrase, or leave this empty to skip."
 	done
 }
 
@@ -638,13 +767,6 @@ hex_bytes() {
 	printf "$(printf %s "$1" | sed 's/../\\x&/g')"
 }
 
-# Hundredths of a second since the kernel started.
-ticks() {
-	local up
-	read -r up _ < /proc/uptime
-	echo $((${up%.*} * 100 + 1${up#*.} - 100))
-}
-
 # A notice is left on the screen for that many seconds.  Not by one sleep:
 # this is the process that every orphan's end is reported to, and such a
 # report cuts a sleep short (seen: the 5 seconds were under one).
@@ -729,6 +851,12 @@ element_start() {
 	return 1
 }
 
+# The wait on the status screen, which counts it down by itself in between.
+status_wait() {
+	echo "  Time left: $(span "$1")" > /dev/tty0 2>/dev/null
+	status "wait $1" "Too many failed attempts" "Your entry will be checked when the time is up. Keep the tablet on."
+}
+
 # Reads the tool's lines up to "ready".  A wait is shown as it runs down.
 element_ready() {
 	local word number before
@@ -743,8 +871,10 @@ element_ready() {
 			wait)
 				pin_wait=$number
 				# Lines that had been waiting to be read are old news.
-				[ $(($(ticks) - before)) -lt 50 ] ||
-					show "The next try is taken in $(span "$number")." ;;
+				[ $(($(ticks) - before)) -lt 50 ] || {
+					log "The next try is taken in $(span "$number")."
+					status_wait "$number"
+				} ;;
 			*)
 				log "the Weaver tool said: $word $number"
 				return 1 ;;
@@ -783,10 +913,12 @@ pin_try() {
 	local word count seconds
 	if [ "$element_state" != ready ]; then
 		if [ "$pin_wait" != 0 ]; then
-			show ""
-			show "The next try has to wait, up to $(span "$pin_wait")."
+			log "The next try has to wait, up to $(span "$pin_wait")."
+			printf '\n  %s\n' "Too many failed attempts. Your entry will be checked when the time is up." > /dev/tty0 2>/dev/null
+			status_wait "$pin_wait"
 		fi
 		element_ready || return 2
+		status busy "Unlocking" "This may take a few seconds."
 	fi
 	echo "$1" >&3 || return 2
 	read -t 60 -r word count seconds <&4 || return 2
@@ -797,13 +929,9 @@ pin_try() {
 		wrong|throttled)
 			element_state=waiting
 			pin_wait=${seconds:-0}
-			if [ "$word" = wrong ]; then
-				pin_note="Wrong, $count in a row."
-			else
-				pin_note="The secure element did not take that."
-			fi
+			pin_note="Incorrect. Try again."
 			[ "$pin_wait" = 0 ] ||
-				pin_note="$pin_note The next one is taken in $(span "$pin_wait")."
+				pin_note="Too many failed attempts. Try again in $(span "$pin_wait")."
 			return 1 ;;
 	esac
 	log "the Weaver tool said: $word $count $seconds"
@@ -888,16 +1016,16 @@ recovery_there() {
 resumed=
 unlock() {
 	local device=$1 name=$2 tries=$3 asked=0 prompt recovery_prompt message typed key refused= pin=
-	local rc again
+	local rc again wrong="Incorrect. Try again."
 	shift 3
 	unlocked_by=
 	# What the prompt says before the volume is open names no kind of key
 	# (owner, 2026-12-30): whoever picks the tablet up is not told that a
 	# PIN would do.  Only a fault says which key is left.
-	prompt="Enter passphrase"
-	[ "$asked_for" = "this tablet" ] || prompt="Enter passphrase for $asked_for"
-	recovery_prompt="Enter the recovery key"
-	[ "$asked_for" = "this tablet" ] || recovery_prompt="Enter the recovery key of $asked_for"
+	prompt="Enter your passphrase"
+	[ "$asked_for" = "this tablet" ] || prompt="Enter the passphrase for $asked_for"
+	recovery_prompt="Enter your recovery key."
+	[ "$asked_for" = "this tablet" ] || recovery_prompt="Enter the recovery key for $asked_for."
 	message=$prompt
 	if pin_token "$device" && [ "$pin_slot" != "$pin_for" ]; then
 		log "$device has a PIN in the secure element's slot $pin_slot, which is not this volume's ($pin_for): not asked for by PIN"
@@ -906,25 +1034,26 @@ unlock() {
 		if element_start "$pin_slot"; then
 			pin=yes
 			[ "$pin_wait" = 0 ] ||
-				message="The next try is taken in $(span "$pin_wait"). $prompt"
+				message="Too many failed attempts. Try again in $(span "$pin_wait")."
 			log "$device has a PIN; the secure element answers (slot $pin_slot, wait $pin_wait s)"
 		else
 			prompt=$recovery_prompt
-			message="The secure element does not answer. $prompt"
+			message="The security chip isn't responding. $prompt"
+			wrong="Incorrect. $prompt"
 			log "$device has a PIN, but the secure element does not answer"
 		fi
 	fi
 	while [ "$tries" = 0 ] || [ $asked -lt "$tries" ]; do
 		asked=$((asked + 1))
 		ask "$message" ${pin:+pin}
-		message="That did not open it. $prompt"
+		message=$wrong
 		typed=$pass
 		pass=
 		[ -n "$typed" ] || continue
 		# The keyboard is gone from the screen now, and checking a key
 		# takes seconds: say that something happens.
-		show ""
-		show "Checking. This takes a few seconds."
+		log "Checking. This takes a few seconds."
+		status busy "Unlocking" "This may take a few seconds."
 		if [ -n "$pin" ]; then
 			case "$typed" in
 			*[!0-9]*) ;;
@@ -939,11 +1068,12 @@ unlock() {
 					element_stop
 					pin=
 					prompt=$recovery_prompt
-					message="That cannot be used at this start. $prompt"
+					message="Something went wrong. $prompt"
+					wrong="Incorrect. $prompt"
 					continue
 				fi
 				if [ "$key" = "$refused" ]; then
-					message="That one was refused just now. $prompt"
+					message="You already tried that. Enter something else."
 					continue
 				fi
 				# If the element stops answering, it is asked once more
@@ -973,16 +1103,18 @@ unlock() {
 					pin=
 					rm -f "$pin_dir/secret"
 					prompt=$recovery_prompt
-					message="That was right, but does not open it. $prompt" ;;
+					message="Your tablet couldn't be unlocked this way. $prompt"
+					wrong="Incorrect. $prompt" ;;
 				1)
 					refused=$key
-					message="$pin_note $prompt" ;;
+					message=$pin_note ;;
 				*)
 					log "the secure element stopped answering"
 					element_stop
 					pin=
 					prompt=$recovery_prompt
-					message="The secure element stopped answering. $prompt" ;;
+					message="The security chip stopped responding. $prompt"
+					wrong="Incorrect. $prompt" ;;
 				esac
 				key=
 				continue ;;
@@ -993,12 +1125,12 @@ unlock() {
 			[ -n "$pass" ] || continue
 			if [ "$name" = root ] &&
 					cryptsetup luksDump "$device" 2>/dev/null | grep -q online-reencrypt; then
-				show ""
-				show "Encrypting this tablet was interrupted and goes on now."
-				show "Do not switch it off."
-				show ""
+				log "Encrypting this tablet was interrupted and goes on now."
+				log "Do not switch it off."
+				enc_text="Encryption was interrupted and is now continuing. Keep the tablet on and plugged in."
+				status busy "Encrypting your tablet" "$enc_text"
 				enc_seen=$(grep -c '' "$encrypt_log" 2>/dev/null)
-				printf %s "$pass" | gts9p-encrypt-root resume "$device" > /dev/tty0 2>> "$encrypt_log"
+				encrypt_run resume "$device" "$enc_text"
 				enc_rc=$?
 				# What it said goes to the kernel log too: the screen is gone
 				# with the next start.
@@ -1010,7 +1142,7 @@ unlock() {
 					*)
 						# Also a header whose record of an encryption is not
 						# cryptsetup's own: somebody else may have written it.
-						fail "the encryption of $device could not be finished; see docs/ENCRYPTION-PLAN.md" ;;
+						fail "the encryption of $device could not be finished" ;;
 				esac
 			fi
 			if open_volume "$device" "$name" "$@"; then
@@ -1073,32 +1205,32 @@ date_pin() {
 
 # A new PIN, typed twice alike, in $pass.  Fails on an empty answer.
 ask_new_pin() {
-	local first again="(leave empty for not now)"
-	local message="Choose a PIN for $asked_for: 6 digits or more, better 8 $again"
+	local first again="To skip, leave this empty."
+	local message="Choose a PIN for $asked_for with at least 6 digits. 8 or more is safer. $again"
 	while :; do
 		ask "$message" pin
 		[ -n "$pass" ] || return 1
 		case "$pass" in
 			*[!0-9]*)
-				message="Digits only. Choose a PIN $again"
+				message="A PIN can only contain digits. Choose a PIN. $again"
 				continue ;;
 		esac
 		if [ ${#pass} -lt 6 ] || [ ${#pass} -gt 32 ]; then
-			message="6 digits or more. Choose a PIN $again"
+			message="A PIN must have 6 to 32 digits. Choose a PIN. $again"
 			continue
 		fi
 		if weak_pin "$pass"; then
-			message="That one is among the first guesses. Choose another PIN $again"
+			message="That PIN is too easy to guess. Choose another one. $again"
 			continue
 		fi
 		if date_pin "$pass"; then
-			message="That one reads as a date, an early guess. Choose another PIN $again"
+			message="Dates are easy to guess. Choose another PIN. $again"
 			continue
 		fi
 		first=$pass
-		ask "Enter the same PIN once more" pin
+		ask "Enter the PIN again to confirm" pin
 		[ "$pass" = "$first" ] && return 0
-		message="The two were not the same. Choose a PIN $again"
+		message="The PINs didn't match. Choose a PIN. $again"
 	done
 }
 
@@ -1123,6 +1255,21 @@ pin_old_kill() {
 			printf %s "$pin_auth" | cryptsetup luksKillSlot --batch-mode --key-file=- "$1" "$2" 2>/dev/kmsg ;;
 		pin)
 			cryptsetup luksRemoveKey --batch-mode --key-file "$pin_dir/secret" "$1" 2>/dev/kmsg ;;
+	esac
+}
+
+# What the owner reads of a $pin_result that is not "set"; the log and the
+# request's result have the words of set_pin itself.
+pin_failure() {
+	case "$1" in
+		*"no PIN was given"*) echo "You didn't choose a PIN." ;;
+		*"no recovery key"*) echo "Create a recovery key first, then try again." ;;
+		*"still being encrypted"*) echo "Your tablet is still being encrypted. Try again later." ;;
+		*"from before is gone too"*|*"header did not take"*)
+			echo "The new PIN couldn't be saved, and any earlier PIN no longer works. Use your passphrase or recovery key to unlock." ;;
+		*"wait after wrong PINs"*) echo "Earlier failed attempts still delay this step. Nothing was changed. Try again later." ;;
+		*"did not take it"*) echo "The security chip didn't accept the new PIN. Nothing was changed." ;;
+		*) echo "Something went wrong. Nothing was changed." ;;
 	esac
 }
 
@@ -1173,6 +1320,7 @@ set_pin() {
 		pin_result="not set: no PIN was given"
 		return 1
 	fi
+	status busy "Setting your PIN" "This may take a few seconds."
 	mkdir -p "$pin_dir" && chmod 700 "$pin_dir"
 	salt=$(head -c 16 /dev/random | od -An -v -tx1 | tr -d ' \n')
 	key=$(pin_key "$pass" "$salt" "$pin_new_t" "$pin_new_m" "$pin_new_p")
@@ -1214,8 +1362,7 @@ set_pin() {
 		pin_result="not set: no key slot could be added to the volume"
 		return 1
 	fi
-	show ""
-	show "Storing the PIN in the secure element."
+	log "Storing the PIN in the secure element."
 	rc=1
 	: > "$pin_dir/set.log"
 	if firmware=$(gts9p-element up 2>/dev/kmsg); then
@@ -1232,8 +1379,12 @@ set_pin() {
 			while kill -0 "$tool" 2>/dev/null; do
 				if [ -z "$told" ]; then
 					told=$(sed -n 's/^WAIT: after [0-9]* s the wait is \([1-9][0-9]*\)$/\1/p' "$pin_dir/set.log" | head -n 1)
-					[ -z "$told" ] ||
-						show "After wrong PINs the secure element makes us wait first: $(span $(((told + 999) / 1000))). Keep the tablet on."
+					[ -z "$told" ] || {
+						log "After wrong PINs the secure element makes us wait first: $(span $(((told + 999) / 1000))). Keep the tablet on."
+						printf '\n  %s\n  %s\n' "Earlier failed attempts delay this step. Keep the tablet on." \
+							"Time left: $(span $(((told + 999) / 1000)))" > /dev/tty0 2>/dev/null
+						status "wait $(((told + 999) / 1000))" "Setting your PIN" "Earlier failed attempts delay this step. Keep the tablet on."
+					}
 				fi
 				sleep 1
 			done
@@ -1281,6 +1432,95 @@ set_pin() {
 
 encrypt_log=/run/gts9p-encrypt-root.log
 
+# gts9p-encrypt-root with $pass, its progress on the screen.  What it says goes
+# to a file in memory and is read from there by a process of its own: whatever
+# becomes of a screen, the encryption goes on.
+#   encrypt_run encrypt|resume DEVICE TEXT
+encrypt_said=/tmp/gts9p-encrypt-root.said
+encrypt_run() {
+	local follower rc end
+	rm -f "$encrypt_said.end"
+	: > "$encrypt_said"
+	encrypt_follow "$3" < "$encrypt_said" > /dev/null 2>&1 &
+	follower=$!
+	printf %s "$pass" | gts9p-encrypt-root "$1" "$2" > "$encrypt_said" 2>> "$encrypt_log"
+	rc=$?
+	: > "$encrypt_said.end"
+	end=$(($(ticks) + 300))
+	while [ -d "/proc/$follower" ] && [ "$(ticks)" -lt $end ] &&
+			! grep -q '^State:[[:space:]]*Z' "/proc/$follower/status" 2>/dev/null; do
+		sleep 0.1
+	done
+	kill -9 "$follower" 2>/dev/null
+	rm -f "$encrypt_said" "$encrypt_said.end"
+	# The follower counted the states it wrote in a copy of this shell.
+	status_word=$((status_word + 1000000))
+	return $rc
+}
+
+# Reads the lines as they come: cryptsetup's progress (one JSON object a line)
+# in words and as a bar, every other line as it is.
+#   encrypt_follow TEXT
+encrypt_follow() {
+	local line part= last= title="Encrypting your tablet"
+	while :; do
+		if ! IFS= read -r line; then
+			# The end so far, maybe in the middle of a line.
+			part=$part$line
+			[ -z "$last" ] || return 0
+			[ ! -e "$encrypt_said.end" ] || last=yes
+			[ -n "$last" ] || sleep 0.5
+			continue
+		fi
+		line=$part$line
+		part=
+		if progress_fields "$line"; then
+			echo "  $((permille / 10))% complete, $(span "$seconds_left") left" > /dev/tty0
+			status "progress $permille $seconds_left" "$title" "$1"
+			continue
+		fi
+		printf '%s\n' "$line" > /dev/tty0
+		case "$line" in
+			"checking the file system"*) status busy "$title" "Checking the storage first. $1" ;;
+			"making room"*|"encrypting "*|"putting the interrupted step right"*) status busy "$title" "$1" ;;
+		esac
+	done
+}
+
+# Sets permille and seconds_left from a line of cryptsetup --progress-json;
+# fails if it is not one.
+progress_fields() {
+	local at all eta
+	at=$(printf %s "$1" | sed -n 's/^{.*"device_bytes":"\([0-9]\{1,18\}\)".*}$/\1/p')
+	all=$(printf %s "$1" | sed -n 's/^{.*"device_size":"\([0-9]\{1,18\}\)".*}$/\1/p')
+	eta=$(printf %s "$1" | sed -n 's/^{.*"eta_ms":"\([0-9]\{1,18\}\)".*}$/\1/p')
+	[ -n "$at" ] && [ -n "$eta" ] && [ "${all:-0}" -ge 1000 ] || return 1
+	permille=$((at / (all / 1000)))
+	[ $permille -le 1000 ] || permille=1000
+	seconds_left=$(((eta + 999) / 1000))
+}
+
+# A root that is not encrypted, said before the system starts: up to three
+# seconds, less if it cannot be shown, and then not as text either.  It is
+# worth something to whoever has encrypted the tablet and is given it back:
+# where the prompt should be, a system that somebody put there would ask for
+# the password and keep it.  It shows the simple kind of that only: who can
+# replace the root can also replace this file.
+plain_notice() {
+	local end
+	log "the root is not encrypted"
+	[ "$plain_said" != off ] || return 0
+	end=$(($(ticks) + 300))
+	[ -n "$run_moves" ] || dim_panel
+	status_start || return 0
+	status text "This tablet isn't encrypted" \
+		"Anyone who has it can read your data. If you turned encryption on, someone may have tampered with the tablet: don't enter your password."
+	while status_runs && [ "$(ticks)" -lt $end ]; do
+		sleep 0.1
+	done
+	[ -z "$status_pid" ] || status_seen 0 || status_drop "it does not show the notice"
+}
+
 # UFS enumerates a few seconds into boot.  The partition first; root= by
 # itself only when the partition has not come after 10 of the 30 seconds.
 device=
@@ -1307,10 +1547,15 @@ done
 opened=
 if [ -z "$device" ] && [ -n "$luks" ]; then
 	log "$luks ($crypt) is a LUKS volume; asking for its passphrase"
+	status_start
 	udev_start || fail "udev did not start; cannot ask for the passphrase"
 	unlock "$luks" root 0 --allow-discards
-	show "Opened. Starting the system."
-	[ -z "$resumed" ] || grow_root /dev/mapper/root
+	log "Opened. Starting the system."
+	if [ -n "$resumed" ]; then
+		status busy "Finishing encryption" "This may take a few seconds."
+		grow_root /dev/mapper/root
+	fi
+	status text "Unlocked" "Starting up."
 	udev_stop
 	opened=$luks
 	log "$luks is open, by a $unlocked_by, through $opened_through"
@@ -1331,14 +1576,17 @@ clock_from_root
 
 # Encrypting the root partition in place, if the system asked for it.
 marker=/sysroot/var/lib/gts9p-arch/encrypt-root
+encrypt_asked=
 if [ -z "$opened" ] && [ -f "$marker" ] && [ -x /usr/bin/gts9p-encrypt-root ] &&
 		[ "$device" = "$(find_device "$crypt")" ]; then
 	log "$device is to be encrypted; asking for a new passphrase"
+	encrypt_asked=yes
+	status_start
 	if ! battery_ok; then
-		show ""
-		show "Not encrypting now: $battery_note."
-		show "It needs 40 %, or 15 % with a charger. Asked again at the next start."
-		show ""
+		log "Not encrypting now: $battery_note."
+		log "It needs 40 %, or 15 % with a charger. Asked again at the next start."
+		[ -n "$run_moves" ] || dim_panel
+		status text "Battery too low to encrypt" "Charge your tablet to at least 40%, or to 15% and keep the charger connected. You'll be asked again the next time it starts."
 		pause 8
 	elif ! udev_start; then
 		log "udev did not start; not encrypting"
@@ -1348,29 +1596,36 @@ if [ -z "$opened" ] && [ -f "$marker" ] && [ -x /usr/bin/gts9p-encrypt-root ] &&
 	else
 		umount /sysroot || fail "cannot unmount $device again"
 		[ -z "$battery_note" ] || log "$battery_note"
-		show ""
-		show "Encrypting this tablet. This takes about 20 minutes."
-		show "Do not switch it off; plugged in is best."
-		show ""
-		printf %s "$pass" | gts9p-encrypt-root encrypt "$device" > /dev/tty0 2>> "$encrypt_log"
+		log "Encrypting this tablet. This takes about 20 minutes."
+		log "Do not switch it off; plugged in is best."
+		enc_text="Keep the tablet on and plugged in. This can take 20 minutes or more."
+		status busy "Encrypting your tablet" "$enc_text"
+		encrypt_run encrypt "$device" "$enc_text"
 		rc=$?
 		log "gts9p-encrypt-root: status $rc"
 		if [ $rc = 2 ]; then
-			printf %s "$pass" | gts9p-encrypt-root resume "$device" > /dev/tty0 2>> "$encrypt_log" ||
+			encrypt_run resume "$device" "$enc_text" ||
 				fail "the encryption of $device stopped; it goes on at the next start"
 			rc=0
 		fi
 		if [ $rc = 0 ]; then
+			status busy "Finishing encryption" "This may take a few seconds."
 			open_volume "$device" root --allow-discards || fail "the encrypted $device does not open"
 			log "$device is encrypted and open, through $opened_through"
 			grow_root /dev/mapper/root
 			opened=$device
 			device=/dev/mapper/root
 			[ -b "$device" ] || fail "the encrypted volume $device did not appear"
-			show "Done. Starting the system."
+			log "Done. Starting the system."
+			status text "Your tablet is encrypted" "Starting up."
 		else
-			show "Not encrypted: $(tail -n 1 "$encrypt_log" 2>/dev/null)"
-			show "Starting the system as it was."
+			log "Not encrypted: $(tail -n 1 "$encrypt_log" 2>/dev/null)"
+			log "Starting the system as it was."
+			case "$(tail -n 1 "$encrypt_log" 2>/dev/null)" in
+				*"e2fsck found"*) enc_text="The storage check found a problem." ;;
+				*) enc_text="Something went wrong." ;;
+			esac
+			status text "Your tablet wasn't encrypted" "$enc_text Your files haven't been changed. Starting up."
 			pause 5
 		fi
 		pass=
@@ -1414,13 +1669,13 @@ if [ -n "$opened" ] && [ -f "$pin_request" ]; then
 		pin_result="not set: udev did not start"
 	fi
 	log "boot PIN: $pin_result"
-	show ""
 	if [ "$pin_result" = set ]; then
-		show "The PIN is set. The recovery key opens this tablet as before."
+		log "The PIN is set. The recovery key opens this tablet as before."
+		status text "Your PIN is set" "Your recovery key still unlocks this tablet. Starting up."
 	else
-		show "The PIN is $pin_result."
+		log "The PIN is $pin_result."
+		status text "Your PIN wasn't set" "$(pin_failure "$pin_result") Starting up."
 	fi
-	show ""
 	pause 4
 	if mount -o remount,rw /sysroot; then
 		echo "$pin_result" > "$pin_request.result"
@@ -1448,6 +1703,7 @@ else
 	selftest_ro=-r
 	[ ! -f "${selftest%.luks}.set-pin" ] || selftest_ro=
 	loop=$(losetup -f)
+	status_start
 	if losetup $selftest_ro "$loop" "$selftest" && udev_start; then
 		ask_seconds=90
 		asked_for="the self-test"
@@ -1471,13 +1727,13 @@ else
 				rm -f "${selftest%.luks}.set-pin"
 				echo "$pin_result" > "${selftest%.luks}.set-pin.result"
 			fi
-			show ""
 			if [ -z "$selftest_ro" ]; then
-				show "Self-test: opened by a $opened_by; the PIN is $pin_result."
+				log "Self-test: opened by a $opened_by; the PIN is $pin_result."
 			else
-				show "Self-test: opened by a $opened_by."
+				log "Self-test: opened by a $opened_by."
 			fi
-			show "This text tests the console; the system starts in 5 seconds."
+			log "This text tests the console; the system starts in 5 seconds."
+			status text "Self-test complete" "The test volume was unlocked. Starting up in 5 seconds."
 			pause 5
 			if [ -f "${selftest%.luks}.keep" ]; then
 				log "self-test: the volume stays open"
@@ -1554,7 +1810,9 @@ if [ -d "$wtest" ] && [ -x /usr/bin/gts9p-weaver-probe ] && [ -x /usr/bin/gts9p-
 	fi
 fi
 
+[ -n "$opened" ] || [ -n "$encrypt_asked" ] || plain_notice
 log "root $root is $device; starting the system"
+status_end
 bright_keys_stop
 mount --move /dev /sysroot/dev
 mount --move /proc /sysroot/proc

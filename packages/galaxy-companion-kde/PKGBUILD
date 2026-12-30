@@ -3,7 +3,7 @@
 # Galaxy Companion logic.  It is taken from the checkout, which the builder
 # has at /x810 (docs/BUILDING.md); X810_REPO names another place.
 pkgname=galaxy-companion-kde
-pkgver=0.4.6
+pkgver=0.4.7
 pkgrel=1
 pkgdesc="Galaxy Companion for KDE Plasma: S Pen, battery, sound, dual boot and fingerprint settings"
 arch=('any')

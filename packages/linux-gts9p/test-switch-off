@@ -1,0 +1,339 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""gts9p-switch-off's rules on a tablet of made-up time: nothing here reaches
+logind, a timer that wakes, or systemctl.
+    test-switch-off GTS9P_SWITCH_OFF
+"""
+import importlib.machinery
+import importlib.util
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+TOOL = sys.argv.pop(1)
+loader = importlib.machinery.SourceFileLoader("switch_off", TOOL)
+switch_off = importlib.util.module_from_spec(importlib.util.spec_from_loader("switch_off", loader))
+loader.exec_module(switch_off)
+
+HOUR = 3600
+SESSION = {"Class": "user", "Type": "wayland", "State": "active", "Remote": False,
+           "LockedHint": False}
+GREETER = {**SESSION, "Class": "greeter"}
+MANAGER = {**SESSION, "Class": "manager", "Type": "unspecified"}
+
+
+class FakeTablet:
+    """Time passes in wait(); an alarm wakes it from sleep as the kernel does:
+    the alarm is delivered first, logind's word about the wake after it."""
+
+    def __init__(self, hours=8, locked=False):
+        self.time = 1000.0
+        self.when = None
+        self.is_locked = locked
+        self.reason = ""
+        self.power_off_works = True
+        self.offs, self.sleeps, self.lines = [], [], []
+        self.asleep = False
+        self.wake_first = False
+        self.on_wake = None
+        self.rules = switch_off.SwitchOff(self, hours)
+        self.rules.sessions_changed()
+
+    # What the rules use.
+    def now(self):
+        return self.time
+
+    def alarm(self, when):
+        self.when = when
+
+    def locked(self):
+        return self.is_locked
+
+    def in_the_way(self):
+        return self.reason
+
+    def power_off(self):
+        if self.power_off_works:
+            self.offs.append(self.time)
+        return self.power_off_works
+
+    def sleep(self):
+        self.sleeps.append(self.time)
+        self.fall_asleep()
+
+    def log(self, text):
+        self.lines.append(text)
+
+    # What happens to it.
+    def fall_asleep(self):
+        self.asleep = True
+        self.rules.sleep_changed(True)
+
+    def wake(self):
+        self.asleep = False
+        self.rules.sleep_changed(False)
+        if self.on_wake:
+            self.on_wake()
+
+    def lock(self, locked=True):
+        self.is_locked = locked
+        if not locked:
+            self.rules.unlocked()
+        self.rules.sessions_changed()
+
+    def wait(self, seconds):
+        end = self.time + seconds
+        while self.when is not None and self.when <= end and not self.offs:
+            self.time = max(self.time, self.when)
+            if self.asleep and self.wake_first:
+                self.wake()
+            self.when = None
+            self.rules.due()
+            if self.asleep and not self.sleeps[-1:] == [self.time]:
+                self.time += 0.5
+                self.wake()
+        self.time = max(self.time, end) if not self.offs else self.time
+
+
+class Rules(unittest.TestCase):
+    def test_locked_and_awake(self):
+        tablet = FakeTablet()
+        tablet.wait(20 * HOUR)
+        self.assertEqual((tablet.offs, tablet.when), ([], None))  # in use: not even an alarm
+        locked_at = tablet.time
+        tablet.lock()
+        tablet.wait(8 * HOUR - 1)
+        self.assertEqual(tablet.offs, [])
+        tablet.wait(60)
+        self.assertEqual(tablet.offs, [locked_at + 8 * HOUR + switch_off.SETTLE_SECONDS])
+        self.assertEqual(tablet.sleeps, [])
+
+    def test_locked_and_asleep(self):
+        for wake_first in (False, True):
+            tablet = FakeTablet(hours=4)
+            tablet.wake_first = wake_first
+            tablet.lock()
+            tablet.wait(60)
+            tablet.fall_asleep()
+            tablet.wait(5 * HOUR)
+            self.assertEqual(len(tablet.offs), 1)
+            self.assertAlmostEqual(tablet.offs[0], 1000 + 4 * HOUR, delta=15)
+
+    def test_sleep_and_waking_do_not_start_it_over(self):
+        tablet = FakeTablet(hours=4, locked=True)
+        for _night in range(3):
+            tablet.fall_asleep()
+            tablet.wait(HOUR)
+            tablet.wake()
+            tablet.wait(60)
+            tablet.rules.sessions_changed()  # logind says something; still locked
+        tablet.wait(HOUR)
+        self.assertAlmostEqual(tablet.offs[0], 1000 + 4 * HOUR, delta=15)
+
+    def test_the_login_screen_alone(self):
+        self.assertTrue(FakeTablet(locked=True).when)
+
+    def test_unlocking_starts_it_over(self):
+        tablet = FakeTablet(locked=True)
+        tablet.wait(7 * HOUR)
+        tablet.lock(False)
+        self.assertIsNone(tablet.when)
+        tablet.wait(60)
+        tablet.lock()
+        tablet.wait(7 * HOUR)
+        self.assertEqual(tablet.offs, [])
+        tablet.wait(2 * HOUR)
+        self.assertEqual(len(tablet.offs), 1)
+
+    def test_unlocked_while_it_makes_sure(self):
+        """The alarm came, and in the seconds before the decision a finger."""
+        tablet = FakeTablet(hours=4, locked=True)
+        tablet.fall_asleep()
+        tablet.on_wake = lambda: tablet.lock(False)
+        tablet.wait(10 * HOUR)
+        self.assertEqual((tablet.offs, tablet.sleeps, tablet.when), ([], [], None))
+
+    def test_unlocked_and_locked_again_while_it_makes_sure(self):
+        tablet = FakeTablet(hours=4, locked=True)
+        tablet.fall_asleep()
+
+        def unlock_and_lock():
+            tablet.on_wake = None
+            tablet.rules.unlocked()          # the signal of the unlock ...
+            tablet.rules.sessions_changed()  # ... read when it is locked again
+
+        tablet.on_wake = unlock_and_lock
+        tablet.wait(4 * HOUR + 60)
+        self.assertEqual((tablet.offs, tablet.sleeps), ([], []))
+        tablet.wait(4 * HOUR)
+        self.assertEqual(len(tablet.offs), 1)
+
+    def test_an_unlock_that_was_not_announced(self):
+        tablet = FakeTablet(hours=4, locked=True)
+        tablet.is_locked = False
+        tablet.wait(5 * HOUR)
+        self.assertEqual((tablet.offs, tablet.when), ([], None))
+
+    def test_a_transaction_is_waited_for_awake(self):
+        tablet = FakeTablet(hours=4, locked=True)
+        tablet.reason = "pacman is working"
+        tablet.wait(4 * HOUR + 130)
+        self.assertEqual((tablet.offs, tablet.sleeps), ([], []))
+        tablet.reason = ""
+        tablet.wait(HOUR)
+        self.assertEqual(len(tablet.offs), 1)
+        self.assertLess(tablet.offs[0], 1000 + 4 * HOUR + 200)
+
+    def test_a_long_transaction_after_a_sleep(self):
+        """It goes back to sleep, wakes again, and is off when it can be."""
+        tablet = FakeTablet(hours=4, locked=True)
+        tablet.fall_asleep()
+        tablet.reason = "pacman is working"
+        tablet.wait(5 * HOUR)
+        self.assertEqual(tablet.offs, [])
+        self.assertGreaterEqual(len(tablet.sleeps), 2)
+        self.assertTrue(tablet.asleep)
+        self.assertIn("pacman is working", tablet.lines[-1])
+        tablet.reason = ""
+        tablet.wait(HOUR)
+        self.assertEqual(len(tablet.offs), 1)
+
+    def test_awake_it_is_not_sent_to_sleep(self):
+        """Nor after the user woke it, nor when it slept long before."""
+        tablet = FakeTablet(hours=4, locked=True)
+        tablet.fall_asleep()
+        tablet.wait(HOUR)
+        tablet.wake()
+        tablet.reason = "pacman is working"
+        tablet.wait(6 * HOUR)
+        self.assertEqual((tablet.offs, tablet.sleeps), ([], []))
+
+    def test_unlocked_after_it_went_back_to_sleep(self):
+        tablet = FakeTablet(hours=4, locked=True)
+        tablet.fall_asleep()
+        tablet.reason = "pacman is working"
+        tablet.wait(4 * HOUR + 600)
+        self.assertEqual(len(tablet.sleeps), 1)
+        tablet.wake()
+        tablet.lock(False)
+        tablet.reason = ""
+        tablet.wait(10 * HOUR)
+        self.assertEqual(tablet.offs, [])
+
+    def test_poweroff_fails(self):
+        tablet = FakeTablet(hours=4, locked=True)
+        tablet.power_off_works = False
+        tablet.wait(5 * HOUR)
+        self.assertIn("poweroff failed", tablet.lines[-1])
+        tablet.power_off_works = True
+        tablet.wait(HOUR)
+        self.assertEqual(len(tablet.offs), 1)
+
+    def test_logind_does_not_answer(self):
+        tablet = FakeTablet(hours=4, locked=None)
+        tablet.wait(20 * HOUR)
+        self.assertEqual(tablet.offs, [])  # never known to be locked
+        tablet.is_locked = True
+        tablet.wait(4 * HOUR + 120)
+        self.assertEqual(len(tablet.offs), 1)
+        tablet = FakeTablet(hours=4, locked=True)
+        tablet.wait(HOUR)
+        tablet.is_locked = None
+        tablet.rules.sessions_changed()
+        tablet.wait(4 * HOUR)
+        self.assertEqual(tablet.offs, [])
+        tablet.is_locked = True
+        tablet.wait(HOUR)
+        self.assertEqual(len(tablet.offs), 1)
+
+    def test_the_wall_clock_is_never_asked(self):
+        """It may jump by months in between."""
+        with mock.patch.object(time, "time", side_effect=AssertionError):
+            tablet = FakeTablet(hours=4, locked=True)
+            tablet.wait(5 * HOUR)
+        self.assertEqual(len(tablet.offs), 1)
+        source = Path(TOOL).read_text()
+        for word in ("time.time", "CLOCK_REALTIME", "datetime", "CLOCK_MONOTONIC", "monotonic("):
+            self.assertNotIn(word, source)
+        self.assertEqual(switch_off.CLOCK_BOOTTIME_ALARM, 9)
+        now = switch_off.Tablet.now(None)
+        self.assertAlmostEqual(now, time.clock_gettime(time.CLOCK_BOOTTIME), delta=5)
+
+
+class Sessions(unittest.TestCase):
+    def locked(self, *sessions):
+        return switch_off.all_locked(sessions)
+
+    def test_who_counts(self):
+        locked = {**SESSION, "LockedHint": True}
+        self.assertTrue(self.locked())
+        self.assertTrue(self.locked(GREETER, MANAGER))
+        self.assertTrue(self.locked(locked, MANAGER))
+        self.assertFalse(self.locked(SESSION))
+        self.assertFalse(self.locked(locked, SESSION))
+        self.assertFalse(self.locked(locked, {**SESSION, "Type": "x11", "State": "online"}))
+        self.assertFalse(self.locked(GREETER, {**SESSION, "Class": "user-early"}))
+        # A text console has no lock; a remote login is not at the tablet.
+        self.assertFalse(self.locked(locked, {**SESSION, "Type": "tty"}))
+        self.assertTrue(self.locked(locked, {**SESSION, "Type": "tty", "Remote": True}))
+        self.assertTrue(self.locked(locked, {**SESSION, "Type": "unspecified"}))
+        # Logged out, a process of it left.
+        self.assertTrue(self.locked(GREETER, {**SESSION, "State": "closing"}))
+
+
+class Files(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.file = Path(directory.name) / "file"
+
+    def test_the_setting(self):
+        self.assertIsNone(switch_off.read_setting(self.file))
+        for hours in (4, 8, 12, 24, 48):
+            self.file.write_text(f"{hours}\n")
+            self.assertEqual(switch_off.read_setting(self.file), hours)
+        for text in (b"", b"\n", b"0\n", b"5\n", b"-8\n", b"8", b" 8\n", b"8\n8\n", b"08\n",
+                     b"8.0\n", b"never\n", b"\xff\xfe\n", b"4" * 5000):
+            self.file.write_bytes(text)
+            self.assertIsNone(switch_off.read_setting(self.file), text)
+
+    def test_a_damaged_setting_does_not_start_it(self):
+        self.file.write_text("soon\n")
+        with mock.patch.object(switch_off, "read_setting", lambda: None), \
+                mock.patch.object(switch_off, "Tablet", side_effect=AssertionError), \
+                mock.patch.object(sys, "stderr"):
+            self.assertEqual(switch_off.main(), 78)
+
+    def test_the_lock_of_pacman(self):
+        self.assertFalse(switch_off.held_open(self.file))
+        self.file.touch()
+        self.assertFalse(switch_off.held_open(self.file))  # left over
+        with open(self.file):
+            self.assertTrue(switch_off.held_open(self.file))
+        self.assertFalse(switch_off.held_open(self.file))
+
+
+class InTheWay(unittest.TestCase):
+    def why(self, *inhibitors, pacman=False):
+        tablet = switch_off.Tablet.__new__(switch_off.Tablet)
+        tablet.glib = mock.Mock(Error=OSError)
+        tablet._call = lambda *_arguments: (list(inhibitors),)
+        with mock.patch.object(switch_off, "held_open", lambda path: pacman):
+            return tablet.in_the_way()
+
+    def test_what_holds_it(self):
+        rewrite = ("shutdown:sleep:idle", "gts9p-encryption", "why", "block", 0, 1)
+        self.assertEqual(self.why(), "")
+        self.assertIn("pacman", self.why(pacman=True))
+        self.assertIn("gts9p-encryption", self.why(rewrite))
+        self.assertEqual(self.why(("shutdown", "a program", "why", "block", 1000, 1),
+                                  ("shutdown:sleep", "NetworkManager", "why", "delay", 0, 1),
+                                  ("sleep", "something", "why", "block", 0, 1)), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

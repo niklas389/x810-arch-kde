@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: MIT
+# Arch Linux ARM's vulkan-freedreno (Turnip) with one fix from Mesa's main
+# branch: on this generation of Adreno the fragment shaders' inputs sometimes
+# hold garbage.  GTK 4 lost blocks of its picture that way (docs/log/2026-12-31.md).
+# Only this one driver of Mesa is built.  Drop the package when Arch's Mesa has
+# the commit; until then [x810] comes before Arch's repositories, and it stays.
+pkgname=vulkan-freedreno
+pkgver=26.3.3
+pkgrel=1.1
+epoch=1
+pkgdesc="Open-source Vulkan driver for Adreno GPUs, with a fix for Adreno 740"
+arch=('aarch64')
+url='https://www.mesa3d.org/'
+license=('MIT AND BSD-3-Clause AND SGI-B-2.0')
+depends=('expat' 'glibc' 'libdisplay-info' 'libdrm' 'libgcc' 'libstdc++' 'libx11' 'libxcb' 'libxshmfence'
+         'spirv-tools' 'systemd-libs' 'vulkan-icd-loader' 'vulkan-mesa-implicit-layers' 'wayland'
+         'xcb-util-keysyms' 'zlib' 'zstd')
+makedepends=('bison' 'flex' 'glslang' 'libxrandr' 'meson' 'python-lxml' 'python-mako' 'python-packaging' 'python-yaml'
+             'wayland-protocols' 'xorgproto' "${depends[@]}")
+optdepends=('vulkan-mesa-layers: additional vulkan layers')
+provides=('vulkan-driver')
+source=("https://archive.mesa3d.org/mesa-$pkgver.tar.xz"
+        'varying-pad-a7xx.patch')
+sha256sums=('36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025'
+            'SKIP')
+
+prepare() {
+  patch -d "mesa-$pkgver" -Np1 < varying-pad-a7xx.patch
+}
+
+build() {
+  arch-meson "mesa-$pkgver" build \
+    --auto-features auto \
+    -D b_ndebug=true \
+    -D build-tests=false \
+    -D egl=disabled \
+    -D freedreno-kmds=msm,virtio \
+    -D gallium-drivers= \
+    -D gbm=disabled \
+    -D gles1=disabled \
+    -D gles2=disabled \
+    -D glvnd=disabled \
+    -D glx=disabled \
+    -D libunwind=disabled \
+    -D llvm=disabled \
+    -D opengl=false \
+    -D platforms=x11,wayland \
+    -D valgrind=disabled \
+    -D video-codecs=all \
+    -D vulkan-drivers=freedreno \
+    -D vulkan-layers= \
+    -D vulkan-manifest-per-architecture=false
+  meson compile -C build
+}
+
+package() {
+  install -Dm755 build/src/freedreno/vulkan/libvulkan_freedreno.so -t "$pkgdir/usr/lib"
+  install -Dm644 /dev/stdin "$pkgdir/usr/share/vulkan/icd.d/freedreno_icd.json" < \
+    <(sed 's|"/usr/lib/libvulkan_freedreno.so"|"libvulkan_freedreno.so"|' build/src/freedreno/vulkan/freedreno_icd*.json)
+  grep -q '"libvulkan_freedreno.so"' "$pkgdir/usr/share/vulkan/icd.d/freedreno_icd.json"
+  install -Dm644 "mesa-$pkgver/docs/license.rst" -t "$pkgdir/usr/share/licenses/$pkgname"
+}

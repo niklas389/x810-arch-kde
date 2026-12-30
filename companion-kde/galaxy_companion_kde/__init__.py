@@ -9,7 +9,7 @@ for tests and for running from a checkout.
 import os
 import sys
 
-VERSION = "0.4.6"
+VERSION = "0.4.7"
 
 UPSTREAM_LIB = os.environ.get("GALAXY_COMPANION_LIB", "/usr/lib/galaxy-companion")
 if UPSTREAM_LIB not in sys.path:

@@ -9,7 +9,8 @@
 #
 # The passphrase is read from standard input, all of it but newlines at its
 # end.  DEVICE must not be mounted or open.  Progress goes to standard
-# output, what went wrong to standard error.
+# output, what went wrong to standard error.  cryptsetup's own progress is
+# one JSON object a line there: with --batch-mode it gives no other.
 #
 # encrypt: the file system is checked (first without changing anything: if
 # that finds something, nothing is touched and nothing is encrypted) and
@@ -106,7 +107,7 @@ resume)
 			exit 2
 		fi
 		printf %s "$pass" | LC_ALL=C cryptsetup reencrypt --resume-only --batch-mode --key-file=- \
-			--progress-frequency 10 "$device" 2> "$said"
+			--progress-json --progress-frequency 5 "$device" 2> "$said"
 		rc=$?
 		cat "$said" >&2
 		[ $rc != 0 ] || { note "the encryption of $device is finished"; exit 0; }
@@ -202,7 +203,7 @@ note "encrypting $((bytes / 1073741824)) GiB; do not switch off"
 # (init, luks_open).  With larger ones LUKS2 numbers the sectors in a way
 # the kernel's target for the engine does not know.
 printf %s "$pass" | cryptsetup reencrypt --encrypt --type luks2 --reduce-device-size 32M \
-	--sector-size 512 --batch-mode --key-file=- --progress-frequency 10 "$device"
+	--sector-size 512 --batch-mode --key-file=- --progress-json --progress-frequency 5 "$device"
 rc=$?
 if [ $rc = 0 ]; then
 	note "the encryption of $device is finished"

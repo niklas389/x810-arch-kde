@@ -3,7 +3,7 @@
 # command that puts that repository into pacman's configuration.
 pkgname=x810-keyring
 pkgver=1
-pkgrel=1
+pkgrel=2
 pkgdesc="Signing key and repository setup of x810-arch-kde"
 arch=('any')
 url='https://github.com/niklas389/x810-arch-kde'

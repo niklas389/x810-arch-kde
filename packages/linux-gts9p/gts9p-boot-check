@@ -1,0 +1,383 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# Compares what starts the tablet with what should be there, once per start
+# (gts9p-boot-check.timer), and says what is different.
+#
+#   gts9p-boot-check run              compare; the results are for Galaxy
+#                                     Companion and gts9p-security-notice
+#   gts9p-boot-check status           the results of the last run
+#   gts9p-boot-check accept [WHAT...] what is there now is right: recovery,
+#                                     vbmeta or header; without a name, those
+#                                     of them that the last run complained of
+#
+# and for gts9p-encryption, about its own changes to the header:
+#
+#   gts9p-boot-check known            0 if the header is the accepted one
+#   gts9p-boot-check expect encrypt|pin|engine
+#                                     the next change of the header is ours
+#
+# What it is worth: it shows simple tampering, such as another recovery or an
+# older header written while the tablet was out of its owner's hands.  It
+# runs in the system that those partitions have started.  Whoever can replace
+# the boot partition can also have the replaced system show the right
+# contents here, or type along at the start.  "No changes" is no proof.
+#
+# boot, init_boot, vendor_boot and dtbo are compared with the images of the
+# installed linux-gts9p, so an update of it needs no acceptance, and nothing
+# but the package's images is ever right there.  For recovery and vbmeta
+# (SHA-256) and the header of the encrypted root (its count of changes, its
+# key slots and tokens) there is nothing to compare with but what was there
+# before: the first run records it, and "accept" does after a change.
+#
+# Changes of the header that gts9p-encryption makes, or asks the next start
+# to make, are accepted without a question, but only if the header was the
+# accepted one before, and only if the change is of the kind that was asked
+# for: a new PIN may not touch another key slot.  All others, also a
+# recovery key made with systemd-cryptenroll, are shown.
+#
+# Partitions are only read.  In /var/lib/gts9p-arch:
+#   boot-check.result     for everybody: key=value, see results()
+#   boot-check.accepted   for root: what was last accepted
+#   boot-check.expected   for root: the change that was asked for
+#
+# For tests the places can be named: GTS9P_STATE, GTS9P_ROOT_PART,
+# GTS9P_PARTITIONS (the directory with the partitions by name),
+# GTS9P_MODULES, GTS9P_PACMAN_LOCK and GTS9P_PACMAN_WAIT (seconds).
+set -u
+
+state=${GTS9P_STATE:-/var/lib/gts9p-arch}
+partitions=${GTS9P_PARTITIONS:-/dev/disk/by-partlabel}
+root_part=${GTS9P_ROOT_PART:-/dev/disk/by-partlabel/linuxroot}
+modules=${GTS9P_MODULES:-/usr/lib/modules}
+pacman_lock=${GTS9P_PACMAN_LOCK:-/var/lib/pacman/db.lck}
+pacman_wait=${GTS9P_PACMAN_WAIT:-1800}
+result=$state/boot-check.result
+accepted=$state/boot-check.accepted
+expected=$state/boot-check.expected
+
+die() {
+	echo "gts9p-boot-check: $*" >&2
+	exit 1
+}
+
+need_write() {
+	mkdir -p "$state" 2>/dev/null
+	[ -d "$state" ] && [ -w "$state" ] || die "$state cannot be written: run this as root"
+}
+
+# One at a time: a run and an "accept" change the same files.
+lock_state() {
+	exec 9> "$state/boot-check.lock" && flock -w 600 9 || die "another run does not end"
+}
+
+# The input as FILE, whole or not at all, also when the power goes.
+put() {
+	local file=$1 mode=$2
+	cat > "$file.new" && chmod "$mode" "$file.new" && sync "$file.new" && mv "$file.new" "$file" ||
+		die "$file could not be written"
+}
+
+# --- the boot set, against the package
+
+# pacman holds its lock file open while it works; one that nobody holds is
+# left over from a crash.
+pacman_works() {
+	[ -e "$pacman_lock" ] &&
+		[ -n "$(find -L /proc/[0-9]*/fd -maxdepth 1 -samefile "$pacman_lock" -print -quit 2>/dev/null)" ]
+}
+
+# The images of the installed package; the version is asked for anew each
+# time, an update may have come in between.
+images() {
+	local version
+	version=$(pacman -Q linux-gts9p 2>/dev/null) || return 1
+	version=${version#* }
+	echo "$modules/${version%-*}-x810/android"
+}
+
+# ok, changed or unreadable
+check_image() {
+	local name=$1 try waited=0 directory image
+	for try in 1 2 3; do
+		# An update writes the package's files first and the partitions at
+		# its end: in between they differ and nothing is wrong.
+		while pacman_works; do
+			[ "$waited" -lt "$pacman_wait" ] || { echo unreadable; return; }
+			sleep 5
+			waited=$((waited + 5))
+		done
+		directory=$(images)
+		image=$directory/$name.img
+		[ -s "$image" ] && [ -r "$partitions/$name" ] || { echo unreadable; return; }
+		# A partition that ends before the image does is a difference too.
+		cmp -s -n "$(stat -Lc %s "$image")" "$image" "$partitions/$name"
+		case $? in
+			0) echo ok; return ;;
+			1) ;;
+			*) echo unreadable; return ;;
+		esac
+	done
+	# Is it the package's file that is damaged?
+	if [ "$(sha256sum < "$image" | cut -d' ' -f1)" = \
+			"$(awk -v n="$name.img" '$2 == n { print $1 }' "$directory/SHA256SUMS" 2>/dev/null)" ]; then
+		echo changed
+	else
+		echo unreadable
+	fi
+}
+
+# --- recovery, vbmeta and the header, against what was accepted
+
+# What KEY is now, on one line; nothing if it cannot be read.
+now() {
+	case $1 in
+		header) header_now ;;
+		*)
+			local sum
+			[ -r "$partitions/$1" ] && sum=$(sha256sum < "$partitions/$1" 2>/dev/null) &&
+				echo "${sum%% *}" ;;
+	esac
+}
+
+# "plain", "busy" (being encrypted: it changes all the time), or
+#   luks EPOCH slots N... tokens N:TYPE:KEYSLOT...
+header_now() {
+	local dump
+	[ -r "$root_part" ] && head -c 4096 "$root_part" > /dev/null 2>&1 || return 1
+	cryptsetup isLuks "$root_part" 2>/dev/null || { echo plain; return; }
+	dump=$(cryptsetup luksDump "$root_part" 2>/dev/null) && [ -n "$dump" ] || return 1
+	case "$dump" in *online-reencrypt*) echo busy; return ;; esac
+	printf '%s\n' "$dump" | awk '
+		function token() { if (id != "") tokens = tokens " " id ":" type ":" used; id = "" }
+		/^[^ \t]/ { token(); part = $1 }
+		/^Epoch:/ { epoch = $2 }
+		part == "Keyslots:" && /^ *[0-9]+: / { sub(/:/, "", $1); slots = slots " " $1 }
+		part == "Tokens:" && /^ *[0-9]+: / {
+			token(); id = $1; sub(/:/, "", id); used = ""
+			type = $2; gsub(/[^A-Za-z0-9._-]/, "?", type)
+		}
+		part == "Tokens:" && $1 == "Keyslot:" { used = used (used == "" ? "" : "+") $2 }
+		END { token(); print "luks " epoch " slots" slots " tokens" tokens }'
+}
+
+valid() {
+	[ "$2" = unread ] && return
+	case $1 in
+		header) [[ $2 =~ ^(plain|luks\ [0-9]+\ slots(\ [0-9]+)*\ tokens(\ [0-9]+:[A-Za-z0-9._?-]+:[0-9+]*)*)$ ]] ;;
+		*) [[ $2 =~ ^[0-9a-f]{64}$ ]] ;;
+	esac
+}
+
+# The accepted value of KEY: "unread" if there is none yet (no run before,
+# or it could not be read then); status 1 if the file is damaged.
+reference() {
+	local value
+	[ -e "$accepted" ] || { echo unread; return; }
+	[ "$(head -n 1 "$accepted" | tr -d '\0')" = format=1 ] &&
+		[ "$(grep -ac "^$1=" "$accepted")" = 1 ] || return 1
+	value=$(sed -n "s/^$1=//p" "$accepted" | tr -d '\0')
+	valid "$1" "$value" && echo "$value"
+}
+
+# accept_as KEY VALUE; the other keys stay as they are, damaged ones too.
+accept_as() {
+	local key=$1 value=$2 other kept
+	{
+		echo format=1
+		for other in recovery vbmeta header; do
+			if [ "$other" = "$key" ]; then
+				echo "$key=$value"
+			elif kept=$(reference "$other"); then
+				echo "$other=$kept"
+			else
+				echo "$other=damaged"
+			fi
+		done
+	} | put "$accepted" 600
+}
+
+# The header's line without the PIN: its token, and the key slot it names.
+without_pin() {
+	printf '%s\n' "$1" | awk '{
+		for (i = 4; i <= NF && $i != "tokens"; i++) slot[$i] = i
+		for (i++; i <= NF; i++) {
+			split($i, t, ":")
+			if (t[2] == "gts9p-weaver") delete slot[t[3]]
+			else tokens = tokens " " $i
+		}
+		for (i = 4; i <= NF && $i != "tokens"; i++) if ($i in slot) slots = slots " " $i
+		print slots " tokens" tokens
+	}'
+}
+
+# How many key slots, and which tokens: what is the same after a rewrite.
+shape() {
+	printf '%s\n' "$1" | awk '{
+		for (i = 4; i <= NF && $i != "tokens"; i++) n++
+		for (i++; i <= NF; i++) { split($i, t, ":"); tokens = tokens " " t[1] ":" t[2] }
+		print n tokens
+	}'
+}
+
+# Is OLD -> NEW the change of the header that was asked for?
+as_expected() {
+	local old=$1 new=$2 what before after
+	what=$(cat "$expected" 2>/dev/null)
+	case "$what:$old:$new" in
+		encrypt:plain:luks*) return 0 ;;
+		pin:luks*:luks*|engine:luks*:luks*) ;;
+		*) return 1 ;;
+	esac
+	# An older header put back is never what was asked for.
+	read -r _ before _ <<< "$old"
+	read -r _ after _ <<< "$new"
+	[ "$before" -lt "$after" ] || return 1
+	if [ "$what" = pin ]; then
+		# The early boot takes the request away before it does anything.
+		[ ! -e "$state/set-boot-pin" ] && [ "$(without_pin "$old")" = "$(without_pin "$new")" ]
+	else
+		[ "$(shape "$old")" = "$(shape "$new")" ]
+	fi
+}
+
+# An expected change that will not come any more is not waited for: with the
+# request gone, the next change is somebody else's.
+forget_expected() {
+	[ -e "$state/set-boot-pin" ] || [ -e "$state/encrypt-root" ] || rm -f "$expected"
+}
+
+# ok, recorded, changed, unreadable, unknown (what was accepted is damaged)
+# or busy; what is new for a good reason is accepted on the way.
+judge() {
+	local key=$1 value old
+	value=$(now "$key") && [ -n "$value" ] || { echo unreadable; return; }
+	[ "$value" != busy ] || { echo busy; return; }
+	old=$(reference "$key") || { echo unknown; return; }
+	if [ "$old" = "$value" ]; then
+		echo ok
+	elif [ "$old" = unread ]; then
+		accept_as "$key" "$value" || { echo unreadable; return; }
+		echo recorded
+	elif [ "$key" = header ] && as_expected "$old" "$value"; then
+		accept_as "$key" "$value" || { echo unreadable; return; }
+		echo ok
+	else
+		echo changed
+		return
+	fi
+	[ "$key" != header ] || forget_expected
+}
+
+# --- the results
+
+items="boot init_boot vendor_boot dtbo vbmeta recovery header"
+
+# Reads KEY=VALUE lines of the seven items, writes the file for everybody.
+# "format" goes up when a key changes its meaning or goes.
+#
+#   format=1
+#   start=       the kernel's name for this start (/proc/sys/kernel/random/
+#                boot_id): results with another one are of an earlier start
+#   result=      ok | changed | incomplete (something could not be compared)
+#   encrypted=   yes | no | unknown: the root partition
+#   boot= init_boot= vendor_boot= dtbo=
+#                ok | changed | unreadable (partition or package's image)
+#   vbmeta= recovery= header=
+#                ok | recorded (seen for the first time) | changed |
+#                unreadable | unknown (what was accepted is damaged) |
+#                busy (the root is being encrypted)
+results() {
+	local lines overall=ok encrypted=unknown
+	lines=$(cat)
+	case "$lines" in
+		*=changed*) overall=changed ;;
+		*=unreadable*|*=unknown*) overall=incomplete ;;
+	esac
+	if [ -r "$root_part" ]; then
+		encrypted=no
+		! cryptsetup isLuks "$root_part" 2>/dev/null || encrypted=yes
+	fi
+	put "$result" 644 <<EOR
+format=1
+start=$(cat /proc/sys/kernel/random/boot_id)
+result=$overall
+encrypted=$encrypted
+$lines
+EOR
+}
+
+result_of() {
+	sed -n "s/^$1=\([a-z]*\)\$/\1/p" "$result" 2>/dev/null | head -n 1
+}
+
+run() {
+	local lines='' name
+	need_write
+	for name in boot init_boot vendor_boot dtbo; do
+		lines+="$name=$(check_image "$name")"$'\n'
+	done
+	lock_state
+	for name in vbmeta recovery header; do
+		lines+="$name=$(judge "$name")"$'\n'
+	done
+	printf %s "$lines" | results || exit 1
+	status
+}
+
+status() {
+	[ -r "$result" ] || die "there are no results yet"
+	sed 1,2d "$result"
+}
+
+accept() {
+	local key value lines=''
+	need_write
+	for key; do
+		case $key in recovery|vbmeta|header) ;; *) die "accept what? recovery, vbmeta or header" ;; esac
+	done
+	lock_state
+	if [ $# = 0 ]; then
+		for key in recovery vbmeta header; do
+			case "$(result_of "$key")" in changed|unknown) set -- "$@" "$key" ;; esac
+		done
+		[ $# != 0 ] || die "there is nothing to accept"
+	fi
+	for key; do
+		value=$(now "$key") && [ -n "$value" ] || die "$key cannot be read; nothing accepted for it"
+		[ "$value" != busy ] || die "the root partition is still being encrypted; nothing accepted for its header"
+		accept_as "$key" "$value" || exit 1
+		[ "$key" != header ] || forget_expected
+		echo "Accepted as it is now: $key."
+	done
+	# The page and the next login go by the results.
+	[ -n "$(result_of result)" ] || return 0
+	for key in $items; do
+		value=$(result_of "$key")
+		case " $* " in *" $key "*) value=ok ;; esac
+		lines+="$key=${value:-unreadable}"$'\n'
+	done
+	printf %s "$lines" | results
+}
+
+known() {
+	need_write
+	lock_state
+	[ -e "$accepted" ] || return 1
+	case "$(judge header)" in ok|recorded) ;; *) return 1 ;; esac
+}
+
+case "${1:-}" in
+	run) run ;;
+	status) status ;;
+	accept) shift; accept "$@" ;;
+	known) known ;;
+	expect)
+		case "${2:-}" in encrypt|pin|engine) ;; *) die "expect what?" ;; esac
+		# After a change that nobody accepted this one would hide it.
+		known || exit 0
+		echo "$2" | put "$expected" 600 ;;
+	*)
+		sed -n '/^#   gts9p-boot-check run/,/^#$/p' "$0" | sed 's/^# \{0,3\}//' >&2
+		exit 2 ;;
+esac

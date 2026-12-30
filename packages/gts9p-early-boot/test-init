@@ -5,7 +5,7 @@
 # programs (a token's fields, the kinds of PIN refused, a key's bytes,
 # times in words), which volumes go to the storage controller's engine, and
 # what becomes of a prompt (the number pad and its stand-in, nobody there, a
-# wait of the secure element), cut out of the script itself.
+# wait of the secure element) and the status screen, cut out of the script itself.
 #   busybox sh test-init INIT
 set -u
 init=${1:?INIT}
@@ -13,7 +13,8 @@ bad=0
 t=$(mktemp -d)
 trap 'rm -r "$t"' EXIT
 for name in recovery_form battery_ok pin_fields weak_pin date_dm date_pin bright_loop volume_down_key hex_bytes span ticks pause first_free inline_segment \
-		ask keyboard element_waits switch_off; do
+		ask keyboard element_waits switch_off \
+		pin_failure progress_fields encrypt_follow status_put status_start status_runs status_drop status status_seen status_hide status_end; do
 	# without the kernel log, which a build cannot write to
 	sed -n "/^$name() {\$/,/^}\$/p" "$init" | sed 's|/dev/kmsg|/dev/null|' > "$t/$name"
 	[ -s "$t/$name" ] || { echo "init has no function $name" >&2; exit 1; }
@@ -214,10 +215,113 @@ same "engine: status for a volume that fits" $? 0
 dump 4096 aes-xts-plain64 512 "$whole" 16777216 | inline_segment > /dev/null
 same "engine: status for one that does not" $? 1
 
+# The status screen, with a stand-in for its program: a process that does
+# what $t/how says (follow: gives every state's word back; still: nothing).
+log() { echo "log: $*" >> "$t/said"; }
+said() { cat "$t/said" 2>/dev/null | tr '\n' '|'; rm -f "$t/said"; }
+status_dir=$t/status
+status_pid=
+status_word=0
+status_off=
+timeout() { echo "timeout $*" >> "$t/said"; }
+state() { tr '\n' '|' < "$status_dir/state"; }
+#   screen HOW   (as status_start would leave it)
+screen() {
+	rm -rf "$status_dir"; mkdir "$status_dir"
+	status_off=
+	status_put hide
+	if [ "$1" = follow ]; then
+		while :; do head -n 1 "$status_dir/state" > "$status_dir/shown.new" && mv "$status_dir/shown.new" "$status_dir/shown"; sleep 0.02; done 2>/dev/null &
+	else
+		sleep 60 &
+	fi
+	status_pid=$!
+}
+# (the console is not this test's to write to)
+sed "s|> /dev/tty0|>> $t/console|" "$t/status" > "$t/status.here"; . "$t/status.here"
+status busy A B
+same "status, no program" "$(said)$status_word" 0
+same "status, no program: the console" "$(tr '\n' '|' < "$t/console")" "|  A|  B|"
+rm "$t/console"
+screen follow
+status "progress 12 34" "A title" "A text"
+same "status: the file" "$(state)" "2|progress 12 34|A title|A text|"
+status_seen 200; same "status_seen: on the screen" $? 0
+status_hide
+same "status_hide" "$(state)$(said)" "3|hide|||"
+#   (the console is not this test's to clear)
+sed 's|> /dev/tty0|> /dev/null|' "$t/status_end" > "$t/status_end.here"; . "$t/status_end.here"
+status_end
+same "status_end" "$status_pid$(said)" ""
+drop="timeout -s KILL 2 unl0kr --console-text|"
+screen still
+gone=$status_pid
+a=$(ticks); status_hide; b=$(ticks)
+same "status_hide, it hangs" "$status_pid$(said)" "log: no status screen: it does not answer; the console's text in its place|$drop"
+[ $((b - a)) -le 300 ] || same "status_hide, it hangs: time" $((b - a)) "about 200"
+sleep 0.1; status_pid=$gone; status_runs; same "status_hide, it hangs: killed" $? 1; status_pid=
+status busy A B; status_hide; status_end
+same "status, after that" "$(said)" ""
+same "status, after that: not started again" "$(status_start; echo $?)" 1
+screen still
+kill -9 "$status_pid"; sleep 0.1
+status busy A B
+same "status, it has ended" "$status_pid$(said)" "log: no status screen: it has ended; the console's text in its place|$drop"
+screen still
+kill -9 "$status_pid"; sleep 0.1
+status_end
+same "status_end, it has ended" "$status_pid$(said)" "log: no status screen: it has ended; the console's text in its place|$drop"
+unset -f timeout
+
+# What the owner reads when no PIN was set: every result that set_pin gives
+# has words of its own or the general ones, and only those that leave the PIN
+# from before alone say that nothing was changed.
+grep -o 'pin_result="not set: [^"]*' "$init" | sed 's/^pin_result="//' > "$t/results"
+[ "$(grep -c '' "$t/results")" -ge 12 ] || same "pin_failure: results in init" "$(grep -c '' "$t/results")" "12 or more"
+while IFS= read -r line; do
+	case "$line" in
+		*"gone too"*|*"header did not take"*) want=no ;;
+		*"no PIN was given"*|*"no recovery key"*|*"still being encrypted"*) want=either ;;
+		*) want=yes ;;
+	esac
+	got=no
+	case "$(pin_failure "$line")" in '') got=empty ;; *"Nothing was changed"*) got=yes ;; esac
+	[ $want = either ] && [ $got != empty ] || same "pin_failure, $line" $got $want
+done < "$t/results"
+
+# cryptsetup's progress lines.
+#   progress WHAT LINE EXPECTED
+progress() {
+	permille= seconds_left=
+	progress_fields "$2"
+	same "progress, $1" "$? $permille $seconds_left" "$3"
+}
+json() { printf '{"device":"/dev/sda9","device_bytes":"%s","device_size":"%s","speed":"233000000","eta_ms":"%s","time_ms":"10000"}' "$@"; }
+progress "at the start" "$(json 0 239421407232 1027559)" "0 0 1028"
+progress "in between" "$(json 101323046912 239421407232 592696)" "0 423 593"
+progress "at the end" "$(json 239421407232 239421407232 0)" "0 1000 0"
+progress "no size" "$(json 1 0 0)" "1  "
+progress "words" "Finished, time 00m00s, 2984 MiB written" "1  "
+progress "not a number" "$(json 12x 239421407232 5)" "1  "
+# encrypt_follow on lines that come in pieces.
+sed "s|> /dev/tty0|>> $t/console|" "$t/encrypt_follow" > "$t/encrypt_follow.here"; . "$t/encrypt_follow.here"
+rm -f "$t/console"
+status() { echo "status: $*" >> "$t/said"; }
+encrypt_said=$t/encrypt
+printf 'checking the file system\nmaking' > "$encrypt_said"
+encrypt_follow "Keep it on." < "$encrypt_said" & follower=$!
+sleep 0.7
+printf ' room: 32 MiB\n%s\n' "$(json 50 1000 90000)" >> "$encrypt_said"
+sleep 0.7
+echo "the end" >> "$encrypt_said"; : > "$encrypt_said.end"
+wait $follower
+same "encrypt_follow: console" "$(tr '\n' '|' < "$t/console")" \
+	"checking the file system|making room: 32 MiB|  5% complete, 90 seconds left|the end|"
+same "encrypt_follow: status" "$(said)" "status: busy Encrypting your tablet Checking the storage first. Keep it on.|status: busy Encrypting your tablet Keep it on.|status: progress 50 90 Encrypting your tablet Keep it on.|"
+status_hide() { echo "hide" >> "$t/said"; }
+
 # The prompts.  keyboard, with a stand-in for unl0kr: what it is called with.
 log() { echo "log: $*" >> "$t/said"; }
-show() { echo "show: $*" >> "$t/said"; }
-said() { cat "$t/said" 2>/dev/null | tr '\n' '|'; rm -f "$t/said"; }
 ask_conf=$t/ask.conf
 idle_status=3
 ask_seconds=
@@ -240,6 +344,8 @@ same "keyboard, full" "$(said)" "-n -C $t/ask.conf -m The message|[general] time
 # and answer.  A round after a wait of the element is the first one to count.
 keyboard() {
 	local rc answer
+	[ "$(tail -n 1 "$t/said" 2>/dev/null)" = hide ] || echo "NOT HIDDEN" >> "$t/said"
+	sed -i '$d' "$t/said"
 	echo "keyboard: $1, ${2:-full}, $3" >> "$t/said"
 	read -r rc answer < "$t/runs"
 	sed -i 1d "$t/runs"
@@ -321,7 +427,7 @@ element_stop() { echo "element_stop" >> "$t/said"; }
 sync() { echo "sync" >> "$t/said"; }
 poweroff() { echo "poweroff $*" >> "$t/said"; }
 switch_off
-same "switch_off" "$(said)" "show: |show: No input for 5 minutes. Switching off.|element_stop|pause 5|sync|poweroff -f|pause 10|log: the tablet did not switch off; asking again|"
+same "switch_off" "$(said)" "log: No input for 5 minutes. Switching off.|status: text Powering off No activity for 5 minutes.|element_stop|pause 5|sync|poweroff -f|pause 10|log: the tablet did not switch off; asking again|"
 
-[ $bad = 0 ] && echo "test-init: recovery key forms, the battery rule, the PIN's small parts, the engine's volumes and the prompts are as described"
+[ $bad = 0 ] && echo "test-init: recovery key forms, the battery rule, the PIN's small parts, the engine's volumes, the prompts and the status screen are as described"
 exit $bad

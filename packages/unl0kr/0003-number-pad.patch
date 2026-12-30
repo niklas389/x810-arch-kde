@@ -122,7 +122,7 @@ index 6573972..dce2832 100644
 +
 +static void set_numpad(bool show_numpad) {
 +    const int32_t hor_res = lv_display_get_horizontal_resolution(NULL);
-+    const int32_t numpad_height = lv_display_get_vertical_resolution(NULL) * 55 / 100;
++    const int32_t numpad_height = lv_display_get_vertical_resolution(NULL) * 47 / 100;
 +    const int32_t height = show_numpad ? numpad_height : full_keyboard_height;
 +
 +    is_numpad = show_numpad;

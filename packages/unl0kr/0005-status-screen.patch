@@ -1,0 +1,753 @@
+unl0kr: a status screen
+
+unl0kr --status=DIR asks for nothing and shows what the file DIR/state says, in
+the theme's look: a title, a line of text, and a bar with the progress, a
+countdown or a piece that goes to and fro.  The content wanders slowly over the
+screen (OLED).  The file is polled, so whoever writes it never waits.  The
+console is held in graphics mode from the start to the end, so that no text is
+seen between this and the keyboard; a process of its own watches the one that
+draws and gives the console back when that ends or hangs.  unl0kr
+--console-text does so when both were killed.
+
+diff -ruN a/man/unl0kr.1.scd b/man/unl0kr.1.scd
+--- a/man/unl0kr.1.scd	2026-12-30 23:54:36.947124871 +0100
++++ b/man/unl0kr.1.scd	2026-12-30 23:54:36.992343299 +0100
+@@ -40,11 +40,36 @@
+ 	Print this message and exit.
+ *-n*
+ 	Do not append a newline character to a password.
++*--status=DIR*
++	Ask for nothing and read no input. Show what the file DIR/state says, until
++	terminated; see *STATUS SCREEN*.
++*--console-text*
++	Put the console back into text mode and exit: for when a status screen was
++	killed and could not do so itself.
+ *-v, --verbose*
+ 	Enable more detailed logging output on STDERR.
+ *-V, --version*
+ 	Print the unl0kr version and exit.
+ 
++# STATUS SCREEN
++
++With *--status=DIR* the program shows a title, a line of explanation and what
++goes on, in the theme's colours, and moves them slowly over the screen. It
++polls the file DIR/state, which is to be replaced as a whole (written next to it
++and renamed), so nobody ever waits for this program. Its lines:
++
++	. a word for this state, given back in DIR/shown once it is on the screen
++	. what to show: *busy*, *text*, *wait* SECONDS (counts down),
++	  *progress* PERMILLE SECONDS_LEFT (-1: not known), or *hide*: draw nothing,
++	  another program has the screen
++	. the title
++	. the explanation
++
++The console is held in graphics mode from the start to the end, also over
++*hide*. The program watches itself: if the part that draws ends or does not
++answer for five seconds, the console goes back to text and the program exits
++with status 1. Terminated, it puts the console back and exits with status 0.
++
+ # EXAMPLES
+ 
+ *Decrypt /dev/sda1 to name "root"*
+diff -ruN a/unl0kr/command_line.c b/unl0kr/command_line.c
+--- a/unl0kr/command_line.c	2026-12-30 23:54:36.947733362 +0100
++++ b/unl0kr/command_line.c	2026-12-30 23:54:36.992982627 +0100
+@@ -17,6 +17,15 @@
+ 
+ 
+ /**
++ * Defines
++ */
++
++/* Long options without a short one */
++#define OPT_STATUS          1000
++#define OPT_CONSOLE_TEXT    1001
++
++
++/**
+  * Static prototypes
+  */
+ 
+@@ -43,6 +52,8 @@
+     opts->config_files = NULL;
+     opts->message = NULL;
+     opts->newline = true;
++    opts->status_dir = NULL;
++    opts->console_text = false;
+ }
+ 
+ static void print_usage() {
+@@ -69,6 +80,9 @@
+         "  -d  --dpi=N               Override the display's DPI value\n"
+         "  -h, --help                Print this message and exit\n"
+         "  -n                        Do not append a newline character to a password\n"
++        "      --status=DIR          Ask for nothing: show what DIR/state says, until\n"
++        "                            terminated (see the manual page)\n"
++        "      --console-text        Put the console back into text mode and exit\n"
+         "  -v, --verbose             Enable more detailed logging output on STDERR\n"
+         "  -V, --version             Print the unl0kr version and exit\n");
+         /*-------------------------------- 78 CHARS --------------------------------*/
+@@ -87,6 +101,8 @@
+         { "config-override", required_argument, NULL, 'C' },
+         { "geometry",        required_argument, NULL, 'g' },
+         { "dpi",             required_argument, NULL, 'd' },
++        { "status",          required_argument, NULL, OPT_STATUS },
++        { "console-text",    no_argument,       NULL, OPT_CONSOLE_TEXT },
+         { "help",            no_argument,       NULL, 'h' },
+         { "verbose",         no_argument,       NULL, 'v' },
+         { "version",         no_argument,       NULL, 'V' },
+@@ -125,6 +141,12 @@
+         case 'n':
+             opts->newline = false;
+             break;
++        case OPT_STATUS:
++            opts->status_dir = optarg;
++            break;
++        case OPT_CONSOLE_TEXT:
++            opts->console_text = true;
++            break;
+         case 'v':
+             opts->common.verbose = true;
+             break;
+diff -ruN a/unl0kr/command_line.h b/unl0kr/command_line.h
+--- a/unl0kr/command_line.h	2026-12-30 23:54:36.947737289 +0100
++++ b/unl0kr/command_line.h	2026-12-30 23:54:36.992988468 +0100
+@@ -24,6 +24,10 @@
+     /* Message for a user */
+     const char *message;
+     bool newline;
++    /* If not NULL, show the state files of this directory instead of asking for anything */
++    const char *status_dir;
++    /* If true, only put the console back into text mode */
++    bool console_text;
+ } ul_cli_opts;
+ 
+ /**
+diff -ruN a/unl0kr/main.c b/unl0kr/main.c
+--- a/unl0kr/main.c	2026-12-30 23:54:36.948298832 +0100
++++ b/unl0kr/main.c	2026-12-30 23:54:36.993541244 +0100
+@@ -6,6 +6,7 @@
+ 
+ #include "command_line.h"
+ #include "config.h"
++#include "status.h"
+ #include "unl0kr.h"
+ 
+ #include "../shared/backends.h"
+@@ -496,6 +497,14 @@
+     ul_config_parse_directory("/etc/unl0kr.conf.d", &conf_opts);
+     ul_config_parse_files(cli_opts.config_files, cli_opts.num_config_files, &conf_opts);
+ 
++    /* The other two uses of this program: no keyboard, no input, no password */
++    if (cli_opts.console_text) {
++        return ul_status_console_text();
++    }
++    if (cli_opts.status_dir) {
++        return ul_status_run(cli_opts.status_dir, &cli_opts, &conf_opts);
++    }
++
+     /* Prepare current TTY and clean up on termination */
+     bbx_terminal_prepare_current_terminal(!conf_opts.quirks.terminal_prevent_graphics_mode, !conf_opts.quirks.terminal_allow_keyboard_input);
+     struct sigaction action;
+diff -ruN a/unl0kr/meson.build b/unl0kr/meson.build
+--- a/unl0kr/meson.build	2026-12-30 23:54:36.947757317 +0100
++++ b/unl0kr/meson.build	2026-12-30 23:54:36.993008776 +0100
+@@ -6,6 +6,7 @@
+     'config.c',
+     'main.c',
+     'sq2lv_layouts.c',
++    'status.c',
+ )
+ 
+ unl0kr_dependencies = [
+diff -ruN a/unl0kr/status.c b/unl0kr/status.c
+--- a/unl0kr/status.c	1970-01-01 01:00:00.000000000 +0100
++++ b/unl0kr/status.c	2026-12-31 00:08:57.872451627 +0100
+@@ -0,0 +1,553 @@
++/**
++ * Copyright 2026 the x810-arch-kde authors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#define _GNU_SOURCE /* pipe2() */
++
++#include "status.h"
++
++#include "../shared/display.h"
++#include "../shared/log.h"
++#include "../shared/theme.h"
++#include "../shared/themes.h"
++
++#include "lvgl/lvgl.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <poll.h>
++#include <signal.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++#include <linux/kd.h>
++
++#include <sys/inotify.h>
++#include <sys/ioctl.h>
++#include <sys/prctl.h>
++#include <sys/wait.h>
++
++
++/**
++ * Defines
++ */
++
++/* The part that draws has this long for a sign of life (ms), and the framebuffer to appear */
++#define HANG_TIME           5000
++#define FRAMEBUFFER_TIME    10000
++
++/* Between two pictures (ms): with and without something that moves by itself */
++#define FRAME_BUSY          50
++#define FRAME_IDLE          250
++
++/* The moving piece of the bar: one way takes this long (ms) */
++#define BUSY_WAY            6000
++
++/* The content starts to wander after DRIFT_AFTER ms, by one pixel to the side every
++ * DRIFT_STEP ms and one up or down every second time */
++#define DRIFT_AFTER         15000
++#define DRIFT_STEP          500
++
++
++/**
++ * Types
++ */
++
++typedef enum {
++    KIND_HIDE,
++    KIND_TEXT,
++    KIND_BUSY,
++    KIND_WAIT,
++    KIND_PROGRESS
++} kind_t;
++
++typedef struct {
++    char word[64];
++    kind_t kind;
++    long a;
++    long b;
++    char title[128];
++    char text[512];
++} state_t;
++
++
++/**
++ * Static variables
++ */
++
++static volatile sig_atomic_t is_terminated = 0;
++
++static lv_obj_t *block;
++static lv_obj_t *title_label;
++static lv_obj_t *text_label;
++static lv_obj_t *track;
++static lv_obj_t *indicator;
++static lv_obj_t *left_label;
++static lv_obj_t *right_label;
++
++static int32_t block_width;
++static int32_t bar_width;   /* inside the outline */
++static int32_t bar_height;
++
++static state_t state;
++static uint32_t wait_end;
++static uint32_t wait_total;
++static uint32_t shown_since;
++static uint32_t drift_steps;
++static int32_t drift_x;
++static int32_t drift_y;
++
++
++/**
++ * Console
++ */
++
++static int open_console(void) {
++    int fd = open("/dev/tty0", O_RDWR | O_NOCTTY | O_CLOEXEC);
++    if (fd < 0) {
++        fprintf(stderr, "unl0kr: status: /dev/tty0: %s\n", strerror(errno));
++    }
++    return fd;
++}
++
++int ul_status_console_text(void) {
++    int fd = open_console();
++    if (fd < 0) {
++        return EXIT_FAILURE;
++    }
++    int r = ioctl(fd, KDSETMODE, KD_TEXT);
++    close(fd);
++    return r == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
++}
++
++
++/**
++ * State files
++ */
++
++/* One line of the buffer, cut to the size, without control characters. */
++static char *take_line(char *from, char *to, size_t size) {
++    size_t n = 0;
++    while (*from && *from != '\n') {
++        if (n + 1 < size && (unsigned char)*from >= ' ') {
++            to[n++] = *from;
++        }
++        from++;
++    }
++    to[n] = '\0';
++    return *from ? from + 1 : from;
++}
++
++/* Read the state file; false if it is missing or not one. */
++static bool read_state(const char *dir, state_t *out) {
++    char path[PATH_MAX], buffer[1024], what[64];
++    snprintf(path, sizeof(path), "%s/state", dir);
++    int fd = open(path, O_RDONLY | O_CLOEXEC);
++    if (fd < 0) {
++        return false;
++    }
++    ssize_t n = read(fd, buffer, sizeof(buffer) - 1);
++    close(fd);
++    if (n <= 0) {
++        return false;
++    }
++    buffer[n] = '\0';
++
++    memset(out, 0, sizeof(*out));
++    char *at = take_line(buffer, out->word, sizeof(out->word));
++    at = take_line(at, what, sizeof(what));
++    at = take_line(at, out->title, sizeof(out->title));
++    take_line(at, out->text, sizeof(out->text));
++
++    char name[16] = "";
++    out->b = -1;
++    sscanf(what, "%15s %ld %ld", name, &out->a, &out->b);
++    if (strcmp(name, "hide") == 0) {
++        out->kind = KIND_HIDE;
++    } else if (strcmp(name, "text") == 0) {
++        out->kind = KIND_TEXT;
++    } else if (strcmp(name, "busy") == 0) {
++        out->kind = KIND_BUSY;
++    } else if (strcmp(name, "wait") == 0) {
++        out->kind = KIND_WAIT;
++        out->a = LV_CLAMP(0, out->a, 86400);
++    } else if (strcmp(name, "progress") == 0) {
++        out->kind = KIND_PROGRESS;
++        out->a = LV_CLAMP(0, out->a, 1000);
++    } else {
++        return false;
++    }
++    return true;
++}
++
++/* Give the state's word back: it is on the screen, or the screen is left alone. */
++static void acknowledge(const char *dir, const char *word) {
++    char new_path[PATH_MAX], path[PATH_MAX];
++    snprintf(new_path, sizeof(new_path), "%s/shown.new", dir);
++    snprintf(path, sizeof(path), "%s/shown", dir);
++    FILE *file = fopen(new_path, "we");
++    if (!file) {
++        return;
++    }
++    fprintf(file, "%s\n", word);
++    if (fclose(file) == 0) {
++        rename(new_path, path);
++    }
++}
++
++
++/**
++ * Drawing
++ */
++
++/* An object without any looks of its own. */
++static lv_obj_t *create_plain(lv_obj_t *parent) {
++    lv_obj_t *obj = lv_obj_create(parent);
++    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
++    return obj;
++}
++
++static void create_widgets(const bbx_theme *theme) {
++    const int32_t hor_res = lv_display_get_horizontal_resolution(NULL);
++    const lv_color_t dim = lv_color_mix(lv_color_hex(theme->label.fg_color), lv_color_hex(theme->window.bg_color), 200);
++
++    lv_obj_t *screen = lv_screen_active();
++    lv_theme_apply(screen);
++    lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
++
++    block_width = LV_MIN(hor_res * 2 / 5, 1200);
++    block = create_plain(screen);
++    lv_obj_set_size(block, block_width, LV_SIZE_CONTENT);
++
++    title_label = lv_label_create(block);
++    lv_obj_set_width(title_label, block_width);
++
++    text_label = lv_label_create(block);
++    lv_obj_set_width(text_label, block_width);
++    lv_obj_set_style_text_color(text_label, dim, LV_PART_MAIN);
++
++    const int32_t border = LV_MAX(lv_dpx(theme->bar.border_width), 1);
++    bar_height = LV_MAX(lv_dpx(8), 4);
++    bar_width = block_width - 2 * border;
++    track = create_plain(block);
++    lv_obj_set_size(track, block_width, bar_height + 2 * border);
++    lv_obj_set_style_border_width(track, border, LV_PART_MAIN);
++    lv_obj_set_style_border_color(track, lv_color_hex(theme->bar.border_color), LV_PART_MAIN);
++
++    indicator = create_plain(track);
++    lv_obj_set_size(indicator, 0, bar_height);
++    lv_obj_set_style_bg_opa(indicator, LV_OPA_COVER, LV_PART_MAIN);
++    lv_obj_set_style_bg_color(indicator, lv_color_hex(theme->bar.indicator.bg_color), LV_PART_MAIN);
++
++    left_label = lv_label_create(block);
++    right_label = lv_label_create(block);
++    lv_obj_set_style_text_color(left_label, dim, LV_PART_MAIN);
++    lv_obj_set_style_text_color(right_label, dim, LV_PART_MAIN);
++}
++
++/* Set a label's text if it is another one, so that nothing is drawn for nothing. */
++static void set_text(lv_obj_t *label, const char *text) {
++    if (strcmp(lv_label_get_text(label), text) != 0) {
++        lv_label_set_text(label, text);
++    }
++}
++
++/* Put the parts below each other: the gaps are the prompt's 10 pixels, and more around the bar. */
++static void arrange(void) {
++    const bool has_bar = state.kind != KIND_TEXT;
++    int32_t y = 0;
++    lv_obj_update_layout(block);
++    lv_obj_set_pos(title_label, 0, y);
++    y += lv_obj_get_height(title_label) + 10;
++    lv_obj_set_pos(text_label, 0, y);
++    y += lv_obj_get_height(text_label) + 40;
++    lv_obj_set_flag(track, LV_OBJ_FLAG_HIDDEN, !has_bar);
++    lv_obj_set_flag(left_label, LV_OBJ_FLAG_HIDDEN, !has_bar);
++    lv_obj_set_flag(right_label, LV_OBJ_FLAG_HIDDEN, !has_bar);
++    lv_obj_set_pos(track, 0, y);
++    y += bar_height + 20;
++    lv_obj_align(left_label, LV_ALIGN_TOP_LEFT, 0, y);
++    lv_obj_align(right_label, LV_ALIGN_TOP_RIGHT, 0, y);
++    lv_obj_update_layout(block);
++}
++
++static void set_indicator(int32_t x, int32_t width) {
++    lv_obj_set_pos(indicator, x, 0);
++    lv_obj_set_width(indicator, width);
++}
++
++/* The piece that goes to and fro, slower towards the ends. */
++static void draw_busy(void) {
++    const int32_t width = bar_width / 8;
++    const uint32_t at = lv_tick_elaps(shown_since) % (2 * BUSY_WAY);
++    const int32_t way = at < BUSY_WAY ? at : 2 * BUSY_WAY - at;
++    set_indicator(lv_bezier3(lv_map(way, 0, BUSY_WAY, 0, LV_BEZIER_VAL_MAX), 0, 100, LV_BEZIER_VAL_MAX - 100,
++        LV_BEZIER_VAL_MAX) * (bar_width - width) / LV_BEZIER_VAL_MAX, width);
++}
++
++static void draw_wait(void) {
++    const int32_t left_ms = (int32_t)(wait_end - lv_tick_get());
++    if (left_ms <= 0) {
++        /* The caller says when it is really over */
++        set_text(left_label, "");
++        draw_busy();
++        return;
++    }
++    char buffer[32];
++    const int32_t left = (left_ms + 999) / 1000;
++    if (left >= 3600) {
++        snprintf(buffer, sizeof(buffer), "%d:%02d:%02d", (int)(left / 3600), (int)(left / 60 % 60), (int)(left % 60));
++    } else {
++        snprintf(buffer, sizeof(buffer), "%d:%02d", (int)(left / 60), (int)(left % 60));
++    }
++    set_text(left_label, buffer);
++    set_indicator(0, (int32_t)((int64_t)bar_width * left / LV_MAX((int32_t)(wait_total / 1000), left)));
++}
++
++static void draw_progress(void) {
++    char buffer[64];
++    snprintf(buffer, sizeof(buffer), "%d%%", (int)(state.a / 10));
++    set_text(left_label, buffer);
++    if (state.b < 0) {
++        buffer[0] = '\0';
++    } else if (state.b < 60) {
++        snprintf(buffer, sizeof(buffer), "Less than a minute left");
++    } else if (state.b < 5400) {
++        const long minutes = (state.b + 59) / 60;
++        snprintf(buffer, sizeof(buffer), "About %ld minute%s left", minutes, minutes == 1 ? "" : "s");
++    } else {
++        snprintf(buffer, sizeof(buffer), "About %ld h %02ld min left", state.b / 3600, state.b / 60 % 60);
++    }
++    set_text(right_label, buffer);
++    set_indicator(0, bar_width * state.a / 1000);
++}
++
++/* Where the block stands: in the middle first, then wandering from edge to edge. */
++static void place_block(bool is_new) {
++    const int32_t margin = 40;
++    const int32_t room_x = LV_MAX(lv_display_get_horizontal_resolution(NULL) - block_width - 2 * margin, 2);
++    const int32_t room_y = LV_MAX(lv_display_get_vertical_resolution(NULL) - lv_obj_get_height(block) - 2 * margin, 2);
++    static int32_t direction_x = 1, direction_y = 1;
++
++    if (is_new) {
++        drift_steps = 0;
++        drift_x = room_x / 2;
++        drift_y = room_y / 2;
++        direction_x = direction_y = 1;
++    }
++    const uint32_t on = lv_tick_elaps(shown_since);
++    const uint32_t steps = on < DRIFT_AFTER ? 0 : (on - DRIFT_AFTER) / DRIFT_STEP;
++    while (drift_steps < steps) {
++        drift_steps++;
++        drift_x += direction_x;
++        if (drift_steps % 2 == 0) {
++            drift_y += direction_y;
++        }
++        if (drift_x <= 0 || drift_x >= room_x) {
++            direction_x = drift_x <= 0 ? 1 : -1;
++        }
++        if (drift_y <= 0 || drift_y >= room_y) {
++            direction_y = drift_y <= 0 ? 1 : -1;
++        }
++    }
++    lv_obj_set_pos(block, margin + LV_CLAMP(0, drift_x, room_x), margin + LV_CLAMP(0, drift_y, room_y));
++}
++
++/* Take over a new state. */
++static void change_state(const state_t *to) {
++    const bool was_hidden = state.kind == KIND_HIDE;
++    const bool was_waiting = state.kind == KIND_WAIT;
++
++    if (to->kind == KIND_WAIT) {
++        const uint32_t end = lv_tick_get() + (uint32_t)to->a * 1000;
++        const int32_t off = (int32_t)(end - wait_end);
++        /* The same wait, told again: no hopping for a second more or less */
++        if (!was_waiting || off < -2000 || off > 2000) {
++            wait_end = end;
++            if (!was_waiting || off > 0) {
++                wait_total = (uint32_t)to->a * 1000;
++            }
++        }
++    }
++    if (to->kind != state.kind) {
++        set_text(left_label, "");
++        set_text(right_label, "");
++    }
++    state = *to;
++    if (state.kind == KIND_HIDE) {
++        return;
++    }
++    set_text(title_label, state.title);
++    set_text(text_label, state.text);
++    if (was_hidden) {
++        shown_since = lv_tick_get();
++        lv_obj_invalidate(lv_screen_active()); /* another program has drawn meanwhile */
++    }
++    arrange();
++    place_block(was_hidden);
++}
++
++static void draw_state(void) {
++    switch (state.kind) {
++    case KIND_BUSY: draw_busy(); break;
++    case KIND_WAIT: draw_wait(); break;
++    case KIND_PROGRESS: draw_progress(); break;
++    default: break;
++    }
++    place_block(false);
++    lv_refr_now(NULL);
++}
++
++/* The part that draws.  It says through the pipe that it goes on. */
++static int draw(const char *dir, int console, int alive, const ul_cli_opts *cli_opts, const ul_config_opts *conf_opts) {
++    for (int waited = 0; access("/dev/fb0", R_OK | W_OK) != 0; waited += 50) {
++        if (waited >= FRAMEBUFFER_TIME) {
++            fprintf(stderr, "unl0kr: status: no framebuffer\n");
++            return EXIT_FAILURE;
++        }
++        (void)!write(alive, "", 1);
++        usleep(50 * 1000);
++    }
++
++    lv_init();
++    lv_log_register_print_cb(bbx_log_print_cb);
++    bbx_display_config_t display_config = {
++        .hor_res = cli_opts->common.hor_res,
++        .ver_res = cli_opts->common.ver_res,
++        .x_offset = cli_opts->common.x_offset,
++        .y_offset = cli_opts->common.y_offset,
++        .dpi = cli_opts->common.dpi,
++        .fbdev_force_refresh = conf_opts->quirks.fbdev_force_refresh
++    };
++    if (!bbx_display_create(conf_opts->general.backend, &display_config)) {
++        return EXIT_FAILURE;
++    }
++    const bbx_theme *theme = bbx_themes_themes[conf_opts->theme.default_id];
++    bbx_theme_apply(theme);
++    create_widgets(theme);
++
++    /* Notified of a new state at once; without that it is looked for with every picture */
++    int watch = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
++    if (watch >= 0) {
++        inotify_add_watch(watch, dir, IN_MOVED_TO);
++    }
++
++    state.kind = KIND_HIDE;
++    while (1) {
++        (void)!write(alive, "", 1);
++
++        state_t now;
++        const bool is_changed = read_state(dir, &now) && memcmp(&now, &state, sizeof(now)) != 0;
++        if (is_changed) {
++            if (state.kind == KIND_HIDE && now.kind != KIND_HIDE) {
++                /* Whoever had the screen meanwhile may have left the console in text mode */
++                ioctl(console, KDSETMODE, KD_GRAPHICS);
++            }
++            change_state(&now);
++        }
++        if (state.kind != KIND_HIDE) {
++            draw_state();
++        }
++        if (is_changed) {
++            acknowledge(dir, state.word);
++        }
++
++        const bool is_moving = state.kind == KIND_BUSY || (state.kind == KIND_WAIT && (int32_t)(wait_end - lv_tick_get()) <= 0);
++        struct pollfd event = { .fd = watch, .events = POLLIN };
++        if (poll(&event, 1, is_moving ? FRAME_BUSY : FRAME_IDLE) > 0) {
++            char events[4096];
++            while (read(watch, events, sizeof(events)) > 0);
++        }
++    }
++}
++
++
++/**
++ * The part that watches
++ */
++
++static void terminated(int signum) {
++    LV_UNUSED(signum);
++    is_terminated = 1;
++}
++
++static uint32_t milliseconds(void) {
++    struct timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
++}
++
++int ul_status_run(const char *dir, const ul_cli_opts *cli_opts, const ul_config_opts *conf_opts) {
++    int alive[2];
++    int console = open_console();
++    if (console < 0 || pipe2(alive, O_CLOEXEC | O_NONBLOCK) != 0) {
++        return EXIT_FAILURE;
++    }
++    struct sigaction action;
++    memset(&action, 0, sizeof(action));
++    action.sa_handler = terminated;
++    sigaction(SIGINT, &action, NULL);
++    sigaction(SIGTERM, &action, NULL);
++
++    /* First of all: from here on nobody sees the console's text, also between two programs */
++    if (ioctl(console, KDSETMODE, KD_GRAPHICS) != 0) {
++        fprintf(stderr, "unl0kr: status: no graphics mode: %s\n", strerror(errno));
++        return EXIT_FAILURE;
++    }
++    state_t first;
++    if (read_state(dir, &first) && first.kind == KIND_HIDE) {
++        acknowledge(dir, first.word);
++    }
++
++    const pid_t parent = getpid();
++    const pid_t child = fork();
++    if (child == 0) {
++        prctl(PR_SET_PDEATHSIG, SIGKILL);
++        signal(SIGINT, SIG_DFL);
++        signal(SIGTERM, SIG_DFL);
++        close(alive[0]);
++        if (getppid() != parent) {
++            _exit(EXIT_FAILURE);
++        }
++        (void)!nice(10); /* what it shows is more important than showing it */
++        _exit(draw(dir, console, alive[1], cli_opts, conf_opts));
++    }
++    close(alive[1]);
++
++    const char *why = "it could not be started";
++    if (child > 0) {
++        uint32_t last = milliseconds();
++        why = "it does not answer";
++        while (!is_terminated && milliseconds() - last < HANG_TIME) {
++            struct pollfd event = { .fd = alive[0], .events = POLLIN };
++            if (poll(&event, 1, 500) <= 0) {
++                continue;
++            }
++            char beats[256];
++            const ssize_t n = read(alive[0], beats, sizeof(beats));
++            if (n > 0) {
++                last = milliseconds();
++            } else if (n == 0) {
++                why = "it ended";
++                break;
++            }
++        }
++        /* Not waited for without an end: it may hang in the kernel */
++        kill(child, SIGKILL);
++        for (int i = 0; i < 25 && waitpid(child, NULL, WNOHANG) == 0; i++) {
++            usleep(20 * 1000);
++        }
++    }
++
++    if (!is_terminated) {
++        fprintf(stderr, "unl0kr: status: %s; back to the console's text\n", why);
++    }
++    ioctl(console, KDSETMODE, KD_TEXT);
++    return is_terminated ? EXIT_SUCCESS : EXIT_FAILURE;
++}
+diff -ruN a/unl0kr/status.h b/unl0kr/status.h
+--- a/unl0kr/status.h	1970-01-01 01:00:00.000000000 +0100
++++ b/unl0kr/status.h	2026-12-30 23:54:36.993550771 +0100
+@@ -0,0 +1,30 @@
++/**
++ * Copyright 2026 the x810-arch-kde authors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++
++#ifndef UL_STATUS_H
++#define UL_STATUS_H
++
++#include "command_line.h"
++#include "config.h"
++
++/**
++ * Show the state files of a directory until terminated: see STATUS SCREEN in the manual page.
++ *
++ * @param dir the directory with the file "state"
++ * @param cli_opts command line options
++ * @param conf_opts configuration
++ * @return exit status
++ */
++int ul_status_run(const char *dir, const ul_cli_opts *cli_opts, const ul_config_opts *conf_opts);
++
++/**
++ * Put the console back into text mode, which draws its text again.
++ *
++ * @return exit status
++ */
++int ul_status_console_text(void);
++
++#endif /* UL_STATUS_H */

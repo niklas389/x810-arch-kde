@@ -30,7 +30,7 @@ from galaxy_companion import device
 from galaxy_companion import i18n as upstream_i18n
 from galaxy_companion.hardware import HardwareState
 
-from galaxy_companion_kde import hardware_service, helper, i18n, main, pages
+from galaxy_companion_kde import boot_check, hardware_service, helper, i18n, main, pages
 from galaxy_companion_kde.actions_bridge import BREEZE_ICONS, ActionsBridge
 from galaxy_companion_kde.app_bridge import AppBridge
 from galaxy_companion_kde.battery_bridge import BatteryBridge
@@ -231,7 +231,7 @@ class Window(unittest.TestCase):
         cls.encryption_side = FakeEncryption()
         cls.encryption = EncryptionBridge(
             app, privileged=cls.encryption_side.privileged, read=cls.encryption_side.read,
-            restart=cls.encryption_side.restart)
+            restart=cls.encryption_side.restart, read_check=cls.encryption_side.read_check)
         cls.fingerprint = FingerprintBridge(app, manager=FakeFingerprintManager)
         cls.sensors = SensorsBridge(app, stream=sensor_stream, light=FakeLight)
         cls.pen = PenBridge(hardware, settings, app)
@@ -682,6 +682,76 @@ class Window(unittest.TestCase):
         self.assertTrue(self.says("Out of date: keys have changed since"))
         self.assert_no_messages()
 
+    def test_a_storage_without_encryption_is_warned_about(self):
+        self.show_encryption(**FakeEncryption.PLAIN)
+        self.assertTrue(self.says("Your data isn't encrypted."))
+        for gone in ("Automatic switch-off", "Startup check"):
+            self.assertFalse(self.shown(gone), gone)
+        switch = self.control("Remind me at login")
+        self.assertTrue(switch.property("checked"))
+        self.tap(switch)
+        self.assertFalse(boot_check.reminder())
+        self.assertFalse(self.control("Remind me at login").property("checked"))
+        self.assertTrue(self.says("Your data isn't encrypted."))  # here it stays
+        self.tap(self.control("Remind me at login"))
+        self.assertTrue(boot_check.reminder())
+        self.encryption_side.__init__()
+        self.show_encryption()
+        self.assertFalse(self.says("Your data isn't encrypted."))
+        self.assertEqual(self.encryption_side.requests, [])
+        self.assert_no_messages()
+
+    def test_choosing_when_it_switches_off(self):
+        self.show_encryption(switch_off="8")
+        box = self.control("Switch off when locked", "currentIndex")
+        self.assertEqual(box.property("currentIndex"), 2)
+        self.assertFalse(self.says("The saved setting can't be read"))
+        self.encryption_side.refusal = "gts9p-encryption: the setting could not be written"
+        box.setProperty("currentIndex", 4)
+        self.encryption.setSwitchOff(4)
+        self.assertTrue(wait_until(lambda: not self.encryption.busy))
+        settle()
+        self.assertEqual(box.property("currentIndex"), 2)
+        self.encryption_side.refusal = None
+        self.encryption.setSwitchOff(4)
+        self.assertTrue(wait_until(lambda: self.encryption.state["switchOffIndex"] == 4))
+        self.assertEqual(box.property("currentIndex"), 4)
+        self.assertFalse(self.shown("Restart now?"))
+        self.assertEqual([request[1:] for request in self.encryption_side.requests],
+                         [("switch-off-24", None)] * 2)
+        self.show_encryption("switch-off-damaged", switch_off="damaged")
+        self.assertTrue(self.says("The saved setting can't be read"))
+        self.assert_no_messages()
+
+    def test_changes_found_at_the_start(self):
+        self.encryption_side.found()
+        self.show_encryption("check-ok")
+        self.assertEqual(self.control("Result", "value").property("value"), "No changes found")
+        self.assertFalse(self.says("The tablet has been changed"))
+        self.assertFalse(self.shown("I made this change"))
+        self.encryption_side.found(result="changed", recovery="changed", header="changed")
+        self.show_encryption("check-changed")
+        self.assertTrue(self.says("The tablet has been changed: recovery system, encryption keys."))
+        self.tap(self.control("I made this change"))
+        self.assertTrue(self.shown("Did you make this change?"))
+        self.picture("check-question")
+        self.tap(self.control("Cancel"))
+        self.assertEqual(self.encryption_side.requests, [])
+        self.tap(self.control("I made this change"))
+        self.tap(self.control("Confirm"))
+        self.assertEqual([request[1:] for request in self.encryption_side.requests],
+                         [("accept-changes", None)])
+        self.assertTrue(wait_until(lambda: not self.encryption.bootCheck["changed"]))
+        pause(300)
+        self.assertFalse(self.says("The tablet has been changed"))
+        self.assertFalse(self.shown("Restart now?"))
+        # Other startup software than the package's is not to be confirmed.
+        self.encryption_side.found(result="changed", boot="changed")
+        self.show_encryption("check-software")
+        self.assertTrue(self.says("The startup software isn't the installed version"))
+        self.assertFalse(self.shown("I made this change"))
+        self.assert_no_messages()
+
     def test_encryption_that_cannot_be_read_says_why(self):
         self.encryption_side.unreadable = "not authorized"
         self.show_encryption("unreadable")
@@ -705,6 +775,10 @@ class Window(unittest.TestCase):
         included."""
         def editable(parent):
             for item in parent.childItems():
+                # A list to choose from draws its text with a field of its
+                # style's, which is off unless the list is editable.
+                if parent.property("editable") is False and not item.property("enabled"):
+                    continue
                 if item.property("cursorPosition") is not None and not item.property("readOnly"):
                     yield item.property("placeholderText")
                 yield from editable(item)
@@ -736,8 +810,6 @@ class Window(unittest.TestCase):
         self.assertTrue(self.shown("fprintd found no fingerprint reader on this device."))
         for gone in ("Saved fingerprints", "Fingerprint 4", "Test fingerprints", "Reader", "Ready"):
             self.assertFalse(self.shown(gone), gone)
-        # The overlay's switch is a setting, reader or not.
-        self.assertTrue(self.shown("Show the target on other desktops"))
         self.assert_no_messages()
 
     def test_deleting_a_fingerprint_asks_first(self):

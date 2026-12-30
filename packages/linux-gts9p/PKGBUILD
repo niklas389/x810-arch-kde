@@ -11,21 +11,26 @@
 # (kat1ewolf/fedora-galaxy-tab-s9-plus, packaging/gts9p-kernel, MIT).
 pkgname=linux-gts9p
 pkgver=7.4.0
-pkgrel=52
+pkgrel=53
 pkgdesc="Mainline kernel, modules and Android boot set for the Galaxy Tab S9+ Wi-Fi (SM-X810)"
 arch=('aarch64')
 url='https://github.com/niklas389/x810-arch-kde'
 license=('GPL-2.0-only')
-depends=('coreutils' 'util-linux' 'systemd' 'kmod' 'cryptsetup')
-makedepends=('cryptsetup')
+depends=('coreutils' 'util-linux' 'systemd' 'kmod' 'cryptsetup' 'diffutils' 'findutils' 'gawk'
+         'python' 'python-gobject' 'libnotify')
+makedepends=('cryptsetup' 'python')
 provides=('linux' 'WIREGUARD-MODULE')
 conflicts=('linux-aarch64')
 options=('!strip' '!debug' '!zipman')
 install=linux-gts9p.install
 source=('gts9p-kernel-install' 'gts9p-encryption' 'test-encryption'
         'gts9p-encryption-companion' 'gts9p-encryption-companion-state'
-        'io.github.niklas389.x810-arch-kde.encryption.policy')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+        'io.github.niklas389.x810-arch-kde.encryption.policy'
+        'gts9p-boot-check' 'gts9p-boot-check.service' 'gts9p-boot-check.timer' 'test-boot-check'
+        'gts9p-switch-off' 'gts9p-switch-off.service' 'test-switch-off'
+        'gts9p-security-notice' 'gts9p-security-notice.service')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP'
+            'SKIP' 'SKIP' 'SKIP')
 _repo=${X810_REPO:-/x810}
 _bundle=${X810_KERNEL_BUNDLE:-$_repo/work/kernel-series}
 _kver=$pkgver-x810
@@ -60,6 +65,23 @@ package() {
     "$srcdir/gts9p-encryption-companion" "$srcdir/gts9p-encryption-companion-state"
   install -Dm644 -t "$pkgdir/usr/share/polkit-1/actions" \
     "$srcdir/io.github.niklas389.x810-arch-kde.encryption.policy"
+  # The check of the boot partitions at each start, switching off after hours
+  # locked or asleep, and the notifications about both at login.  Linked in
+  # here, not enabled by a preset: an update brings them to a tablet that is
+  # installed already.
+  bash "$srcdir/test-boot-check" "$srcdir/gts9p-boot-check"
+  python3 -B "$srcdir/test-switch-off" "$srcdir/gts9p-switch-off"
+  install -Dm755 "$srcdir/gts9p-boot-check" "$pkgdir/usr/bin/gts9p-boot-check"
+  install -Dm755 -t "$pkgdir/usr/libexec" "$srcdir/gts9p-switch-off" "$srcdir/gts9p-security-notice"
+  local units=$pkgdir/usr/lib/systemd
+  install -Dm644 -t "$units/system" "$srcdir/gts9p-boot-check.service" \
+    "$srcdir/gts9p-boot-check.timer" "$srcdir/gts9p-switch-off.service"
+  install -Dm644 -t "$units/user" "$srcdir/gts9p-security-notice.service"
+  install -d "$units/system/timers.target.wants" "$units/system/multi-user.target.wants" \
+    "$units/user/graphical-session.target.wants"
+  ln -s ../gts9p-boot-check.timer "$units/system/timers.target.wants/"
+  ln -s ../gts9p-switch-off.service "$units/system/multi-user.target.wants/"
+  ln -s ../gts9p-security-notice.service "$units/user/graphical-session.target.wants/"
   install -Dm644 /dev/stdin "$pkgdir/usr/lib/modprobe.d/gts9p-arch-k250a.conf" <<'EOC'
 # The K250A bus belongs to TrustZone on One UI 8/9 firmware: never load its driver.
 blacklist snvm

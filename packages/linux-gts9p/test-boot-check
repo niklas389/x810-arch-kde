@@ -1,0 +1,408 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# gts9p-boot-check against partitions, a package and a volume made of files,
+# with stand-ins for pacman, notify-send and systemd-run; then what
+# gts9p-encryption accepts by itself, and the notifications at login.
+# Needs cryptsetup; no root, no tablet.  The other programs are taken from
+# beside GTS9P_BOOT_CHECK.
+#   test-boot-check GTS9P_BOOT_CHECK
+set -u
+tool=$(realpath "${1:?GTS9P_BOOT_CHECK}")
+here=${tool%/*}
+t=$(mktemp -d) && [ -n "$t" ] || exit 1
+holder=
+trap '[ -z "$holder" ] || kill "$holder" 2>/dev/null; rm -rf "${t:?}"' EXIT
+bad=0
+volume=$t/volume
+export GTS9P_STATE=$t/state GTS9P_ROOT_PART=$volume GTS9P_PARTITIONS=$t/parts \
+	GTS9P_MODULES=$t/modules GTS9P_PACMAN_LOCK=$t/db.lck GTS9P_PACMAN_WAIT=0 \
+	GTS9P_BOOT_CHECK=$tool GTS9P_SYSTEMCTL=$t/bin/systemctl GTS9P_MOUNTED_ROOT=$volume \
+	XDG_CONFIG_HOME=$t/config
+images=$t/modules/7.4.0-x810/android
+result=$t/state/boot-check.result
+accepted=$t/state/boot-check.accepted
+mkdir -p "$t/state" "$t/parts" "$t/bin" "$images"
+cat > "$t/bin/pacman" <<'EOC'
+#!/bin/sh
+[ "$*" = "-Q linux-gts9p" ] || exit 9
+cat "${0%/*}/version"
+EOC
+echo "linux-gts9p 7.4.0-60" > "$t/bin/version"
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$t/systemctl.log" > "$t/bin/systemctl"
+chmod 755 "$t/bin"/*
+PATH=$t/bin:$PATH
+
+fail() {
+	echo "FAIL $*" >&2
+	bad=1
+}
+#   run ARGUMENT...   -> $out, $rc
+run() {
+	out=$("$tool" "$@" 2>&1)
+	rc=$?
+}
+#   want WHAT STATUS TEXT...
+want() {
+	local what=$1 status=$2 text
+	shift 2
+	[ "$rc" = "$status" ] || fail "$what: status $rc, expected $status: $out"
+	for text in "$@"; do
+		case "$out" in *"$text"*) ;; *) fail "$what: no '$text' in: $out" ;; esac
+	done
+}
+#   says WHAT KEY=VALUE...   what the last results have
+says() {
+	local what=$1 line
+	shift
+	for line in "$@"; do
+		grep -qxF -- "$line" "$result" || fail "$what: no '$line' in: $(cat "$result")"
+	done
+	[ "$(sed 's/=.*//' "$result" | tr '\n' ' ')" = "format start result encrypted boot init_boot vendor_boot dtbo vbmeta recovery header " ] ||
+		fail "$what: other keys: $(cat "$result")"
+}
+#   checked WHAT KEY=VALUE...   the same after a run
+checked() {
+	run run
+	want "$1: run" 0
+	says "$@"
+}
+bytes() { head -c "$1" /dev/urandom; }
+plain() { truncate -s 0 "$volume" && truncate -s 32M "$volume"; }
+luks() {
+	plain
+	printf %s 'a passphrase' | cryptsetup luksFormat --batch-mode --type luks2 --sector-size 512 --key-file=- \
+		--pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$volume" || { echo "luksFormat failed" >&2; exit 1; }
+}
+#   add_key KEY [OPTION...]
+add_key() {
+	printf %s "$1" > "$t/new"
+	shift
+	printf %s 'a passphrase' | cryptsetup luksAddKey --batch-mode --key-file=- "$@" \
+		--pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$volume" "$t/new"
+}
+kill_slot() {
+	printf %s 'a passphrase' | cryptsetup luksKillSlot --batch-mode --key-file=- "$volume" "$1"
+}
+token() {
+	printf '{"type":"%s","keyslots":["%s"]}' "$1" "$2" > "$t/token"
+	cryptsetup token import --json-file "$t/token" "$volume"
+}
+# What the early boot does for a new PIN: the request is taken away first,
+# then a new slot, the old one and its token away, a new token.
+#   new_pin SLOT
+new_pin() {
+	local id old
+	rm -f "${t:?}/state/set-boot-pin"
+	id=$(cryptsetup luksDump "$volume" | sed -n 's/^ *\([0-9]*\): gts9p-weaver$/\1/p')
+	old=$(cryptsetup luksDump "$volume" | sed -n '/: gts9p-weaver$/,/Keyslot:/s/.*Keyslot: *//p')
+	add_key "value $1 of the element" --new-key-slot "$1"
+	[ -z "$id" ] || cryptsetup token remove --token-id "$id" "$volume"
+	[ -z "$old" ] || kill_slot "$old"
+	token gts9p-weaver "$1"
+}
+
+for name in boot init_boot vendor_boot dtbo; do
+	bytes 300000 > "$images/$name.img"
+	# The partition may be longer than the image.
+	{ cat "$images/$name.img"; bytes 5000; } > "$t/parts/$name"
+done
+(cd "$images" && sha256sum -- *.img > SHA256SUMS)
+bytes 200000 > "$t/parts/recovery"
+bytes 9000 > "$t/parts/vbmeta"
+
+run bogus;                    want "usage" 2 "gts9p-boot-check run"
+run status;                   want "status, no run" 1 "no results yet"
+run accept;                   want "accept, no run" 1 "nothing to accept"
+run known;                    want "known, no run" 1
+
+# The first run records, the second compares.
+luks
+checked "first run" format=1 result=ok encrypted=yes boot=ok init_boot=ok vendor_boot=ok dtbo=ok \
+	vbmeta=recorded recovery=recorded header=recorded "start=$(cat /proc/sys/kernel/random/boot_id)"
+checked "second run" result=ok vbmeta=ok recovery=ok header=ok
+[ "$(stat -c %a "$result")" = 644 ] || fail "the results are not readable for everybody"
+[ "$(stat -c %a "$accepted")" = 600 ] || fail "what was accepted is readable for others"
+! grep -qE '[0-9a-f]{40}|epoch|slot|luks' "$result" || fail "the results say more than they should: $(cat "$result")"
+run known;                    want "known" 0
+# Partitions that can only be read are enough.
+if [ "$(id -u)" != 0 ]; then
+	chmod 400 "$t/parts"/* "$volume"
+	checked "read-only partitions" result=ok
+	chmod 600 "$t/parts"/* "$volume"
+fi
+
+# --- the boot set
+cp "$t/parts/boot" "$t/kept"
+printf 'changed' | dd of="$t/parts/boot" bs=1 seek=150000 conv=notrunc status=none
+checked "another boot" result=changed boot=changed init_boot=ok recovery=ok
+run accept;                   want "a boot image is not accepted" 1 "nothing to accept"
+run accept boot;              want "a boot image is not accepted by name" 1 "accept what?"
+cp "$t/kept" "$t/parts/boot"
+printf x >> "$t/parts/boot"
+checked "behind the image nothing is compared" result=ok
+head -c 299999 "$images/dtbo.img" > "$t/parts/dtbo"
+checked "a partition shorter than its image" result=changed dtbo=changed
+cp "$images/dtbo.img" "$t/parts/dtbo"
+mv "$images/init_boot.img" "$t/kept"
+checked "no image in the package" result=incomplete init_boot=unreadable
+: > "$images/init_boot.img"
+checked "an empty image" result=incomplete init_boot=unreadable
+{ echo damaged; cat "$t/kept"; } > "$images/init_boot.img"
+checked "an image that is not the package's any more" result=incomplete init_boot=unreadable
+mv "$t/kept" "$images/init_boot.img"
+mv "$t/parts/vendor_boot" "$t/kept"
+checked "no such partition" result=incomplete vendor_boot=unreadable
+mv "$t/kept" "$t/parts/vendor_boot"
+
+# An update: package and partitions change together, also to another version.
+new=$t/modules/7.5.0-x810/android
+mkdir -p "$new"
+cp "$images"/*.img "$new"
+bytes 310000 > "$new/boot.img"
+(cd "$new" && sha256sum -- *.img > SHA256SUMS)
+echo "linux-gts9p 7.5.0-1" > "$t/bin/version"
+cp "$t/parts/boot" "$t/kept"
+cp "$new/boot.img" "$t/parts/boot"
+checked "after an update" result=ok boot=ok
+# In the middle of one: the package's files are new, the partition is not.
+cp "$t/kept" "$t/parts/boot"
+sleep 60 9> "$t/db.lck" & holder=$!
+sleep 0.5
+checked "during an update that does not end" result=incomplete boot=unreadable
+(sleep 2; cp "$new/boot.img" "$t/parts/boot"; kill "$holder") &
+GTS9P_PACMAN_WAIT=60 checked "an update that ends" result=ok boot=ok
+wait 2>/dev/null
+holder=
+# A lock file that nobody holds is from a crash and stops nothing.
+[ -e "$t/db.lck" ] || fail "the lock file is gone"
+checked "a stale lock file" result=ok boot=ok
+rm "${t:?}/db.lck"
+echo > "$t/bin/version"
+checked "pacman says nothing" result=incomplete boot=unreadable
+echo "linux-gts9p 7.4.0-60" > "$t/bin/version"
+cp "$t/kept" "$t/parts/boot"
+checked "back" result=ok
+
+# --- recovery and vbmeta
+bytes 200000 > "$t/parts/recovery"
+checked "another recovery" result=changed recovery=changed vbmeta=ok header=ok
+checked "it stays changed" result=changed recovery=changed
+run accept recovery;          want "accept recovery" 0 "Accepted as it is now: recovery."
+says "accepted recovery" result=ok recovery=ok boot=ok
+checked "after accepting" result=ok recovery=ok
+bytes 9000 > "$t/parts/vbmeta"
+bytes 200000 > "$t/parts/recovery"
+checked "two changes" result=changed recovery=changed vbmeta=changed
+# Only what was complained of is accepted without a name.
+run accept;                   want "accept" 0 "now: recovery." "now: vbmeta."
+case "$out" in *header*) fail "accept: the header too" ;; esac
+checked "after accepting both" result=ok
+mv "$t/parts/recovery" "$t/kept"
+checked "no recovery" result=incomplete recovery=unreadable
+run accept recovery;          want "accept, no recovery" 1 "cannot be read"
+mv "$t/kept" "$t/parts/recovery"
+checked "recovery is back" result=ok recovery=ok
+
+# --- the header
+#   encryption INPUT ARGUMENT...   gts9p-encryption -> $out, $rc
+encryption() {
+	out=$(printf '%s\n' "$1" | "$here/gts9p-encryption" "${@:2}" 2>&1)
+	rc=$?
+}
+add_key 'a recovery key' --new-key-slot 1
+token systemd-recovery 1
+checked "a key added elsewhere" result=changed header=changed
+run known;                    want "known, after somebody's change" 1
+run accept header;            want "accept header" 0
+checked "the header accepted" result=ok header=ok
+# The PIN: asked for, set at the next start.
+encryption "" pin;            want "pin" 0 "Asked for"
+[ "$(cat "$t/state/boot-check.expected")" = pin ] || fail "pin: the change is not expected"
+checked "asked for, no start yet" result=ok
+[ -e "$t/state/boot-check.expected" ] || fail "asked for, no start yet: forgotten"
+new_pin 2
+checked "the PIN set" result=ok header=ok
+[ ! -e "$t/state/boot-check.expected" ] || fail "the PIN set: still expected"
+encryption "" pin
+new_pin 3
+checked "another PIN" result=ok header=ok
+# The same without having been asked for.
+new_pin 2
+checked "a PIN nobody asked for" result=changed header=changed
+# On top of that a request hides nothing.
+encryption "" pin
+new_pin 3
+checked "a PIN on top of a change" result=changed header=changed
+run accept
+encryption "" pin
+new_pin 2
+add_key 'one more' --new-key-slot 10
+checked "a PIN and one more key" result=changed header=changed
+run accept
+encryption "" pin
+new_pin 5
+kill_slot 10
+checked "a PIN, and another key gone" result=changed header=changed
+run accept
+# No PIN was typed: the header is as it was, and the request is used up.
+encryption "" pin
+rm "${t:?}/state/set-boot-pin"
+checked "no PIN was given" result=ok
+new_pin 6
+checked "a PIN after the request was used up" result=changed header=changed
+run accept
+encryption "" pin
+encryption "" cancel;         want "cancel" 0 "Taken back: a PIN"
+new_pin 7
+checked "a PIN after the request was taken back" result=changed header=changed
+run accept
+# Taken off by gts9p-encryption: accepted, but not on top of a change.
+encryption "a passphrase" pin-off; want "pin-off" 0 "The boot PIN is off"
+case "$out" in *"will say"*) fail "pin-off: $out" ;; esac
+checked "the PIN taken off" result=ok header=ok
+new_pin 8
+encryption "a passphrase" pin-off; want "pin-off, after a change" 0 "The boot PIN is off"
+checked "the PIN taken off on top of a change" result=changed header=changed
+run accept
+# An older header put back, with a request that would explain a change.
+cryptsetup luksHeaderBackup "$volume" --header-backup-file "$t/header"
+encryption "" pin
+new_pin 9
+checked "before the old header" result=ok
+encryption "" pin
+rm "${t:?}/state/set-boot-pin"
+cryptsetup luksHeaderRestore --batch-mode "$volume" --header-backup-file "$t/header"
+checked "an older header" result=changed header=changed
+run accept
+# A token's type is anybody's text.
+printf '{"type":"a:b;$(id)\\nheader=x","keyslots":[]}' > "$t/token"
+cryptsetup token import --json-file "$t/token" "$volume"
+run accept header;            want "a strange token" 0
+checked "a strange token" result=ok header=ok
+# The root is a plain one now.
+plain
+checked "not encrypted any more" result=changed encrypted=no header=changed
+run accept
+checked "plain" result=ok encrypted=no header=ok
+encryption "linuxroot" encrypt; want "encrypt" 0 "Asked for"
+checked "encrypting asked for" result=ok
+rm "${t:?}/state/encrypt-root"
+luks
+checked "encrypted at the next start" result=ok encrypted=yes header=ok
+plain
+run accept header
+luks
+checked "encrypted, and nobody asked" result=changed header=changed
+run accept
+mv "$volume" "$t/kept"
+checked "no root partition" result=incomplete encrypted=unknown header=unreadable
+mv "$t/kept" "$volume"
+checked "it is back" result=ok
+# The rewrite for the engine: other slots, as many of them, the same tokens.
+echo engine > "$t/state/boot-check.expected"
+add_key 'a passphrase' --new-key-slot 4
+kill_slot 0
+checked "the rewrite" result=ok header=ok
+# While it is being encrypted nothing is compared, and nothing accepted.
+cat > "$t/bin/cryptsetup" <<'EOC'
+#!/bin/sh
+[ "$1" != luksDump ] || printf 'Epoch: 99\nRequirements: online-reencrypt\n'
+EOC
+chmod 755 "$t/bin/cryptsetup"
+checked "being encrypted" result=ok encrypted=yes header=busy
+run accept header;            want "accept, being encrypted" 1 "still being encrypted"
+printf '#!/bin/sh\n[ "$1" != luksDump ]\n' > "$t/bin/cryptsetup"
+checked "a header that cannot be read" result=incomplete header=unreadable
+rm "${t:?}/bin/cryptsetup"
+hash -r
+checked "afterwards" result=ok header=ok
+
+# --- damaged files
+cp "$accepted" "$t/kept.accepted"
+for damage in "" "format=1" "format=2
+$(sed 1d "$t/kept.accepted")" $'\001\002\377' "format=1
+recovery=xyz
+vbmeta=
+header=luks 1; id"; do
+	printf '%s\n' "$damage" > "$accepted"
+	checked "damaged: ${damage:0:20}" result=incomplete vbmeta=unknown recovery=unknown header=unknown boot=ok
+	run known;            want "known, damaged" 1
+done
+: > "$accepted"
+checked "an empty file is a damaged one" result=incomplete recovery=unknown
+sed 's/^vbmeta=.*/vbmeta=00/' "$t/kept.accepted" > "$accepted"
+checked "one line damaged" result=incomplete vbmeta=unknown recovery=ok header=ok
+bytes 200000 > "$t/parts/recovery"
+checked "one line damaged, another changed" result=changed vbmeta=unknown recovery=changed
+run accept recovery
+says "one accepted" result=incomplete recovery=ok vbmeta=unknown
+run accept;                   want "accept a damaged one" 0 "now: vbmeta."
+checked "all accepted" result=ok
+printf 'recovery=changed\001\n=\n' > "$result"
+run accept;                   want "damaged results" 1 "nothing to accept"
+printf 'nonsense' > "$t/state/boot-check.expected"
+add_key 'a third one'
+checked "a damaged expectation expects nothing" header=changed
+run accept
+if [ "$(id -u)" != 0 ]; then
+	chmod 555 "$t/state"
+	run run;              want "no write access" 1 "run this as root"
+	chmod 755 "$t/state"
+fi
+
+# --- the notifications
+export GTS9P_WAIT=0
+cat > "$t/bin/notify-send" <<EOC
+#!/bin/sh
+echo "\$*" >> "$t/notified"
+cat "$t/answer"
+EOC
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$t/opened" > "$t/bin/systemd-run"
+chmod 755 "$t/bin"/*
+#   login ANSWER   -> $out: the notifications
+login() {
+	rm -f "${t:?}/notified" "${t:?}/opened"
+	echo "$1" > "$t/answer"
+	bash "$here/gts9p-security-notice" || fail "the notification: status $?"
+	out=$(cat "$t/notified" 2>/dev/null)
+	rc=0
+}
+silent() {
+	[ -z "$out" ] || fail "said $1: $out"
+}
+checked "for the notifications" result=ok encrypted=yes
+login "";                     silent "without a reason"
+bytes 200000 > "$t/parts/recovery"
+add_key 'a fourth one'
+printf 'changed' | dd of="$t/parts/boot" bs=1 conv=notrunc status=none
+checked "for the notifications, changed" result=changed
+login "open"
+want "changed" 0 "--urgency=critical" "the startup software, the recovery system, the encryption keys."
+grep -q 'GALAXY_COMPANION_PAGE=encryption galaxy-companion-kde' "$t/opened" || fail "the page was not opened"
+sed -i 's/^start=.*/start=another/' "$result"
+login "";                     silent "about an earlier start"
+checked "for the notifications, again" result=changed
+run accept
+cp "$images/boot.img" "$t/parts/boot"
+mv "$t/parts/dtbo" "$t/kept"
+checked "for the notifications, incomplete" result=incomplete
+login "";                     silent "when something could not be read"
+mv "$t/kept" "$t/parts/dtbo"
+plain
+run accept header
+checked "for the notifications, plain" result=ok encrypted=no
+login "";                     want "plain" 0 "isn't encrypted" "never=Don't remind me again"
+: > "$t/state/encrypt-root"
+login "";                     silent "though encrypting is asked for"
+rm "${t:?}/state/encrypt-root"
+login "never";                want "plain, never again" 0 "isn't encrypted"
+login "";                     silent "again"
+bytes 200000 > "$t/parts/recovery"
+run run
+login "";                     want "a change is still said" 0 "the recovery system."
+case "$out" in *encrypted*) fail "the reminder came back: $out" ;; esac
+rm "${result:?}"
+login "";                     silent "without results"
+
+[ $bad = 0 ] && echo "test-boot-check: it compares, records and accepts as described"
+exit $bad

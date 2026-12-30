@@ -239,22 +239,6 @@ FormCard.FormCardPage {
         }
     }
 
-    FormCard.FormHeader {
-        visible: Fingerprint.features.targetFallback
-        title: App.tr("Other desktops")
-    }
-
-    FormCard.FormCard {
-        visible: Fingerprint.features.targetFallback
-
-        FormCard.FormSwitchDelegate {
-            text: App.tr("Show the target on other desktops")
-            description: App.tr("When the desktop has no Galaxy Companion integration of its own, a generic overlay shows where to place your finger.")
-            checked: Preferences.values["fingerprint-target-fallback"]
-            onToggled: Preferences.setBoolean("fingerprint-target-fallback", checked)
-        }
-    }
-
     // A name of the owner's own for a saved print.  Empty: "Fingerprint N".
     Kirigami.Dialog {
         id: nameDialog

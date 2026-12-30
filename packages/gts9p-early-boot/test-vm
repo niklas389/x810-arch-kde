@@ -56,9 +56,18 @@
 #   convert    a volume with 4096-byte sectors whose re-encryption to
 #              512-byte sectors was begun: finished at the start, then
 #              opened through dm-inlinecrypt, by both keys
+#   status     the status screen's program is an old one that knows no such
+#              thing, is killed midway, hangs: a volume is opened, a wait
+#              waited, a root encrypted all the same, with the console's text
+#   plain-notice   a root that is not encrypted, said for three seconds at
+#              most: also switched off, and with the program missing, killed
+#              and hanging
 # Not among the default ones, for somebody has to look at what it makes:
 #   ui         the real keyboard on a screen of the tablet's size, touched and
 #              photographed by test-ui: see WORKDIR/ui/*.png (needs dtc)
+#   ui-status  the real status screen in the same way: a wait, a root being
+#              encrypted, a PIN being set, a plain root, and the program
+#              killed and stopped midway, where the console's text comes back
 #
 # The screen of ui is a piece of the machine's memory that its device tree
 # declares as a framebuffer, as a bootloader would (simpledrm is built into the
@@ -80,7 +89,7 @@ work=${3:?WORKDIR}; shift 3
 here=$(dirname "$(realpath "$0")")
 scenarios=("$@"); [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain fallback luks recovery encrypt declined resume resume-crash resume-forged fsck-refuses clock \
 	pin pin-wait pin-recovery pin-no-element pin-one-read pin-set pin-set-no-recovery pin-set-refused \
-	pin-set-garbled pin-set-wait selftest idle idle-wait pad-fails engine convert)
+	pin-set-garbled pin-set-wait selftest idle idle-wait pad-fails engine convert status plain-notice)
 mkdir -p "$work"; work=$(cd "$work" && pwd)
 rm -rf "$work/base"; mkdir -p "$work/base"; cd "$work/base"
 
@@ -154,6 +163,7 @@ if [ -e $d/vm-ask-again ] && [ ! -e $d/set-boot-pin ] && $b mount -o remount,rw 
 	$b rm -f $d/set-boot-pin.result
 	$b mount -o remount,ro /
 fi
+[ ! -e $d/vm-linger ] || $b sleep 5
 $b sync
 $b poweroff -f
 EOF
@@ -172,8 +182,38 @@ dd if=decoy.part of=decoy.img bs=1M seek=1 conv=notrunc status=none
 # <empty>: nothing typed.  <idle>: nobody there, until the time that it was
 # given is over.  <hang>: nobody there, whatever time it was given.  <crash>.
 mkdir -p stub/usr/bin
+#
+# As the status screen it says each state in the kernel log and gives its
+# word back.  With /vm-status-old it does not know --status; with
+# /vm-status-killed it is gone at the third state, with /vm-status-hangs it
+# stands still there.
 cat > stub/usr/bin/unl0kr <<'EOF'
 #!/bin/busybox sh
+case "$1" in
+	--console-text)
+		echo "vm-status: the console is back to text" > /dev/kmsg
+		exit 0 ;;
+	--status=*)
+		dir=${1#--status=}
+		[ ! -e /vm-status-old ] || exit 1
+		trap 'echo "vm-status: ended" > /dev/kmsg; exit 0' TERM
+		n=0 before=
+		while :; do
+			now=$(cat "$dir/state")
+			if [ "$now" != "$before" ]; then
+				before=$now
+				n=$((n + 1))
+				echo "vm-status: $(sed 1d "$dir/state" | tr '\n' '|')" > /dev/kmsg
+				# (a plain root's notice is the last one there is)
+				case "$now" in *"tablet isn't encrypted"*) n=3 ;; esac
+				[ $n -lt 3 ] || [ ! -e /vm-status-killed ] || kill -9 $$
+				[ $n -lt 3 ] || [ ! -e /vm-status-hangs ] || kill -STOP $$
+				head -n 1 "$dir/state" > "$dir/shown.new"
+				mv "$dir/shown.new" "$dir/shown"
+			fi
+			sleep 0.05
+		done ;;
+esac
 conf=
 while [ $# -gt 0 ]; do
 	[ "$1" != -C ] || conf=$2
@@ -289,6 +329,7 @@ serve)
 		if [ $failures -ge 3 ]; then
 			wait=4
 			[ ! -e /vm-element-long-wait ] || wait=14
+			[ ! -e /vm-element-longer-wait ] || wait=45
 			save
 			echo "throttled $failures $wait"
 		else
@@ -488,10 +529,14 @@ header() {
 #                               $rtc: where the machine's clock starts)
 #                               $inline: the value of gts9p.inline, if any;
 #                               $idle: that of gts9p.idle, if any;
-#                               $ui: a flow of test-ui, with the real keyboard)
+#                               $ui: a flow of test-ui, with the real keyboard;
+#                               $append: more for the kernel's command line;
+#                               $slow: the root's disk, in bytes a second)
 flags=
 idle=
 ui=
+append=
+slow=
 inline=software
 rtc=${X810_VM_RTC:-}
 #   part NAME: the partition of a disk, as NAME.part
@@ -534,18 +579,50 @@ screen_dtb() {
 EOF
 	} | dtc -q -I dts -O dtb -o screen.dtb
 }
+#   status_breaker: the real program, whose status screen is stopped or
+#   killed from outside 55 seconds after it was started.
+status_breaker() {
+	cp "$early/vendor/usr/bin/unl0kr" stub-ui/usr/bin/unl0kr.real
+	cat > stub-ui/usr/bin/unl0kr <<'EOF'
+#!/bin/busybox sh
+case "$1" in
+	--status=*)
+		me=$$
+		(
+			sleep 55
+			for p in /proc/[0-9]*; do
+				# the drawing process is the child of the watching one
+				[ "$(sed -n 's/^PPid:[[:space:]]*//p' "$p/status" 2>/dev/null)" = $me ] || continue
+				[ "$(readlink "$p/exe")" = /usr/bin/unl0kr.real ] && drawing=${p#/proc/}
+			done
+			echo "vm-status: breaking $me and $drawing" > /dev/kmsg
+			[ ! -e /vm-status-hangs ] || kill -STOP $drawing
+			[ ! -e /vm-status-killed ] || kill -9 $me
+		) < /dev/null > /dev/null 2>&1 & ;;
+esac
+exec unl0kr.real "$@"
+EOF
+	chmod 755 stub-ui/usr/bin/unl0kr
+}
 boot() {
 	local name=$1 log=$2 flag
 	shift 2
 	rm -f stub/vm-no-element stub/vm-element-refuses stub/vm-element-garbles stub/vm-element-one-read \
-		stub/vm-element-long-wait
+		stub/vm-element-long-wait stub/vm-element-longer-wait \
+		stub/vm-status-old stub/vm-status-killed stub/vm-status-hangs
+	chmod 755 stub/usr/bin/unl0kr
 	for flag in $flags; do
-		: > "stub/$flag"
+		case $flag in
+			# a file that cannot be run is no program to init
+			no-unl0kr) chmod 644 stub/usr/bin/unl0kr ;;
+			*) : > "stub/$flag" ;;
+		esac
 	done
 	printf '%s\n' "$@" > stub/vm-answers
 	display=()
 	if [ -n "$ui" ]; then
 		rm -rf stub-ui; cp -r stub stub-ui; rm stub-ui/usr/bin/unl0kr
+		case " $flags " in *" vm-status-"*) status_breaker ;; esac
 		screen_dtb
 		display=(-dtb screen.dtb -device virtio-multitouch-pci -qmp "unix:$work/base/qmp,server=on,wait=off")
 		rm -f qmp "$log"
@@ -556,14 +633,26 @@ boot() {
 	timeout 900 qemu-system-aarch64 -M virt -cpu max -smp 4 -m 3072 -nographic -no-reboot \
 		${rtc:+-rtc base=$rtc} \
 		-kernel Image -initrd initrd \
-		-append "console=ttyAMA0 ignore_loglevel root=LABEL=ARCH_X810 rootfstype=ext4 panic=1${inline:+ gts9p.inline=$inline}${idle:+ gts9p.idle=$idle}" \
+		-append "console=ttyAMA0 ignore_loglevel root=LABEL=ARCH_X810 rootfstype=ext4 panic=1${inline:+ gts9p.inline=$inline}${idle:+ gts9p.idle=$idle}${append:+ $append}" \
 		"${display[@]}" \
 		-device virtio-keyboard-pci \
 		-drive if=none,file=decoy.img,format=raw,id=d0 -device virtio-blk-pci,drive=d0 \
-		-drive if=none,file="$name.img",format=raw,id=d1,discard=unmap \
+		-drive if=none,file="$name.img",format=raw,id=d1,discard=unmap${slow:+,throttling.bps-total=$slow} \
 		-device virtio-blk-pci,drive=d1,logical_block_size=$sector,physical_block_size=$sector \
 		-drive if=none,file=element.img,format=raw,id=d2 -device virtio-blk-pci,drive=d2 \
 		< /dev/null > "$log" 2>&1 || echo "qemu ended with status $?" >> "$log"
+	# Nothing that was typed is ever given to the status screen.
+	local typed
+	for typed in "$@"; do
+		case "$typed" in
+			'<'*|?|??|???|????) ;;
+			*)
+				if grep -F "vm-status:" "$log" | grep -qiF -- "$typed"; then
+					echo "  TYPED AND ON THE STATUS SCREEN in ${log##*/}: $typed"
+					failed=1
+				fi ;;
+		esac
+	done
 	[ -z "$ui" ] || wait "$driver" || { echo "  test-ui $ui did not come to its end"; failed=1; }
 }
 
@@ -613,7 +702,8 @@ for scenario in "${scenarios[@]}"; do
 		disk plain linuxroot plain
 		boot plain "$log"
 		expect "$log" "vm-system: started; id real; root /dev/vdb1; request gone"
-		never "$log" "vm-unl0kr" "id decoy" "steps the panel's brightness" ;;
+		never "$log" "vm-unl0kr" "id decoy" "steps the panel's brightness"
+		expect "$log" "vm-status: text|This tablet isn't encrypted|" ;;
 	fallback)
 		disk fallback somethingelse plain
 		boot fallback "$log"
@@ -629,7 +719,10 @@ for scenario in "${scenarios[@]}"; do
 			"Checking. This takes a few seconds." "Opened. Starting the system." \
 			"vm-system: started; id real; root /dev/mapper/root; request gone" \
 			"vm-system: the root is mapped by dm-inlinecrypt" \
-			"volume down steps the panel's brightness"
+			"volume down steps the panel's brightness" \
+			"vm-status: busy|Unlocking|This may take a few seconds.|" "vm-status: text|Unlocked|Starting up.|" \
+			"vm-status: ended"
+		never "$log" "tablet isn't encrypted" "no status screen" "vm-status: the console is back"
 		never "$log" "vm-unl0kr: asked 3 times" "id decoy"
 		# One notice for each answer, wrong or right.
 		same "luks: notices that a key is being checked" "$(count "$log" "gts9p-initramfs: Checking. This takes a few seconds.")" 2 ;;
@@ -646,8 +739,11 @@ for scenario in "${scenarios[@]}"; do
 			"the battery's level could not be read" "gts9p-encrypt-root: status 0" \
 			"/dev/vdb1 is encrypted and open, through dm-inlinecrypt" \
 			"vm-system: started; id real; root /dev/mapper/root; request gone" \
-			"vm-system: the root is mapped by dm-inlinecrypt"
-		never "$log" "id decoy"
+			"vm-system: the root is mapped by dm-inlinecrypt" \
+			"vm-status: busy|Encrypting your tablet|Checking the storage first." \
+			"vm-status: progress 1000 0|Encrypting your tablet|" \
+			"vm-status: text|Your tablet is encrypted|Starting up.|"
+		never "$log" "id decoy" "no status screen" "tablet isn't encrypted"
 		same "encrypt: the volume's sectors" "$(header encrypt | sed -n 's/^[[:space:]]*sector: *//p')" "512 [bytes]"
 		# Encrypting wrote every block; the unused ones were given back
 		# to the disk afterwards (its file has holes there again).
@@ -691,6 +787,7 @@ for scenario in "${scenarios[@]}"; do
 			expect "$work/resume-forged-$forged.log" "Encrypting this tablet was interrupted and goes on now" \
 				"the header's record of the encryption is not protected" \
 				"the encryption of /dev/vdb1 could not be finished"
+			expect "$work/resume-forged-$forged.log" "vm-status: text|Your tablet couldn't start|It will restart in 10 seconds. Details: the encryption of /dev/vdb1 could not be finished.|"
 			never "$work/resume-forged-$forged.log" "vm-system" "is open" "putting the interrupted step right"
 			same "resume-forged, $forged: the header" \
 				"$(dd if=resume-forged.img bs=1M skip=1 count=32 status=none | sha256sum)" "$before"
@@ -717,7 +814,7 @@ for scenario in "${scenarios[@]}"; do
 		element
 		clock_files() {
 			truncate -s 24M "$1/early-unlock-test.luks"
-			printf %s 'test volume' | cryptsetup luksFormat --batch-mode --type luks2 --sector-size 512 --key-file=- \
+			printf %s 'clock passphrase' | cryptsetup luksFormat --batch-mode --type luks2 --sector-size 512 --key-file=- \
 				--pbkdf argon2id --pbkdf-memory 32768 --pbkdf-parallel 1 --pbkdf-force-iterations 4 \
 				"$1/early-unlock-test.luks"
 			echo 1 > "$1/vm-clock-step"
@@ -729,7 +826,7 @@ for scenario in "${scenarios[@]}"; do
 		# the volume.  Ten minutes into 1970 is earlier than this small file
 		# system has inodes, as February 1970 is for the tablet's.
 		rtc=1970-01-01T00:10:00
-		boot clock "$log" "test volume"
+		boot clock "$log" "clock passphrase"
 		expect "$log" "the clock stood at 1970-01-01; set to where the system left it" \
 			"self-test: opened by a passphrase" "self-test: done" \
 			"vm-system: started; id real; root /dev/vdb1; request gone"
@@ -770,6 +867,7 @@ for scenario in "${scenarios[@]}"; do
 		expect "$log" "The next try has to wait, up to 4 seconds." \
 			"The next try is taken in" "/dev/vdb1 is open, by a pin" \
 			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		expect "$log" "vm-status: wait 4|Too many failed attempts|"
 		never "$log" "id decoy"
 		same "pin-wait: reads" "$(count "$log" "vm-element: a read")" 4
 		same "pin-wait: the slot afterwards" "$(element_state | grep -o 'failures=[0-9]* wait=[0-9]*')" "failures=0 wait=0"
@@ -827,7 +925,8 @@ for scenario in "${scenarios[@]}"; do
 		# The second start: opened by that PIN, and a new one set at once.
 		boot pin-set "$work/pin-set-2.log" 135790 246813 246813
 		expect "$work/pin-set-2.log" "has a PIN; the secure element answers" "/dev/vdb1 is open, by a pin" \
-			"boot PIN: asked for" "vm-element: a write" "boot PIN: set" "vm-system: PIN: set"
+			"boot PIN: asked for" "vm-element: a write" "boot PIN: set" "vm-system: PIN: set" \
+			"vm-status: busy|Setting your PIN|" "vm-status: text|Your PIN is set|"
 		never "$work/pin-set-2.log" "vm-unl0kr: asked 4 times"
 		same "pin-set, changed: tokens" "$(header pin-set | grep -cE '^ +[0-9]+: (gts9p-weaver|systemd-recovery)$')" 2
 		same "pin-set, changed: key slots" "$(header pin-set | grep -cE '^ +[0-9]+: luks2$')" 3
@@ -842,7 +941,8 @@ for scenario in "${scenarios[@]}"; do
 		disk pin-set-no-recovery linuxroot luks set-boot-pin
 		boot pin-set-no-recovery "$log" "$good"
 		expect "$log" "boot PIN: not set: this tablet has no recovery key yet" "vm-unl0kr: asked 1 times" \
-			"vm-system: PIN: not set: this tablet has no recovery key yet"
+			"vm-system: PIN: not set: this tablet has no recovery key yet" \
+			"vm-status: text|Your PIN wasn't set|Create a recovery key first, then try again. Starting up.|"
 		never "$log" "vm-element: a write" "the request for a PIN is still there"
 		same "pin-set-no-recovery: key slots" "$(header pin-set-no-recovery | grep -cE '^ +[0-9]+: luks2$')" 2 ;;
 	pin-set-refused)
@@ -959,6 +1059,7 @@ for scenario in "${scenarios[@]}"; do
 		# A wrong PIN, then nobody: off, with the element's session closed.
 		disk idle linuxroot luks-pin
 		boot idle "$log" 314159 "<idle>"
+		expect "$log" "vm-status: text|Powering off|No activity for 3 seconds.|"
 		expect "$log" "vm-unl0kr: number pad, timeout 3" "$off" "vm-element: session closed" \
 			"vm-element: rail-off" "vm-element: down" "reboot: Power down"
 		never "$log" "vm-unl0kr: asked 3 times" "vm-unl0kr: full keyboard" "vm-system"
@@ -1021,6 +1122,9 @@ for scenario in "${scenarios[@]}"; do
 			"vm-system: started; id real; root /dev/mapper/root; request gone" "vm-system: PIN: set"
 		served=$(when "$log" "the wait was served before the write") written=$(when "$log" "vm-element: a write")
 		[ "$written" -ge "$served" ] || same "pin-set-wait: the write" "before the wait was served" "after it"
+		# (init looks once a second: the first second may be over by then)
+		grep -qE 'vm-status: wait (24|25)\|Setting your PIN\|' "$log" ||
+			same "pin-set-wait: the countdown" "not shown" "wait 24 or 25"
 		boot pin-set-wait "$work/pin-set-wait-2.log" 135790
 		expect "$work/pin-set-wait-2.log" "/dev/vdb1 is open, by a pin" \
 			"vm-system: started; id real; root /dev/mapper/root; request gone" ;;
@@ -1059,6 +1163,109 @@ for scenario in "${scenarios[@]}"; do
 		# The full keyboard fails too: it is asked again, as ever.
 		boot pad-fails "$work/pad-fails-2.log" "<crash>" "<crash>" "$pin"
 		expect "$work/pad-fails-2.log" "the keyboard ended with status 139" "/dev/vdb1 is open, by a pin" "vm-system: started" ;;
+	status)
+		for broken in old killed hangs; do
+			flags="vm-status-$broken vm-element-long-wait"
+			case $broken in
+				old) why="it has ended" ;;
+				killed) why="it has ended" ;;
+				hangs) why="it does not answer" ;;
+			esac
+			# Opened by a passphrase after a wrong one.
+			disk status linuxroot luks
+			boot status "$work/status-$broken.log" "wrong horse battery" "$good"
+			expect "$work/status-$broken.log" "no status screen: $why; the console's text in its place" \
+				"vm-status: the console is back to text" "vm-unl0kr: asked 2 times" \
+				"/dev/vdb1 is open, by a passphrase, through dm-inlinecrypt" \
+				"vm-system: started; id real; root /dev/mapper/root; request gone"
+			never "$work/status-$broken.log" "vm-unl0kr: asked 3 times"
+			same "status, $broken: given up once" "$(count "$work/status-$broken.log" "no status screen")" 1
+			# A wait of the element, and the PIN typed during it.
+			disk status linuxroot luks-pin
+			boot status "$work/status-$broken-wait.log" 314159 161803 141421 "$pin"
+			expect "$work/status-$broken-wait.log" "no status screen: " "The next try has to wait" "/dev/vdb1 is open, by a pin" \
+				"vm-system: started; id real; root /dev/mapper/root; request gone"
+			same "status, $broken: reads" "$(count "$work/status-$broken-wait.log" "vm-element: a read")" 4
+			# A root encrypted.
+			disk status linuxroot plain encrypt-root
+			boot status "$work/status-$broken-encrypt.log" "$good" "$good"
+			expect "$work/status-$broken-encrypt.log" "no status screen: " "gts9p-encrypt-root: status 0" \
+				"vm-system: started; id real; root /dev/mapper/root; request gone"
+		done
+		flags=
+		cp "$work/status-hangs.log" "$log" ;;
+	plain-notice)
+		#   notice LOG LEAST MOST   (hundredths of a second that it took)
+		notice() {
+			local took=$(($(when "$1" "gts9p-initramfs: root LABEL=ARCH_X810 is") - $(when "$1" "gts9p-initramfs: the root is not encrypted")))
+			echo "   (${1##*/}: $took hundredths)"
+			expect "$1" "vm-system: started; id real; root /dev/vdb1; request gone"
+			[ $took -ge $2 ] && [ $took -le $3 ] || same "${1##*/}: the time it took" "$took hundredths" "$2 to $3"
+		}
+		disk plain-notice linuxroot plain
+		boot plain-notice "$log"
+		notice "$log" 280 360
+		expect "$log" "vm-status: text|This tablet isn't encrypted|" "vm-status: ended"
+		append=gts9p.plain-notice=off
+		boot plain-notice "$work/plain-notice-off.log"
+		append=
+		notice "$work/plain-notice-off.log" 0 20
+		never "$work/plain-notice-off.log" "vm-status:"
+		flags=no-unl0kr
+		boot plain-notice "$work/plain-notice-missing.log"
+		notice "$work/plain-notice-missing.log" 0 30
+		flags=vm-status-old
+		boot plain-notice "$work/plain-notice-old.log"
+		notice "$work/plain-notice-old.log" 0 100
+		for broken in killed hangs; do
+			flags=vm-status-$broken
+			boot plain-notice "$work/plain-notice-$broken.log"
+			notice "$work/plain-notice-$broken.log" 0 500
+			expect "$work/plain-notice-$broken.log" "no status screen: "
+		done
+		flags= ;;
+	ui-status)
+		mkdir -p "$work/ui"
+		idle=120
+		# A countdown: the right PIN typed during a wait.
+		disk ui-status linuxroot luks-pin
+		flags=vm-element-longer-wait
+		ui=wait
+		boot ui-status "$log"
+		expect "$log" "/dev/vdb1 is open, by a pin" "vm-system: started; id real; root /dev/mapper/root"
+		never "$log" "no status screen"
+		# Encrypting, on a disk slow enough to be looked at.
+		disk ui-status linuxroot plain encrypt-root vm-linger
+		flags=
+		slow=12000000
+		ui=encrypt
+		boot ui-status "$work/ui-status-encrypt.log"
+		expect "$work/ui-status-encrypt.log" "gts9p-encrypt-root: status 0" "vm-system: started; id real; root /dev/mapper/root"
+		never "$work/ui-status-encrypt.log" "no status screen" "back to the console's text"
+		# The same, the status screen's program killed and stopped midway.
+		for broken in killed hangs; do
+			disk ui-status linuxroot plain encrypt-root
+			flags=vm-status-$broken
+			ui=$broken
+			boot ui-status "$work/ui-status-$broken.log"
+			expect "$work/ui-status-$broken.log" "vm-status: breaking" "no status screen: it has ended; the console's text in its place" \
+				"gts9p-encrypt-root: status 0" "vm-system: started; id real; root /dev/mapper/root"
+		done
+		flags= slow=
+		# A PIN set, and a plain root.
+		element
+		disk ui-status linuxroot luks-recovery set-boot-pin vm-linger
+		ui=setpin
+		boot ui-status "$work/ui-status-setpin.log"
+		expect "$work/ui-status-setpin.log" "boot PIN: set" "vm-system: PIN: set"
+		never "$work/ui-status-setpin.log" "no status screen"
+		disk ui-status linuxroot plain vm-linger
+		ui=plain
+		boot ui-status "$work/ui-status-plain.log"
+		expect "$work/ui-status-plain.log" "the root is not encrypted" "vm-system: started; id real; root /dev/vdb1"
+		never "$work/ui-status-plain.log" "no status screen"
+		ui= idle=
+		echo "  look at $work/ui/s*.png" ;;
 	ui)
 		mkdir -p "$work/ui"
 		disk ui linuxroot luks-pin

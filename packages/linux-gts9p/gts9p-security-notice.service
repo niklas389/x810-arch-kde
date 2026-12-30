@@ -1,0 +1,11 @@
+[Unit]
+Description=Say at login when the tablet was changed or is not encrypted
+# Not in the login screen's own session.
+ConditionUser=!@system
+ConditionPathExists=/dev/disk/by-partlabel/vendor_boot
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/gts9p-security-notice

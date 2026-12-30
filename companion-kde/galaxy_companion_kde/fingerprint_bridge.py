@@ -20,7 +20,6 @@ from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
-from galaxy_companion import device
 from galaxy_companion.fingerprint import FingerprintManager
 from galaxy_companion.fingerprint_state import FINGERS, MAX_PRINTS
 
@@ -198,15 +197,6 @@ class FingerprintBridge(QObject):
         self._operation = IDLE
         self._log = []
         self._last_line = None
-        self._features = {
-            # The generic overlay that shows where the reader is under the
-            # screen, for a desktop without an integration of its own.
-            "targetFallback": bool(device.current().fingerprint.get("sensor_rect")),
-        }
-
-    @Property("QVariantMap", constant=True)
-    def features(self):
-        return self._features
 
     @Property(bool, notify=changed)
     def running(self):

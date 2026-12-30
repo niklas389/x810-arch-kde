@@ -12,8 +12,12 @@
 #                                               person in the page's question,
 #                                               on the standard input
 #   gts9p-encryption-companion cancel           take the requests back
+#   gts9p-encryption-companion accept-changes   what the check at the start found
+#                                               changed was done by the owner
+#   gts9p-encryption-companion switch-off-HOURS switch off after so long locked or
+#                                               asleep: 4, 8, 12, 24, 48 or never
 #
-# These four words and nothing else: no option, path or second argument, and
+# These words and nothing else: no option, path or second argument, and
 # nothing of the caller's environment goes on to the command.  No secret comes
 # this way either.  A key is added to the volume only with a key that is on it
 # already, and a program in the desktop session is no place to type one: every
@@ -28,7 +32,7 @@ command=/usr/bin/gts9p-encryption
 set -u
 
 usage() {
-	echo "usage: gts9p-encryption-companion state|request-pin|request-encrypt|cancel" >&2
+	echo "usage: gts9p-encryption-companion state|request-pin|request-encrypt|cancel|accept-changes|switch-off-never|switch-off-4|switch-off-8|switch-off-12|switch-off-24|switch-off-48" >&2
 	exit 2
 }
 
@@ -38,10 +42,17 @@ case "$1" in
 	request-pin) verb=pin ;;
 	request-encrypt) verb="encrypt companion" ;;
 	cancel) verb=cancel ;;
+	accept-changes) verb=accept-changes ;;
+	switch-off-never) verb="switch-off never" ;;
+	switch-off-4) verb="switch-off 4" ;;
+	switch-off-8) verb="switch-off 8" ;;
+	switch-off-12) verb="switch-off 12" ;;
+	switch-off-24) verb="switch-off 24" ;;
+	switch-off-48) verb="switch-off 48" ;;
 	*) usage ;;
 esac
 # Only the typed name is read from the caller.
 [ "$verb" = "encrypt companion" ] || exec < /dev/null
 cd / || exit 1
-# $verb unquoted: one of the four fixed values above, split into its words.
+# $verb unquoted: one of the fixed values above, split into its words.
 exec /usr/bin/env -i PATH=/usr/bin LC_ALL=C.UTF-8 "$command" $verb

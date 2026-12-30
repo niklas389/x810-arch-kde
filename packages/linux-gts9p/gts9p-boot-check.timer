@@ -1,0 +1,6 @@
+[Unit]
+Description=Compare the startup software once, after the start
+
+[Timer]
+OnBootSec=60
+AccuracySec=10

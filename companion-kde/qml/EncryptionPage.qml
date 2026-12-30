@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Encryption: how the tablet's encryption stands, and the requests that the
-// next start acts on.
+// next start acts on; what the check at the start found, and when a locked
+// tablet switches off.
 //
 // No PIN, passphrase or recovery key is typed or shown here; why, is in
 // encryption_bridge.py.  The one text field of the page takes the
@@ -19,6 +20,7 @@ FormCard.FormCardPage {
     id: page
 
     readonly property var status: Encryption.state
+    readonly property var bootCheck: Encryption.bootCheck
     readonly property bool asked: status.encryptAsked || status.pinAsked
 
     // The state is only read again while the page is on screen.
@@ -40,6 +42,25 @@ FormCard.FormCardPage {
         visible: page.status.error.length > 0
         type: Kirigami.MessageType.Warning
         text: "Couldn't read the encryption status: " + page.status.error
+    }
+
+    Kirigami.InlineMessage {
+        Layout.fillWidth: true
+        Layout.margins: Kirigami.Units.largeSpacing
+        visible: page.bootCheck.changed.length > 0
+        type: Kirigami.MessageType.Error
+        text: "The tablet has been changed: " + page.bootCheck.changed + ". If this wasn't you, "
+            + "someone may have tampered with it. Don't enter your PIN or recovery key at startup "
+            + "until the system software has been reinstalled."
+    }
+
+    Kirigami.InlineMessage {
+        Layout.fillWidth: true
+        Layout.margins: Kirigami.Units.largeSpacing
+        visible: page.status.unprotected
+        type: Kirigami.MessageType.Warning
+        text: "Your data isn't encrypted. Anyone who gets hold of this tablet can read what's on it, "
+            + "even without signing in."
     }
 
     Kirigami.InlineMessage {
@@ -132,6 +153,15 @@ FormCard.FormCardPage {
             description: "Starts at the next restart and takes about 20 minutes."
             onClicked: encryptQuestion.open()
         }
+
+        FormCard.FormDelegateSeparator {}
+
+        FormCard.FormSwitchDelegate {
+            text: "Remind me at login"
+            description: "Shows a notification while encryption is off."
+            checked: Encryption.reminder
+            onToggled: Encryption.setReminder(checked)
+        }
     }
 
     FormCard.FormHeader {
@@ -163,6 +193,97 @@ FormCard.FormCardPage {
             text: page.status.pinSet ? "Change boot PIN" : "Set up boot PIN"
             description: page.status.pinNote || "Takes effect at the next restart. Keep your recovery key at hand."
             onClicked: pinQuestion.open()
+        }
+    }
+
+    FormCard.FormHeader {
+        visible: page.status.canSwitchOff
+        title: "Automatic switch-off"
+    }
+
+    FormCard.FormSectionText {
+        visible: page.status.canSwitchOff
+        text: "While the tablet is on or asleep, the key to your data stays in its memory. "
+            + "Switching off removes it. Open apps are closed, and unsaved work is lost."
+    }
+
+    Kirigami.InlineMessage {
+        Layout.fillWidth: true
+        Layout.margins: Kirigami.Units.largeSpacing
+        visible: page.status.switchOffDamaged
+        type: Kirigami.MessageType.Warning
+        text: "The saved setting can't be read, so the tablet doesn't switch off by itself. Choose it again."
+    }
+
+    FormCard.FormCard {
+        visible: page.status.canSwitchOff
+
+        FormCard.FormComboBoxDelegate {
+            enabled: !Encryption.busy
+            text: "Switch off when locked"
+            description: "Counts the time that the tablet is locked, awake or asleep. Unlocking starts it over."
+            model: Encryption.switchOffChoices
+            currentIndex: page.status.switchOffIndex
+            onActivated: index => Encryption.setSwitchOff(index)
+        }
+    }
+
+    FormCard.FormHeader {
+        visible: page.bootCheck.shown
+        title: "Startup check"
+    }
+
+    FormCard.FormSectionText {
+        visible: page.bootCheck.shown
+        text: "Each time the tablet starts, it checks whether its startup software, recovery system "
+            + "and encryption keys were changed. This finds simple tampering only: someone who "
+            + "replaces the startup software can also fool this check."
+    }
+
+    Kirigami.InlineMessage {
+        Layout.fillWidth: true
+        Layout.margins: Kirigami.Units.largeSpacing
+        visible: page.bootCheck.problem.length > 0
+        type: Kirigami.MessageType.Warning
+        text: page.bootCheck.problem
+    }
+
+    FormCard.FormCard {
+        visible: page.bootCheck.shown
+
+        ValueDelegate {
+            text: "Result"
+            value: page.bootCheck.summary
+        }
+
+        Repeater {
+            model: page.bootCheck.rows
+
+            ValueDelegate {
+                required property var modelData
+
+                text: modelData.title
+                value: modelData.value
+            }
+        }
+
+        FormCard.FormTextDelegate {
+            visible: page.bootCheck.softwareChanged
+            icon.name: "dialog-warning"
+            text: "The startup software isn't the installed version"
+            description: "This can happen when a system update was interrupted. Reinstall the "
+                + "package linux-gts9p, then restart."
+        }
+
+        FormCard.FormButtonDelegate {
+            visible: page.bootCheck.canConfirm
+            enabled: !Encryption.busy
+            icon.name: "dialog-ok-symbolic"
+            text: page.bootCheck.ownChange ? "I made this change" : "Save the current state"
+            description: page.bootCheck.ownChange
+                ? "Confirms the change, so that it's no longer reported."
+                : "The state saved for comparison is damaged. Later checks compare with the current one."
+            onClicked: changesQuestion.open()
         }
     }
 
@@ -287,6 +408,18 @@ FormCard.FormCardPage {
                 : "Keep your recovery key at hand: it unlocks the tablet if something goes wrong.")
         confirmText: "Schedule for next restart"
         onConfirmed: Encryption.requestPin()
+    }
+
+    ConfirmDialog {
+        id: changesQuestion
+
+        maximumWidth: Kirigami.Units.gridUnit * 30
+        title: page.bootCheck.ownChange ? "Did you make this change?" : "Save the current state?"
+        subtitle: "Confirm only if you know the reason, for example a new recovery system, a new "
+            + "recovery key or a changed passphrase. Later checks compare with the current state."
+        confirmText: "Confirm"
+        destructive: true
+        onConfirmed: Encryption.confirmChanges()
     }
 
     ConfirmDialog {

@@ -1,0 +1,81 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# At login: says so when the check at this start (gts9p-boot-check) found
+# something changed, and when the storage is not encrypted.  The second can
+# be switched off for good, in the notification or in Galaxy Companion:
+# somebody may have chosen it.  Runs as the user (gts9p-security-notice.service)
+# and only reads the check's results.
+#
+# For tests the directory of the results can be named (GTS9P_STATE), and how
+# long to wait for them in seconds (GTS9P_WAIT).
+set -u
+
+state=${GTS9P_STATE:-/var/lib/gts9p-arch}
+result=$state/boot-check.result
+# The Companion's switch is this file too.
+reminder_off=${XDG_CONFIG_HOME:-$HOME/.config}/gts9p-security/no-encryption-reminder
+
+value() {
+	sed -n "s/^$1=//p" "$result" 2>/dev/null | head -n 1
+}
+
+#   ask URGENCY TITLE TEXT [ACTION...]   -> the action that was chosen
+ask() {
+	local urgency=$1 title=$2 text=$3 action actions=()
+	shift 3
+	for action; do actions+=("--action=$action"); done
+	notify-send --app-name="Galaxy Companion" --icon=security-low --urgency="$urgency" \
+		"${actions[@]}" "$title" "$text"
+}
+
+# A unit of its own: the window outlives this script.
+open_companion() {
+	systemd-run --user --quiet --collect --setenv=GALAXY_COMPANION_PAGE=encryption \
+		galaxy-companion-kde
+}
+
+changed() {
+	local name what='' next
+	if [ "$(value boot)" = changed ] || [ "$(value init_boot)" = changed ] ||
+			[ "$(value vendor_boot)" = changed ] || [ "$(value dtbo)" = changed ] ||
+			[ "$(value vbmeta)" = changed ]; then
+		what="the startup software"
+	fi
+	for name in recovery header; do
+		[ "$(value "$name")" = changed ] || continue
+		case $name in
+			recovery) next="the recovery system" ;;
+			header) next="the encryption keys" ;;
+		esac
+		what="${what:+$what, }$next"
+	done
+	[ "$(ask critical "The tablet has been changed" \
+		"Not as expected at this start: $what. If you didn't change this yourself, someone may have tampered with the tablet." \
+		"open=Show details")" != open ] || open_companion
+}
+
+not_encrypted() {
+	case "$(ask normal "Your data isn't encrypted" \
+			"Anyone who gets hold of this tablet can read what's on it." \
+			"open=Turn on encryption" "never=Don't remind me again")" in
+		open) open_companion ;;
+		never) mkdir -p "${reminder_off%/*}" && : > "$reminder_off" ;;
+	esac
+}
+
+# The check runs a minute after the start and waits for updates.
+start=$(cat /proc/sys/kernel/random/boot_id)
+waited=0
+while [ "$(value start)" != "$start" ]; do
+	[ "$waited" -lt "${GTS9P_WAIT:-3600}" ] || exit 0
+	sleep 10
+	waited=$((waited + 10))
+done
+
+# Each waits for its answer: side by side.
+[ "$(value result)" != changed ] || changed &
+if [ "$(value encrypted)" = no ] && [ ! -e "$reminder_off" ] && [ ! -e "$state/encrypt-root" ]; then
+	not_encrypted &
+fi
+wait

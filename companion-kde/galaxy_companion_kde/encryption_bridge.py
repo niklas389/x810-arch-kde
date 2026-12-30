@@ -17,6 +17,7 @@ import subprocess
 
 from PySide6.QtCore import Property, Signal, Slot
 
+from . import boot_check
 from .background import BackgroundRead
 from .helper import Refused, failure, run_privileged
 from .polling import PolledBridge
@@ -44,6 +45,10 @@ OPENED = {"engine": "Hardware (storage controller)",
           "dm-crypt": "Software (processor)"}
 RECOVERY_KEY = {"yes": "Set up", "no": "Not set up",
                 "broken": "Not usable: create a new one"}
+# When a locked tablet switches off: the helper's request for each choice.
+SWITCH_OFF = (("never", "Never", "switch-off-never"), ("4", "After 4 hours", "switch-off-4"),
+              ("8", "After 8 hours", "switch-off-8"), ("12", "After 12 hours", "switch-off-12"),
+              ("24", "After 24 hours", "switch-off-24"), ("48", "After 48 hours", "switch-off-48"))
 HEADER_COPY = {"current": "Up to date",
                "outdated": "Out of date: keys have changed since",
                "none": "Not created"}
@@ -137,7 +142,8 @@ def terminal_rows(values):
     rows = [{
         "title": "Create another recovery key" if recovery else "Create a recovery key",
         "text": ("You'll be asked for a current key, then shown the new recovery key once. "
-                 "Write it down and store it somewhere other than this tablet."
+                 "Write it down and store it somewhere other than this tablet. The next startup "
+                 "check reports changed encryption keys; confirm the change then."
                  + (" Your existing recovery key stays valid." if recovery else "")),
         "command": f"sudo systemd-cryptenroll --recovery-key {shlex.quote(values['device'])}"}]
     if values["boot_pin"] == "yes":
@@ -171,6 +177,7 @@ UNREAD = {
     "loaded": False, "error": "", "partition": "", "encrypted": False, "recoveryMissing": False,
     "pinSet": False, "canAskPin": False, "pinNote": "", "pinProblem": "", "canAskEncrypt": False,
     "encryptAsked": False, "pinAsked": False, "encryptProblem": "", "rows": [], "commands": [],
+    "unprotected": False, "canSwitchOff": False, "switchOffIndex": -1, "switchOffDamaged": False,
 }
 
 
@@ -180,6 +187,9 @@ def view(values):
         return {**UNREAD, "error": values["error"]}
     encrypted = values["encrypted"] == "yes"
     note = pin_note(values)
+    # Not said by a linux-gts9p from before the setting.
+    switch_off = values.get("switch_off", "")
+    choices = [choice for choice, _text, _verb in SWITCH_OFF]
     return {
         "loaded": True, "error": "",
         "partition": values["partition"],
@@ -195,29 +205,37 @@ def view(values):
         "encryptProblem": values["encrypt_failed"],
         "rows": state_rows(values),
         "commands": terminal_rows(values),
+        "unprotected": not encrypted and values["request_encrypt"] != "yes",
+        "canSwitchOff": encrypted and switch_off != "",
+        "switchOffIndex": choices.index(switch_off) if switch_off in choices else -1,
+        "switchOffDamaged": switch_off == "damaged",
     }
 
 
 class EncryptionBridge(PolledBridge):
     stateChanged = Signal()
+    bootCheckChanged = Signal()
+    reminderChanged = Signal()
     busyChanged = Signal()
     # A request was left: the time to offer the restart.
     asked = Signal()
     changeFailed = Signal(str)
 
     def __init__(self, parent=None, privileged=run_privileged, read=read_state,
-                 restart=show_restart_screen):
+                 restart=show_restart_screen, read_check=boot_check.read):
         super().__init__(REFRESH_MS, parent)
         self._privileged = privileged
         self._read = read
+        self._read_check = read_check
         self._restart = restart
         self._state = UNREAD
+        self._boot_check = boot_check.NONE
         self._busy = False
         # Something changed that a reading already under way may have missed.
         self._outdated = False
         self._reader = BackgroundRead(self._read_now, self)
         self._reader.finished.connect(self._show)
-        self._reader.failed.connect(lambda reason: self._show({"error": reason}))
+        self._reader.failed.connect(lambda reason: self._show(({"error": reason}, None)))
 
     @Property("QVariantMap", notify=stateChanged)
     def state(self):
@@ -228,16 +246,42 @@ class EncryptionBridge(PolledBridge):
         """A request is on its way, or polkit is asking."""
         return self._busy
 
+    @Property("QVariantMap", notify=bootCheckChanged)
+    def bootCheck(self):
+        """What the check at this start found (boot_check.view)."""
+        return self._boot_check
+
+    @Property("QStringList", constant=True)
+    def switchOffChoices(self):
+        return [text for _choice, text, _verb in SWITCH_OFF]
+
+    @Property(bool, notify=reminderChanged)
+    def reminder(self):
+        """Whether a login says that the storage is not encrypted."""
+        return boot_check.reminder()
+
+    @Slot(bool)
+    def setReminder(self, enabled):
+        try:
+            boot_check.set_reminder(enabled)
+        except OSError as error:
+            self.changeFailed.emit(f"Couldn't change the reminder: {error.strerror}")
+        self.reminderChanged.emit()
+
     @Slot()
     def refresh(self):
         self._reader.start()
 
     def _read_now(self):
         self._outdated = False
-        return self._read()
+        return self._read(), self._read_check()
 
-    def _show(self, values):
-        state = view(values)
+    def _show(self, reading):
+        values, check = reading
+        state, found = view(values), boot_check.view(check)
+        if found != self._boot_check:
+            self._boot_check = found
+            self.bootCheckChanged.emit()
         # The same again would only build the page's rows anew.
         if state != self._state:
             self._state = state
@@ -259,14 +303,18 @@ class EncryptionBridge(PolledBridge):
             # Whatever happened: show what is asked for now.
             self._outdated = True
             self._reader.start()
+            if reason is not None:
+                # A box that was changed shows the setting again.
+                self.stateChanged.emit()
             if reason is None:
-                if verb != "cancel":
+                if verb in ("request-pin", "request-encrypt"):
                     self.asked.emit()
             elif isinstance(reason, Refused):
                 self.changeFailed.emit(f"{failed_message}: not authorized")
             else:
                 self.changeFailed.emit(f"{failed_message}: "
-                                       + reason.removeprefix("gts9p-encryption: "))
+                                       + reason.removeprefix("gts9p-encryption: ")
+                                       .removeprefix("gts9p-boot-check: "))
 
         self._privileged(self, [REQUEST_HELPER, verb], done, typed)
 
@@ -283,6 +331,15 @@ class EncryptionBridge(PolledBridge):
     @Slot()
     def cancelRequests(self):
         self._request("cancel", "Couldn't cancel the request")
+
+    @Slot()
+    def confirmChanges(self):
+        """The changes that the check found are the owner's own."""
+        self._request("accept-changes", "Couldn't confirm the changes")
+
+    @Slot(int)
+    def setSwitchOff(self, index):
+        self._request(SWITCH_OFF[index][2], "Couldn't change when the tablet switches off")
 
     @Slot()
     def restart(self):

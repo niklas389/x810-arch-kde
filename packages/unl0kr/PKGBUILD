@@ -14,12 +14,13 @@
 # Patches: the keyboard's height can be set, and one theme alone has no button
 # to switch (0001); a black theme (0002); a number pad for a PIN, with a button
 # to the full keyboard and back (0003); at its idle timeout it can exit with a
-# status in place of powering off by itself (0004).  It cannot turn its
+# status in place of powering off by itself (0004); a mode without a keyboard
+# that shows a status screen in the same look (0005); wording (0006).  It cannot turn its
 # picture; this tablet's framebuffer is landscape already (2800x1752), so it
 # need not.
 pkgname=unl0kr
 pkgver=3.5.1
-pkgrel=3
+pkgrel=4
 pkgdesc="On-screen keyboard for entering a disk passphrase at boot (framebuffer, touch)"
 arch=('aarch64')
 url='https://gitlab.postmarketos.org/postmarketOS/buffybox'
@@ -32,14 +33,16 @@ source=("https://deb.debian.org/debian/pool/main/b/buffybox/buffybox_$pkgver+dfs
         '0001-keyboard-height-and-one-theme.patch'
         '0002-black-theme.patch'
         '0003-number-pad.patch'
-        '0004-idle-exit-status.patch')
+        '0004-idle-exit-status.patch'
+        '0005-status-screen.patch'
+        '0006-wording.patch')
 sha256sums=('f23b5ffc98fedb0691adddf817bc97210b0361d1e2f8e72603a3d6fb7fed27b3'
-            'SKIP' 'SKIP' 'SKIP' 'SKIP')
+            'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 prepare() {
   cd "$srcdir/buffybox-$pkgver+dfsg"
   local patch
-  for patch in "$srcdir"/000[1-4]-*.patch; do
+  for patch in "$srcdir"/000[1-6]-*.patch; do
     patch -Np1 -i "$patch"
   done
 }
@@ -51,6 +54,7 @@ build() {
   # It runs here, far enough to print its help (whatever status that ends with).
   local help; help=$(./build/unl0kr/unl0kr --help 2>&1 || true)
   grep -q -- --config-override <<<"$help"
+  grep -q -- --status=DIR <<<"$help"
 }
 
 package() {

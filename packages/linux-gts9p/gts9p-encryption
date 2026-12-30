@@ -21,6 +21,11 @@
 #                                        (asks for every key of the volume)
 #   gts9p-encryption cancel              take both requests back
 #   gts9p-encryption header-backup FILE  copy the volume's LUKS header to FILE
+#   gts9p-encryption switch-off HOURS    switch the tablet off when it was locked
+#                                        or asleep that long: 4, 8, 12, 24, 48
+#                                        or never (gts9p-switch-off)
+#   gts9p-encryption accept-changes      what gts9p-boot-check found changed was
+#                                        done by the owner
 #
 # Nothing here touches the partition except header-backup, which reads it,
 # pin-off, which removes the PIN's key slot and token from its header, and
@@ -30,13 +35,16 @@
 # acted on it and leaves what came of it next to it.
 #
 # For tests the places can be named: GTS9P_STATE (the directory),
-# GTS9P_ROOT_PART (the partition), GTS9P_MOUNTED_ROOT (what / is on) and
-# GTS9P_MAPPING (the device-mapper id of what / is on).
+# GTS9P_ROOT_PART (the partition), GTS9P_MOUNTED_ROOT (what / is on),
+# GTS9P_MAPPING (the device-mapper id of what / is on), and two programs:
+# GTS9P_BOOT_CHECK and GTS9P_SYSTEMCTL.
 set -u
 
 state=${GTS9P_STATE:-/var/lib/gts9p-arch}
 part=${GTS9P_ROOT_PART:-/dev/disk/by-partlabel/linuxroot}
 name=linuxroot
+boot_check=${GTS9P_BOOT_CHECK:-/usr/bin/gts9p-boot-check}
+systemctl=${GTS9P_SYSTEMCTL:-/usr/bin/systemctl}
 
 die() {
 	echo "gts9p-encryption: $*" >&2
@@ -106,6 +114,23 @@ need_write() {
 	[ -d "$state" ] && [ -w "$state" ] || die "$state cannot be written: run this as root"
 }
 
+# The check at each start (gts9p-boot-check) shows a header that changed.  A
+# change made here is accepted right away, but only on top of a header that
+# was the accepted one: somebody else's change before it stays visible.
+header_was_known() {
+	[ -x "$boot_check" ] && "$boot_check" known > /dev/null 2>&1
+}
+
+accept_header() {
+	"$boot_check" accept header > /dev/null 2>&1 ||
+		echo "The next start will say that the encryption keys changed; that is this change."
+}
+
+# The same for a change that the next start makes.
+expect_change() {
+	[ ! -x "$boot_check" ] || "$boot_check" expect "$1" > /dev/null 2>&1 || true
+}
+
 status() {
 	need_partition
 	local slots backed now
@@ -160,6 +185,11 @@ status() {
 	if [ -e "$state/set-boot-pin.result" ]; then
 		echo "The last request for a PIN: $(head -n 1 "$state/set-boot-pin.result")."
 	fi
+	case "$(switch_off_hours)" in
+		never) ;;
+		damaged) echo "Switching off when locked or asleep: the setting cannot be read; choose it again." ;;
+		*) echo "Switches off after $(switch_off_hours) hours locked or asleep." ;;
+	esac
 }
 
 # The first line of the input as it may stand behind a key=: no control
@@ -188,6 +218,7 @@ one_line() {
 #   encrypt_failed=   why the last try to encrypt did not finish, or empty
 #   pin_result=       what came of the last request for a PIN ("set", or
 #                     "not set: ..."), or empty
+#   switch_off=       hours, never, or damaged (the setting cannot be read)
 state_lines() {
 	need_partition
 	# Without the right to read it, an encrypted partition would look like
@@ -242,7 +273,36 @@ request_encrypt=$ask_encrypt
 request_pin=$ask_pin
 encrypt_failed=$encrypt_failed
 pin_result=$pin_result
+switch_off=$(switch_off_hours)
 EOF
+}
+
+# The setting that gts9p-switch-off reads; no file means never.
+switch_off_hours() {
+	[ -e "$state/switch-off-hours" ] || { echo never; return; }
+	case "$(one_line < "$state/switch-off-hours")" in
+		4) echo 4 ;; 8) echo 8 ;; 12) echo 12 ;; 24) echo 24 ;; 48) echo 48 ;;
+		*) echo damaged ;;
+	esac
+}
+
+switch_off() {
+	local hours=${1:-} file=$state/switch-off-hours
+	case "$hours" in
+		never|4|8|12|24|48) ;;
+		*) die "usage: gts9p-encryption switch-off never|4|8|12|24|48" ;;
+	esac
+	need_write
+	if [ "$hours" = never ]; then
+		rm -f "$file" || die "the setting could not be taken away"
+		"$systemctl" stop gts9p-switch-off.service || die "the setting is off, but its service did not stop"
+		echo "The tablet stays on however long it is locked or asleep."
+	else
+		echo "$hours" > "$file.new" && chmod 644 "$file.new" && sync "$file.new" &&
+			mv "$file.new" "$file" || die "the setting could not be written"
+		"$systemctl" restart gts9p-switch-off.service || die "the setting is written, but its service did not start"
+		echo "The tablet switches off after $hours hours locked or asleep."
+	fi
 }
 
 encrypt() {
@@ -279,6 +339,7 @@ EOF
 	[ "$typed" = "$name" ] || die "not asked for"
 	( umask 077; : > "$state/encrypt-root" ) || die "the request could not be written"
 	rm -f "$state/encrypt-root.failed" "$state/encrypt-root.log"
+	expect_change encrypt
 	echo "Asked for. Restart to begin; 'gts9p-encryption cancel' takes it back."
 }
 
@@ -293,6 +354,7 @@ pin() {
 		die "the recovery key's token names a key slot that the volume does not have: no PIN is set without a recovery key that opens"
 	( umask 077; : > "$state/set-boot-pin" ) || die "the request could not be written"
 	rm -f "$state/set-boot-pin.result"
+	expect_change pin
 	if has_token gts9p-weaver; then
 		echo "Asked for. At the next start, once the tablet is open, the keyboard asks for the new PIN, twice."
 	else
@@ -307,7 +369,7 @@ pin() {
 # and asks for that itself.
 pin_off() {
 	need_partition
-	local id keyslot
+	local id keyslot known=
 	is_luks || die "the root partition is not encrypted"
 	id=$(dump | sed -n 's/^ *\([0-9][0-9]*\): gts9p-weaver$/\1/p' | head -n 1)
 	[ -n "$id" ] || die "there is no boot PIN on the volume"
@@ -316,12 +378,14 @@ pin_off() {
 	[ -n "$keyslot" ] || die "the PIN's token names no key slot; nothing changed"
 	has_token systemd-recovery ||
 		echo "Mind: there is no recovery key on the volume; after this only passphrases open it."
+	! header_was_known || known=yes
 	echo "The passphrase or the recovery key, to take the PIN off:"
 	cryptsetup luksKillSlot "$part" "$keyslot" ||
 		die "the PIN's key slot was not removed; nothing changed"
 	cryptsetup token remove --token-id "$id" "$part" ||
 		die "the PIN's key slot is gone, its token is not: cryptsetup token remove --token-id $id $part"
 	rm -f "$state/set-boot-pin" 2>/dev/null
+	[ -z "$known" ] || accept_header
 	cat <<EOF
 The boot PIN is off: the next start asks for the passphrase or recovery key.
 The secure element keeps the old PIN's value until another PIN is set, so a
@@ -337,7 +401,7 @@ EOF
 # new one for the new volume key.
 engine() {
 	need_partition
-	local typed slots recovery rc
+	local typed slots recovery rc known=
 	is_luks || die "the root partition is not encrypted"
 	dump | grep -q online-reencrypt &&
 		die "the root partition is being encrypted already: it goes on at the next start"
@@ -370,8 +434,12 @@ EOF
 	printf 'Type the partition'"'"'s name (%s) to begin, anything else not to: ' "$name"
 	IFS= read -r typed || typed=
 	[ "$typed" = "$name" ] || die "not asked for"
+	# Interrupted, it goes on at the next start, in the early boot.
+	! header_was_known || known=yes
+	expect_change engine
+	# "shutdown": gts9p-switch-off waits for it too.
 	if [ -z "${GTS9P_STATE:-}" ]; then
-		systemd-inhibit --what=sleep:idle --who=gts9p-encryption --why="the root partition is being re-encrypted" \
+		systemd-inhibit --what=shutdown:sleep:idle --who=gts9p-encryption --why="the root partition is being re-encrypted" \
 			cryptsetup reencrypt --sector-size 512 "$part"
 	else
 		cryptsetup reencrypt --sector-size 512 "$part"
@@ -381,8 +449,10 @@ EOF
 		if dump | grep -q online-reencrypt; then
 			die "cryptsetup stopped (status $rc); it goes on at the next start, after a passphrase"
 		fi
+		[ -z "$known" ] || accept_header
 		die "cryptsetup did not begin (status $rc); no data and no key changed (the header may count as newer than its copy)"
 	fi
+	[ -z "$known" ] || accept_header
 	# Every block was written again, the unused ones too: tell the storage
 	# which ones the file system does not need, or it writes slowly.
 	if [ -z "${GTS9P_STATE:-}" ]; then
@@ -402,6 +472,8 @@ cancel() {
 	[ ! -e "$state/encrypt-root" ] || was="encrypting"
 	[ ! -e "$state/set-boot-pin" ] || was="${was:+$was and }a PIN"
 	rm -f "$state/encrypt-root" "$state/set-boot-pin"
+	# It also forgets a change that will not come any more.
+	header_was_known || true
 	if [ -n "$was" ]; then
 		echo "Taken back: $was."
 	else
@@ -440,6 +512,8 @@ case "${1:-}" in
 	engine) engine ;;
 	cancel) cancel ;;
 	header-backup) header_backup "${2:-}" ;;
+	switch-off) switch_off "${2:-}" ;;
+	accept-changes) exec "$boot_check" accept ;;
 	*)
 		sed -n '/^#   gts9p-encryption/,/^#$/p' "$0" | sed 's/^# \{0,3\}//' >&2
 		exit 2 ;;

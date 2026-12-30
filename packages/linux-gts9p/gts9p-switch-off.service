@@ -1,0 +1,18 @@
+[Unit]
+Description=Switch off when locked or asleep for hours
+Documentation=file:///usr/libexec/gts9p-switch-off
+# No setting, no service (gts9p-encryption switch-off).
+ConditionPathExists=/var/lib/gts9p-arch/switch-off-hours
+After=dbus.socket systemd-logind.service
+Wants=systemd-logind.service
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/gts9p-switch-off
+Restart=on-failure
+RestartSec=10
+# The setting cannot be read: another try would not read it either.
+RestartPreventExitStatus=78
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes

@@ -24,4 +24,12 @@ awk -v server="$1" '
 ' "$conf" > "$new"
 pacman-conf --config "$new" >/dev/null
 chmod --reference="$conf" "$new"; mv "$new" "$conf"
+# An index from before (the installation leaves an unsigned one) is refused.
+if [ "$conf" = /etc/pacman.conf ]; then
+  sync=/var/lib/pacman/sync
+  rm -f "$sync/x810.db" "$sync/x810.db.sig"
+  case $1 in file://*)
+    ! [ -r "${1#file://}/x810.db.sig" ] || install -m644 "${1#file://}"/x810.db{,.sig} "$sync/" ;;
+  esac
+fi
 pacman-conf --config "$conf" --repo-list | tr '\n' ' '; echo
