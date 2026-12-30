@@ -177,24 +177,31 @@ cat > stub/usr/bin/gts9p-weaver-probe <<'EOF'
 #!/bin/busybox sh
 disk=/dev/vdc
 key= value= failures=0 wait=0 answered=
+# Slot 15 is the first sector, slot 14 the second.
+at=0
 load() {
-	eval "$(dd if=$disk bs=512 count=1 2>/dev/null | tr -d '\000' |
+	eval "$(dd if=$disk bs=512 skip=$at count=1 2>/dev/null | tr -d '\000' |
 		grep -E '^(key|value|failures|wait)=[0-9a-f]*$')"
 }
 save() {
 	{
 		printf 'key=%s\nvalue=%s\nfailures=%s\nwait=%s\n' "$key" "$value" "$failures" "$wait"
 		head -c 512 /dev/zero
-	} | dd of=$disk bs=512 count=1 conv=notrunc,fsync 2>/dev/null
+	} | dd of=$disk bs=512 seek=$at count=1 conv=notrunc,fsync 2>/dev/null
 }
 hex() {
 	od -An -v -tx1 "$1" | tr -d ' \n'
 }
 [ "$WEAVER_HWVAULT_DIR" = /tmp/vm-firmware ] || { echo "vm-element: no firmware directory" > /dev/kmsg; exit 1; }
+case "$2" in
+	15) at=0 ;;
+	14) at=1; echo "vm-element: slot 14" > /dev/kmsg ;;
+	*) exit 2 ;;
+esac
 load
 case "$1" in
 serve)
-	[ "$2" = 15 ] && [ ! -e "$3" ] || { echo "error file"; exit 7; }
+	[ ! -e "$3" ] || { echo "error file"; exit 7; }
 	: > "$3"
 	echo "vm-element: session opened" > /dev/kmsg
 	while :; do
@@ -246,7 +253,7 @@ serve)
 		fi
 	done ;;
 seed-write-read)
-	[ "$2" = 15 ] && [ -f "$3" ] && [ -f "$4" ] || exit 2
+	[ -f "$3" ] && [ -f "$4" ] || exit 2
 	echo "vm-element: a write" > /dev/kmsg
 	if [ -e /vm-element-refuses ]; then
 		echo "STOP: the seed was not answered with status 0 and no message to the element; no write, no read"
@@ -696,6 +703,36 @@ for scenario in "${scenarios[@]}"; do
 		never "$work/selftest-2.log" "is not opened through" "Device or resource busy"
 		never "$work/selftest-2.log" "vm-unl0kr" "vm-element: a write"
 		same "selftest, second start: reads" "$(count "$work/selftest-2.log" "vm-element: a read")" 2
+		# All of it in the tests' slot: the root's slot was not touched.
+		expect "$log" "vm-element: slot 14"
+		same "selftest: the root's slot in the element" "$(element_state)" ""
+		[ -n "$(dd if=element.img bs=512 skip=1 count=1 status=none | tr -d '\000')" ] ||
+			same "selftest: the tests' slot in the element" "empty" "written"
+		# A test volume whose PIN names the root's slot (as the rehearsals'
+		# volumes did) is not asked for by PIN: no read, no try spent.
+		element "$(pin_key "$pin" "$salt" 1 10 1)" "$(printf 'ab%.0s' $(seq 32))" 0 0
+		before=$(element_state)
+		selftest_15() {
+			selftest_files "$1"
+			head -c 32 /dev/urandom > secret.new
+			printf %s 'test volume' | cryptsetup luksAddKey --batch-mode --key-file=- --new-key-slot 5 \
+				--pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$1/early-unlock-test.luks" secret.new
+			printf '{"type":"gts9p-weaver","keyslots":["5"],"slot":15,"salt":"%s","t":1,"m":10,"p":1}' \
+				"$salt" > token.json
+			cryptsetup token import --json-file token.json "$1/early-unlock-test.luks"
+			rm -f secret.new token.json
+			printf '%s\n' 135790 'test volume' > "$1/early-unlock-test.answers"
+			rm -f "$1/vm-next-answers"
+		}
+		tree=selftest_15
+		disk selftest linuxroot plain
+		tree=
+		boot selftest "$work/selftest-15.log"
+		expect "$work/selftest-15.log" "which is not this volume's (14): not asked for by PIN" \
+			"self-test: opened by a passphrase" "self-test: done"
+		never "$work/selftest-15.log" "vm-element: a read" "vm-element: a write" "vm-element: session opened" "opened by a pin"
+		same "selftest with the root's slot named: the element" "$(element_state)" "$before"
+		element
 		# A self-test that did not come to its end is not run again.
 		tree=selftest_files
 		disk selftest linuxroot plain early-unlock-test.running

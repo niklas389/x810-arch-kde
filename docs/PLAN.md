@@ -166,10 +166,12 @@ start only, on the tablet.
 
 - [ ] Recovery: the owner has seen faults in TWRP and wants it mended.
       First write down which; the way back of section 3 depends on it.
-- [ ] The early boot's self-test sets and tries its PIN in Weaver slot 15,
-      which is the boot PIN's now: before it is used again it moves to
-      slot 14 (the tests' slot) and refuses a test volume whose token
-      names another slot. Until then no self-test files on the tablet.
+- [ ] The early boot's self-test set and tried its PIN in Weaver slot 15,
+      which is the boot PIN's now. Early boot -19 moves it and the secure
+      element test to slot 14 (the tests' slot) and does not ask by PIN
+      for a test volume whose token names another slot (built, in the
+      virtual machine). **Not on the tablet yet: until it is, no
+      self-test files there.**
 - [ ] The encryption in the Companion (owner, 2026-12-30): a page that
       offers to encrypt while the root is not encrypted, and afterwards
       shows and manages it: recovery key, PIN set, changed and taken off,

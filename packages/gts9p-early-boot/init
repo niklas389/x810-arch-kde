@@ -52,9 +52,11 @@
 # starts whatever comes of it.  The kernel log says how it went.
 # With early-unlock-test.keep next to it the volume stays open, to see what
 # the system makes of a volume opened here.  With early-unlock-test.set-pin
-# next to it a PIN is set for the test volume once it is open, in the slot
-# the root's PIN will have: the whole of the PIN's way, with a PIN that
-# protects nothing.  With early-unlock-test.answers the lines of that file
+# next to it a PIN is set for the test volume once it is open, in the
+# secure element's slot for tests (14): the whole of the PIN's way, with a
+# PIN that protects nothing.  Slot 15 holds the value of the root's PIN and
+# is the root's alone: a test volume whose token names it is not asked for
+# by PIN, so that no test writes that slot or spends its tries.  With early-unlock-test.answers the lines of that file
 # answer in the keyboard's place, for runs that nobody sits at; the root is
 # never asked for that way.
 #
@@ -62,7 +64,8 @@
 # system has the directory /var/lib/gts9p-arch/early-weaver-test, the Weaver
 # tool of tools/weaver-probe is run from here once the root is mounted: its
 # read-only configuration query, and with the files key and value in that
-# directory one read of slot 15.  The directory is renamed to
+# directory one read of slot 14, the tests' slot (not 15: a read with a
+# test key would count as a wrong try of the root's PIN).  The directory is renamed to
 # early-weaver-test.ran before anything is sent, so one request is one run,
 # and the tool's output is left in it as the file log.  The trusted app's
 # signed files are read from the tablet's own firmware partition, mounted
@@ -671,6 +674,9 @@ forget() {
 # Asks until something opens the LUKS volume DEVICE as NAME; if TRIES is not
 # 0, that many times at most.  $unlocked_by then says what did: passphrase
 # or pin.
+# $pin_for: the secure element's slot that a PIN of the volume being opened
+# may live in.  15 is the root's; the self-test sets 14 for its volume.
+pin_for=15
 resumed=
 unlock() {
 	local device=$1 name=$2 tries=$3 asked=0 prompt message typed key refused= pin=
@@ -679,7 +685,9 @@ unlock() {
 	unlocked_by=
 	prompt="Enter the passphrase of $asked_for"
 	message=$prompt
-	if pin_token "$device" &&
+	if pin_token "$device" && [ "$pin_slot" != "$pin_for" ]; then
+		log "$device has a PIN in the secure element's slot $pin_slot, which is not this volume's ($pin_for): not asked for by PIN"
+	elif pin_token "$device" &&
 			! cryptsetup luksDump "$device" 2>/dev/null | grep -q online-reencrypt; then
 		if element_start "$pin_slot"; then
 			pin=yes
@@ -1172,11 +1180,12 @@ else
 		# most): a wait shows only after several wrong PINs.
 		selftest_tries=$(head -c 2 "${selftest%.luks}.tries" 2>/dev/null | tr -d '\n')
 		case "$selftest_tries" in [1-9]|1[0-2]) ;; *) selftest_tries=3 ;; esac
+		pin_for=14
 		if unlock "$loop" gts9p-selftest "$selftest_tries" --readonly; then
 			log "self-test: opened by a $unlocked_by"
 			opened_by=$unlocked_by
 			if [ -z "$selftest_ro" ]; then
-				set_pin "$loop" 15
+				set_pin "$loop" 14
 				log "self-test: PIN: $pin_result"
 				rm -f "${selftest%.luks}.set-pin"
 				echo "$pin_result" > "${selftest%.luks}.set-pin.result"
@@ -1198,6 +1207,7 @@ else
 		else
 			log "self-test: not opened"
 		fi
+		pin_for=15
 		ask_seconds=
 		ask_answers=
 		asked_for="this tablet"
@@ -1233,7 +1243,7 @@ weaver_test() {
 	firmware=$(gts9p-element up 2>> "$weaver_log") || return
 	weaver_run "$firmware" config
 	if [ -f "$1/key" ] && [ -f "$1/value" ]; then
-		weaver_run "$firmware" read 15 "$1/key" "$1/value"
+		weaver_run "$firmware" read 14 "$1/key" "$1/value"
 	fi
 	gts9p-element down 2>> "$weaver_log"
 }
