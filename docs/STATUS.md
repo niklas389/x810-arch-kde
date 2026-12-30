@@ -1,6 +1,6 @@
 # Status
 
-What holds now, 2026-12-29. How each result was found, with its measurements,
+What holds now, 2026-12-30. How each result was found, with its measurements,
 is in the [logs](#logs). "Seen" means seen on the tablet; what was only seen on
 the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
 
@@ -25,8 +25,10 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   engine, the Weaver tool, the boot PIN's whole way, the clock set before
   the root is written, notices at the prompt) since 16:24. Installed 16:44 and
   running since 17:00: 7.4.0-47 (early boot -18: an encryption gives the
-  unused blocks back to the flash when it is done). Since -42 the package also has the command `gts9p-encryption` (how things stand, the requests for
-  the next start, a copy of the LUKS header, the PIN taken off).
+  unused blocks back to the flash when it is done). Since -42 the package
+  also has the command `gts9p-encryption` (how things stand, the requests
+  for the next start, a copy of the LUKS header; since -43 the PIN taken
+  off).
 - **The root file system is encrypted, and the storage controller
   encrypts it** (2026-12-30): a LUKS2 volume on `linuxroot`, made in
   place by the early boot at the owner's request (13:40 to 13:56, 223 GiB
@@ -55,23 +57,35 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
 - Weaver slot 15 holds the value that the boot PIN releases. **Nothing
   may write or try that slot for a test any more**: a write replaces the
   value (the PIN then opens nothing; the recovery key still does), wrong
-  tries count against the owner's PIN. The early boot's self-test still
-  names slot 15 and must not be used until it is moved to slot 14
-  (PLAN.md, section 5); its test volume is removed from the tablet. The
+  tries count against the owner's PIN. In the early boot that is on the
+  tablet (-18) the self-test sets and tries its PIN in slot 15, and the
+  secure element test reads slot 15 when it is given a key: neither may
+  be used there. **Slot 14 is no way out while the root has its PIN.**
+  By our own notes on the trusted app (ENCRYPTION-PIN-BUILD.md, "use one
+  high slot"), a seed sends the state of all 16 slots, ours with slot 15
+  as zero, and the write after it stores that as the element's record:
+  setting a test PIN in slot 14 would leave slot 15 without its state,
+  and the boot PIN would open nothing (the recovery key still would).
+  Read, not tried. Early boot -19 moved the self-test to slot 14 without
+  this in mind (built, virtual machine, **not installed and not to be
+  installed as it is**); the stand-in element of `test-vm` keeps two
+  independent slots and does not show it. So: no PIN is set for any
+  test volume on this tablet while the root's PIN lives. The self-test's
+  volume is removed from the tablet. The
   element's credential store has the record that goes with the slot,
   which nothing we may send removes.
 
 ## What works (seen)
 
 Most of it was seen on the test installation before 2026-12-28; the release
-installation has the same packages. What was not looked at again since is under
-[Open checks](#open-checks).
+installation has the same packages. What was not looked at again since is among the open items of
+[PLAN.md](PLAN.md).
 
 | Area | State |
 |---|---|
 | Desktop | Plasma 6.8 on Wayland, Adreno 740, 120/60/30/24/10 Hz, touch, S Pen with button and hover circle, rounded corners |
 | Boot | The bootloader's picture stays until the splash; 1.7 s kernel, 17.8 s userspace. Password at the first login, finger afterwards |
-| Early boot | Ours: on-screen keyboard and `cryptsetup` before the root file system; the root partition encrypted in place by it and opened at the start (2026-12-30); a LUKS volume in a file opened by a PIN through the secure element and a PIN set for it. The root's own PIN, the recovery key at a start and an interrupted encryption: virtual machine only |
+| Early boot | Ours: on-screen keyboard and `cryptsetup` before the root file system; the root partition encrypted in place by it and opened at the start (2026-12-30); the root opened by the boot PIN and by the recovery key at a start, a PIN set for it at a start (the owner, 2026-12-30). An encryption that is interrupted and goes on: virtual machine and files only |
 | Wi-Fi, Bluetooth | Work. In sleep Wi-Fi is off, or stays connected if chosen (15 of 15 sleeps on r40) |
 | Sleep | s2idle, the SoC reaches its deepest state; drain about 0.85 % per hour with Wi-Fi off, cause of the rest unknown |
 | Sound | Speakers with Samsung's tuning, microphones, back after a restart of the audio DSP. The exact port of Samsung's processing is installed but not heard yet |
@@ -93,7 +107,8 @@ installation has the same packages. What was not looked at again since is under
   restarted the tablet once. A read-only check afterwards found nothing.
   Fixed in gts9p-early-boot -15: the clock is set from the root's files
   before anything is written (seen on the tablet), the check looks first
-  without changing anything, and what it says is kept (virtual machine
+  without changing anything, and what it says is kept (seen on the tablet
+  where the check passes; a check that refuses in the virtual machine
   only).
 - Recovery (TWRP) has faults that the owner has seen and wants mended
   later; which ones is not written down yet. For the way back it did what
@@ -159,12 +174,18 @@ PIN, the same wait announced at the next start before anything was asked,
 the PIN before refused after a change. The fingerprint start was as always
 in every one of those boots. In the virtual machine besides: the root
 itself, the recovery key during a wait, an element that does not answer or
-does not take a PIN (`test-vm`, ten scenarios for the PIN). **Not seen**: a
-PIN typed on the on-screen keyboard, the encrypted root on the tablet, a
-finger after these runs (the service is ready; nobody tried one).
+does not take a PIN (`test-vm`, ten scenarios for the PIN). Since then on
+the root itself (the owner, 2026-12-30): a PIN set at a start, typed on
+the on-screen keyboard, and the root opened by it. A finger unlocked
+after the rehearsal's runs (the owner); after the root's PIN was set the
+fingerprint service is ready, and nobody has said that a finger was tried.
 
-Weaver, not seen: a read while a wait is pending (the tool never sends
-one), whether a wait holds other slots, waits after the seventh failure.
+Weaver, not seen: a read or a write while a wait is pending (the tool's
+modes `serve` and `wait-read` ask for the wait first and never send a
+read into one; its other modes do not ask, and a PIN set after the
+recovery key opened the volume during a wait would write and read inside
+that wait: not tried anywhere), whether a wait holds other slots, waits
+after the seventh failure.
 Seen on 2026-12-30: a slot that has been set up is overwritten by seed,
 write and read; several reads in one session; the count of failures across
 a restart.
@@ -187,23 +208,29 @@ three, in brackets the share of all processors that was busy):
 
 Against the baseline below, not pinned and on the middle cores: small
 reads and writes at 97 to 99 %, sequential writes at 83 %, sequential
-reads at 82 %; the processors are no busier than without encryption. On
-the small cores 83 to 91 %, four threads 72 %. In the owner's session on
-the charger an hour before (16:40): 1516 to 1673 MB/s written and 1571
-to 1783 read not pinned, the small figures the same.
+reads at 82 %. The processors are about as busy as without encryption
+(the same share within a point, for less sequential work done: 7 to 13 %
+more per megabyte). On the small cores 83 to 91 %; four threads there
+72 % in this run and 95 % (26006 a second) in the one half an hour
+before, so that figure is not a steady one. That earlier run, in the
+owner's session on the charger (16:40): 1516 to 1673 MB/s written and
+1571 to 1783 read not pinned, the other small figures the same.
 
-**Flash that was written in full is slow until it is trimmed.** Encrypting
-in place writes every block of the partition, the unused ones too. Right
-after the rewrite, before any trim, the engine wrote 461 MB/s
+**Written in full, the flash was slow; after a trim it was fast.**
+Encrypting in place writes every block of the partition, the unused ones
+too. Right after the rewrite, before any trim, the engine wrote 461 MB/s
 sequentially (read 1596); after `fstrim /` (199 GiB given back, 3 s) 1480
-and more. The first reading of the dm-crypt root (below) was taken in
+and more. One sequence on one tablet: the flash's write buffer was full
+again in the same reading (`wb_cur_buf` 0x108 before, 0x1000 after), and
+what the trim did was not told apart from what the buffer's recovery did. The first reading of the dm-crypt root (below) was taken in
 that state as well, so its sequential write figure says little about
 dm-crypt. From early boot -18 on the check after an encryption gives the
 unused blocks back (`e2fsck -E discard`), and `gts9p-encryption engine`
 runs `fstrim` when it is done.
 
 **Encrypted, through dm-crypt, a first reading** (2026-12-30 14:15, kernel
-r60, 4096-byte sectors, not trimmed, same conditions otherwise):
+r60, 4096-byte sectors, not trimmed; in the owner's session and on the
+charger, so not under the baseline's conditions):
 
 | | not pinned | on cores 3-6 | on cores 0-2 |
 |---|---|---|---|
@@ -215,7 +242,8 @@ r60, 4096-byte sectors, not trimmed, same conditions otherwise):
 
 The kernel encrypts with the processor's AES instructions (`xts-aes-ce`)
 there. Without dm-crypt's read and write queues sequential reads were 932
-MB/s, small reads and writes 5 to 8 % better; with the processors held at
+MB/s and writes 271 (409 with them), small reads and writes 5 to 8 %
+better; with the processors held at
 full clock reads reached 1572 MB/s. On a small, freshly made test volume
 on `userdata` dm-crypt wrote 0.73 to 0.86 GB/s and read 0.84 to 0.96,
 the engine 1.1 to 1.4 and 1.6 to 1.7. How the engine is used:
@@ -255,6 +283,6 @@ Dated, kept as written; later entries correct earlier ones.
 | [2026-12-26](log/2026-12-26.md) | Boot picture, sleep with monitor, Wi-Fi in sleep, video decoder, DSP restart, r47 (watchdog, alarms), scrolling; up to 2026-12-28 |
 | [2026-12-28](log/2026-12-28.md) | Release installation, Steam, speaker port, pen, brightness, Companion |
 | [2026-12-29](log/2026-12-29.md) | Early boot, Weaver on the tablet, storage speed, gear 5, idle power and the 60 Hz drive |
-| [2026-12-30](log/2026-12-30.md) | The 60 Hz drive without Samsung's offsets (r60), the Companion's switch |
+| [2026-12-30](log/2026-12-30.md) | The 60 Hz drive without Samsung's offsets (r60), the Companion's switch; the root encrypted, the storage controller's engine, the boot PIN on the root, storage speed encrypted, a check of what these documents claim |
 | [Encryption plan, as it grew](log/2026-12-29-encryption-plan.md) | Review, questions and answers behind [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md) |
 | [Fingerprint checklist](log/2026-12-24-fingerprint-checklist.md) | The three finished steps to the fingerprint stack |

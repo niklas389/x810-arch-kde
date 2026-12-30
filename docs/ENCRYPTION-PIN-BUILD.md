@@ -33,8 +33,8 @@ Android does. Key model:
 secret      = 32 random bytes, generated once, never stored in the clear
 wkey        = argon2id(PIN, per-device salt)           # ≤ 32 bytes
 provision   : WEAVER_WRITE(slot, wkey, secret)         # one time
-LUKS slot 1 : unlocked by `secret`
-LUKS slot 2 : unlocked by a long OFFLINE recovery passphrase   # non-negotiable
+LUKS slot A : unlocked by `secret`                              # on the tablet: 0
+LUKS slot B : unlocked by a long OFFLINE recovery passphrase   # non-negotiable; on the tablet: 2
 boot        : PIN → wkey → WEAVER_READ(slot, wkey) → secret → cryptsetup open root
 ```
 
@@ -216,8 +216,8 @@ KV2_INIT 0x277B → WEAVER_READ 0x2766 (slot, wkey)   # state 0 → auto-loads r
 This build needs the **owner** to add `0x2769` there by name, in all three places
 together. Beyond that, this path writes **credential #8** into the element's
 credential store (shared with the fingerprint; a persistent mutation, done *inside*
-`0x2767` — no separate credential command is sent): approve that side effect
-explicitly, each run.
+`0x2767` — no separate credential command is sent). The owner accepted that
+side effect (2026-12-29); CLAUDE.md has the rule as it stands now.
 `0x2766`/`0x2767` are already the Stage-4 slot-test commands (slots 14/15). This
 build never sends `0x2768` or any direct SNVM credential / root-of-trust write.
 The full reverse-engineering behind this recipe is in the separate analysis note
@@ -290,7 +290,7 @@ tested before Weaver is used:
    (This path is device-bound; the recovery slot is the only escape if record 8 or
    the TEE key is ever lost.)
 2. `secret = 32 random bytes`. Pick a **high slot (15)** — no read-only way tells
-   which are free, and One UI fills from slot 0 up. Record 8 snapshots the whole
+   which are free, and One UI is assumed to fill from slot 0 up (not checked). Record 8 snapshots the whole
    state array, so provision this **one** slot only.
 3. `KV2_INIT` → **seed state 1**: `SET_MIGRATION_DATA 0x2769` (16-byte blob,
    `[slot]=1`) → `WEAVER_WRITE 0x2767 (slot, wkey=argon2id(PIN), secret)` — this
@@ -310,14 +310,14 @@ tested before Weaver is used:
 | # | Unknown | How to settle |
 |---|---|---|
 | G12 | Per-slot state empty / record 8 absent → read 100007, write 100000 (§5) | **resolved by §5.1/§5.2**: seed state 1 via `0x2769` (owner allowlists it, §5.3); the first `0x2767` then creates record 8 + migrates to state 3. **Confirmed on the tablet**, also after a restart |
-| G4 | Which slots are free? | not testable read-only — use the top slot (15); framework fills low-up |
+| G4 | Which slots are free? | not testable read-only — use the top slot (15); that the framework fills low-up is an assumption |
 | G1 | Element lockout schedule / any hard slot-lock | **measured to the seventh failure**: 54 s, 4.5 min, 13.5 min from the fifth on; right key clears the count; a wait must be served in one open session. Later waits unknown |
 | G9 | Does the **applet** reset its throttle counter on `WEAVER_UPDATE`? (the TA-level command only clears a transport flag and cannot bypass the element back-off) | **settled**: it does not clear the wait |
-| G3 | TEE + element bring-up inside the initramfs | open; trusted app and rail alone are enough (`docs/ENCRYPTION-PLAN.md`, stage 5) |
+| G3 | TEE + element bring-up inside the initramfs | **settled** (stage 5 of `docs/ENCRYPTION-PLAN.md`): the trusted app and the rail alone are enough |
 | tags | RESULT ↔ FAILURE_COUNT order (§3) | **settled**: `CB` is the count, `CD` the result |
 
 Each new HwVault command added for a probe means changing all three allowlist
-places together (`docs/FINGERPRINT-TODO.md`, the tool, `check-weaver-commands`)
+places together (CLAUDE.md, the tool, `check-weaver-commands`)
 — a reviewed, owner-approved step.
 
 ---
@@ -344,8 +344,9 @@ Never sent — not in a probe, test, or script, for any reason:
    persistent write, on our one chosen slot only, never a side effect to stumble into. The raw
    alternative (§5.4) seeds `[slot]=4` and writes no credential. Seed no other
    slot, and never `0x2768`. The live `WEAVER_WRITE 0x2767` is permitted **only**
-   per CLAUDE.md / the allowlist (slots 14/15, throwaway keys, owner approval each
-   run). Send `WEAVER_UPDATE 0x2729` only while a wait is pending on our own slot
+   per CLAUDE.md / the allowlist as it stands there (when this was written: slots
+   14/15, throwaway keys, a yes for each run; since 2026-12-30 slot 15 carries
+   the boot PIN's key and slot 14 is the tests'). Send `WEAVER_UPDATE 0x2729` only while a wait is pending on our own slot
    (the G9 test, or a post-write commit if reboot read-back fails), never
    speculatively.
 6. **Never relock the bootloader** (`docs/BOOTLOADER.md`).

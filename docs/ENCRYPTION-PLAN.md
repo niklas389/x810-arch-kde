@@ -1,6 +1,6 @@
 # Encrypted system with a PIN at boot
 
-The design and where each stage stands, 2026-12-29. The order of the next steps
+The design and where each stage stands, 2026-12-30. The order of the next steps
 is in [PLAN.md](PLAN.md), the reasoning and all runs in
 [the log](log/2026-12-29-encryption-plan.md) and
 [the day's log](log/2026-12-29.md). The Weaver interface is described in
@@ -32,13 +32,14 @@ bootloader every system started on the tablet gets it.
     boot    : PIN -> wkey -> Weaver read (slot 15) -> secret -> LUKS key slot
     recovery: key from systemd-cryptenroll -> another LUKS key slot
 
-- Slot 15 only. The element's record holds the state of all 16 slots and a
+- Slot 15 only for the root (slot 14 is for tests, with keys that protect
+  nothing). The element's record holds the state of all 16 slots and a
   first write stores it as a whole, so more slots would need more care.
 - PIN of six digits or more.
 - Recovery key: 64 letters in groups with dashes, 71 characters. Tried on the
   laptop with a LUKS2 file: `cryptsetup` takes it as printed and refuses it
   without dashes or in upper case.
-- There is no standalone argon2 program in the ramdisk yet.
+- The ramdisk has the `argon2` program for the PIN's key (stage 5).
 
 ## What Weaver does on this tablet (seen)
 
@@ -48,7 +49,13 @@ bootloader every system started on the tablet gets it.
   but the key, also after a restart. The fingerprint works beside it.
 - The fifth wrong key in a row brings a wait of 54 s, the sixth 4.5 min, the
   seventh 13.5 min. If they only stayed there, all six-digit PINs would take
-  more than 25 years. The right key sets the count to 0.
+  more than 25 years. That is all PINs, not the likely ones: at 13.5
+  minutes a try it is about 107 tries a day, so every date written as six
+  digits falls within a year and the 720 orders of six known digits
+  within a week. Eight digits, and no date, are the better PIN. The right
+  key sets the count to 0. Not tried: whether a right read of *another*
+  slot does so too; with an open bootloader that would be a way round the
+  wait (PLAN.md, section 5).
 - A wait runs down only while a session with the element is open, and starts
   over with every new session. Cutting the power or restarting does not shorten
   it; `WEAVER_UPDATE` does not clear it.
@@ -56,7 +63,8 @@ bootloader every system started on the tablet gets it.
   fingerprint start and not the secure processor. Loading, a query and a read
   take about a second.
 
-Not seen: see "Open checks" in [STATUS.md](STATUS.md).
+Not seen: see "Weaver, not seen" under the known faults and limits in
+[STATUS.md](STATUS.md).
 
 ## Stages
 
@@ -65,8 +73,9 @@ Not seen: see "Open checks" in [STATUS.md](STATUS.md).
 **2. Tablet: read-only questions to the element.** Done.
 
 **3. Encrypted root with a passphrase at boot, no secure element.** Done on
-the tablet on 2026-12-30: the root partition is a LUKS2 volume, opened at the
-start by the passphrase.
+the tablet on 2026-12-30: the root partition was made a LUKS2 volume and
+opened at the start by a passphrase (since the same evening by the boot
+PIN or the recovery key, stage 5).
 - `packages/gts9p-early-boot`: `init` and busybox in `init_boot`; `cryptsetup`,
   the on-screen keyboard (`packages/unl0kr`), udev and the ext4 tools in
   `vendor_boot`'s ramdisk. No helper partition is used.
@@ -77,8 +86,10 @@ start by the passphrase.
   fresh installation and one in use. Interrupted, it goes on at the next start.
   Seen on images in files only, checksums equal, also after being killed;
   and in the virtual machine on a disk with sectors of 4096 bytes like the
-  tablet's storage, also begun and finished at the next start (`resume`).
-  The partition itself is the first time on real storage.
+  tablet's storage, also begun and finished at the next start (`resume`:
+  stopped right after its beginning; a stop in the middle of the data was
+  tried on files only). The tablet's partition was the first time on real
+  storage (2026-12-30, 16.3 minutes, not interrupted).
 - The first try on the tablet (2026-12-30) was refused by the check, see
   the log of that day: the early boot's clock stood in 1970. Since
   gts9p-early-boot -15 `init` sets the clock from the root's own files
@@ -86,7 +97,6 @@ start by the passphrase.
   without a clock, checks with `e2fsck -n` first and only then lets
   `e2fsck -p` write the check down, and a refusal leaves the file system
   untouched with e2fsck's words in `encrypt-root.failed`.
-- Missing: the preparations in section 3 of [PLAN.md](PLAN.md).
 
 **4. Weaver in the running system.** Done with test keys on slot 15.
 
@@ -181,14 +191,15 @@ key).
 **The storage controller's engine** (owner, 2026-12-30: losing this much
 speed is not wanted when the hardware is there; go-ahead the same day).
 Android has the UFS controller encrypt (Qualcomm's inline crypto engine);
-dm-crypt has the processors do it, and in this kernel cuts every request
-into pieces of 128 KiB.
+dm-crypt has the processors do it. (It also cuts every request into
+pieces of 128 KiB in this kernel; that this costs speed here was a guess
+and is not shown, see the log's correction.)
 
 *How it works here.* Linux 7.4 has the device-mapper target
 `dm-inlinecrypt`: the same job as dm-crypt, done by the block layer's
 inline encryption, which on this tablet is the engine (AES-256-XTS, units
-of 512 bytes to 64 KiB, 64 key slots, ordinary keys; no wrapped keys, and
-none are needed). The volume stays a LUKS2 volume that any `cryptsetup`
+of 512 bytes to 64 KiB, 64 key slots, ordinary (raw) keys, which is the
+driver's default; wrapped keys are not used and not needed). The volume stays a LUKS2 volume that any `cryptsetup`
 opens; only the way the early boot maps it changes:
 
 - `init` (`luks_open`) looks at the header. A volume with AES-XTS, a
@@ -200,7 +211,10 @@ opens; only the way the early boot maps it changes:
   512: seen on the tablet, the target refuses such a table.
 - `cryptsetup open --test-passphrase --link-vk-to-keyring` checks the key
   and leaves the volume's key in the kernel keyring as a logon key, which
-  nothing outside the kernel can read. `dmsetup` makes the mapping with a
+  has no way of being read through the keyring's interface. (Root is not
+  kept from kernel memory altogether: the lockdown is at "integrity",
+  which leaves reading through BPF and kprobes open, and kexec is not
+  closed yet, PLAN.md section 5.) `dmsetup` makes the mapping with a
   reference to it (`:64:logon:gts9p:root`), and `keyctl` takes the key off
   the keyring again. The key is in no file and no command line.
 - Kernel patch 0207: the target printed its key's bytes in its table also
@@ -209,8 +223,9 @@ opens; only the way the early boot maps it changes:
   running mapping.
 - The mapping's device-mapper id is `gts9p-inline-root`, not cryptsetup's
   `CRYPT-…`: `cryptsetup status`, `refresh` and a re-encryption of the
-  running volume do not work on it (cryptsetup refuses a device that is in
-  use). Everything in the header does: keys, the PIN, the recovery key,
+  running volume are not to be expected to work on it (cryptsetup knows
+  its own mappings by that id; none of the three was tried on the running
+  root). Everything in the header does: keys, the PIN, the recovery key,
   the header's copy.
 - `gts9p-encrypt-root` makes 512-byte sectors from early boot -16 on. A
   volume made before (the tablet's) is rewritten by
@@ -257,8 +272,9 @@ with `gts9p-encryption engine` while the system ran, then a start: `init`
 opened it by the passphrase through the engine in 2.1 s; mapping
 `gts9p-inline-root` with the key's reference in its table, no key left on
 the keyring; recovery key in slot 2 with its token, passphrase in slot 3.
-Speed in [STATUS.md](STATUS.md): small reads and writes as without
-encryption, sequential ones at about four fifths, once the free space
+Speed in [STATUS.md](STATUS.md): not pinned and on the middle cores small
+reads and writes as without encryption (97 to 99 %), on the small cores
+88 to 91 %; sequential ones at about four fifths, once the free space
 was trimmed. That trim is part of both ways of encrypting from early boot
 -18 and linux-gts9p -47 on.
 

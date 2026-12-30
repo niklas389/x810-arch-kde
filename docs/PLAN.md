@@ -1,6 +1,6 @@
 # Plan
 
-The one list of what comes next, 2026-12-29. Where things stand:
+The one list of what comes next, 2026-12-30. Where things stand:
 [STATUS.md](STATUS.md). Rules for the tablet: [SAFETY.md](SAFETY.md), CLAUDE.md.
 
 The first plan (inventory, boot chain, installer, first start, gaps in KDE, own
@@ -68,9 +68,9 @@ Stage 5 of [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md), with the root still plain.
       slot 15's test value, opened by it at the next start, wrong PINs up
       to the wait of 54 s and through it, the count and the wait across a
       restart, another PIN set. The fingerprint start after each.
-- [ ] The owner at the keyboard: a PIN typed on the screen (the test
-      volume is in root's `/var/tmp/weaver-probe` on the tablet), and a
-      finger after it.
+- [x] The owner at the keyboard: a PIN typed on the screen. Done on the
+      root itself (2026-12-30); the test volume is removed.
+- [ ] A finger after the root's PIN was set (the service is ready).
 - [ ] Screens that last: the keyboard without touch and a wait of minutes
       still stand as they are drawn. Panel off after a while without touch,
       and a number pad instead of the keyboard for a PIN.
@@ -150,7 +150,7 @@ start only, on the tablet.
       2026-12-30**; the keys are in slots 2 (recovery) and 3 (passphrase).
    4. Storage speed, same script and cores as the baseline. **Done in the
       owner's session on the charger** (STATUS.md); the baseline's
-      conditions (login screen, on battery) come with step 9.
+      conditions (login screen, on battery) came with step 8.
 4. Cold start with the recovery key alone. **Done 2026-12-30** (the owner).
 5. The PIN in Weaver slot 15, as a further key slot; a start with it.
    **Done 2026-12-30** (the owner; key slot 0).
@@ -164,19 +164,63 @@ start only, on the tablet.
 
 ## 5. Afterwards
 
-- [ ] Recovery: the owner has seen faults in TWRP and wants it mended.
-      First write down which; the way back of section 3 depends on it.
-- [ ] The early boot's self-test set and tried its PIN in Weaver slot 15,
-      which is the boot PIN's now. Early boot -19 moves it and the secure
-      element test to slot 14 (the tests' slot) and does not ask by PIN
-      for a test volume whose token names another slot (built, in the
-      virtual machine). **Not on the tablet yet: until it is, no
-      self-test files there.**
+- [ ] Recovery: the owner has seen faults in TWRP and would rather have a
+      recovery based on LineageOS' in its place, as other systems for
+      this tablet use (2026-12-30). Looked into on the web the same day
+      (log): no such image exists for the SM-X810 by itself; it would be
+      built from a community device tree, as a userdebug build (root
+      shell over adb after a tap, unsigned ZIPs after a question, classic
+      installer scripts still run; no `awk`, `sgdisk` or `zstd` in it).
+      Nothing of it is tried. Open, the owner's to decide: build our own,
+      or take the OrangeFox build that the maintainer of that tree uses
+      as a stopgap. Either way: the present TWRP image and its checksum
+      kept at hand, a write of `recovery` only with a yes that names
+      partition and file, and the way back shown on the new one before
+      TWRP is given up.
+- [ ] Findings of the security review of 2026-12-30 (log), in its order:
+  - [ ] No test PIN on the tablet while the root's lives: the early
+        boot refuses the self-test's `set-pin` when the root has a PIN
+        token; `test-vm`'s element gets the one record for all slots.
+        Whether two slots can ever live side by side needs another seed
+        rule, which is the owner's to give.
+  - [ ] The resume of an interrupted encryption repairs the header's
+        records by itself (`cryptsetup repair`), which is the door that
+        cryptsetup closed in 2022: take it out, stop with words instead.
+  - [ ] A new PIN is written without asking for a pending wait first:
+        the Weaver tool asks and stops (no new command).
+  - [ ] Never tried: whether a right read of another slot clears slot
+        15's count of failures. If it does, the wait can be gone round
+        by somebody with their own boot image, and a six-digit PIN is
+        days, not years. The test needs the PIN taken off first and
+        both slots written: the owner's yes, and the seed rule above.
+  - [ ] The prompt: no power-off while a wait is pending; key popovers
+        off; dates refused as PINs; eight digits recommended.
+  - [ ] A check at each start in the running system that `boot`,
+        `init_boot`, `vendor_boot`, `dtbo` are the package's and that
+        `recovery` and the header's epoch are as last seen (shows the
+        simple kind of tampering, not the careful kind).
+  - [ ] Switch off after some hours asleep or locked (a wake timer): the
+        key is in memory while the tablet sleeps.
+  - [ ] Kernel: `KEXEC_FILE` without `KEXEC_SIG` lets root start an
+        unsigned kernel past the lockdown (read in the source): both
+        kexec options off. `lockdown=confidentiality` and
+        `init_on_free=1` to be tried for what they break and cost.
+  - [ ] `pin-off` leaves the old value in the element: the next start
+        could overwrite slot 15 with random bytes (CLAUDE.md says what
+        slot 15 carries: the owner's word first).
+  - [ ] A root that must be encrypted: the early boot starts a plain
+        `linuxroot` without a word today.
+  - [ ] The self-test and the secure element test out of the early boot
+        that is installed for good.
 - [ ] The encryption in the Companion (owner, 2026-12-30): a page that
       offers to encrypt while the root is not encrypted, and afterwards
-      shows and manages it: recovery key, PIN set, changed and taken off,
-      the header's copy, what to do after a lockout. `gts9p-encryption`
-      is what it would call; the yes for encrypting stays a person's.
+      shows and manages it: recovery key, PIN set and changed, the
+      header's copy, what to do after a lockout. `gts9p-encryption` is
+      what it calls; the yes for encrypting stays a person's. Settled by
+      the review: the page never takes a PIN or a key. A PIN is changed
+      by a request and typed at the next start on the early boot's own
+      keyboard; what needs a key typed (PIN off, a recovery key, the
+      rewrite) is shown as a command for a terminal. Being built.
 - [ ] Encryption progress and long waits in the prompt's own look, dim and
       moving (OLED).
 - [ ] `super` becomes swap with a fresh key at each boot. First keep what a
