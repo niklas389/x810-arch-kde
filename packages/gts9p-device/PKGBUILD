@@ -3,7 +3,7 @@
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=gts9p-device
 pkgver=1.0.982
-pkgrel=24
+pkgrel=25
 pkgdesc="Services, audio, power, GPS and firmware provisioning for the Galaxy Tab S9+ Wi-Fi on Arch"
 arch=('aarch64')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
@@ -205,6 +205,18 @@ UNIT
     grep -q '^\[sysfs\]' "$f" || printf '\n[sysfs]\n' >> "$f"
     sed -i "s|^\[sysfs\]\$|[sysfs]\n/sys/devices/system/cpu/cpufreq/boost=$b|" "$f"
   done
+  # tuned's throughput-performance, which our "performance" builds on, is
+  # tuning for servers: vm.swappiness=10 and 40 % of memory allowed to be
+  # dirty.  With swap in compressed memory that is the wrong way round: the
+  # kernel then gives up the programs' own pages (the file cache) before it
+  # compresses anything, and a game that fills the memory brings the tablet to
+  # a stand with most of the swap unused (seen 2026-12-30: a graphics
+  # allocation waited 57 s).  Back to what 90-gts9u-swap.conf says for every
+  # profile, and to the kernel's own share of dirty memory.
+  f=etc/tuned/profiles/throughput-performance/tuned.conf
+  grep -q '^include=throughput-performance$' "$f" || { echo "$f does not build on tuned's profile any more" >&2; return 1; }
+  ! grep -qE '^\[(sysctl|vm)\]' "$f" || { echo "$f has its own [sysctl] or [vm] now: look again" >&2; return 1; }
+  printf '\n[sysctl]\nvm.swappiness=100\n\n[vm]\ndirty_bytes=20%%\ndirty_background_bytes=10%%\n' >> "$f"
   install -Dm755 "$srcdir/gts9p-arch-firstboot" usr/libexec/gts9p-arch-firstboot
   install -Dm644 "$srcdir/gts9p-arch-firstboot.service" usr/lib/systemd/system/gts9p-arch-firstboot.service
   echo 'enable gts9p-arch-firstboot.service' >> usr/lib/systemd/system-preset/80-gts9p.preset

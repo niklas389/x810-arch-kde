@@ -53,8 +53,8 @@ class Parse(unittest.TestCase):
 class View(unittest.TestCase):
     def test_not_encrypted(self):
         view = shown(**FakeEncryption.PLAIN)
-        self.assertEqual(rows(view), {"Tablet": "Not encrypted",
-                                      "At the next start": "Nothing asked for"})
+        self.assertEqual(rows(view), {"Device encryption": "Off",
+                                      "Scheduled for next restart": "Nothing"})
         self.assertTrue(view["canAskEncrypt"])
         self.assertFalse(view["canAskPin"] or view["recoveryMissing"] or view["encrypted"])
         self.assertEqual(view["partition"], "linuxroot")
@@ -69,15 +69,15 @@ class View(unittest.TestCase):
         view = shown(**{**FakeEncryption.PLAIN, "request_encrypt": "yes"})
         self.assertTrue(view["encryptAsked"])
         self.assertFalse(view["canAskEncrypt"])
-        self.assertEqual(rows(view)["At the next start"], "Encrypt the tablet")
+        self.assertEqual(rows(view)["Scheduled for next restart"], "Encrypt the tablet")
 
     def test_everything_in_place(self):
         view = shown()
         self.assertEqual(rows(view), {
-            "Tablet": "Encrypted", "Encrypted and decrypted by": "The storage controller's engine",
-            "Boot PIN": "Set", "Recovery key": "There is one",
-            "Copy of the header": "Made, of the header as it is now",
-            "At the next start": "Nothing asked for"})
+            "Device encryption": "On", "Encryption engine": "Hardware (storage controller)",
+            "Boot PIN": "Set", "Recovery key": "Set up",
+            "Header backup": "Up to date",
+            "Scheduled for next restart": "Nothing"})
         self.assertTrue(view["pinSet"] and view["canAskPin"])
         self.assertFalse(view["canAskEncrypt"] or view["recoveryMissing"])
         self.assertEqual(commands(view), [
@@ -86,7 +86,7 @@ class View(unittest.TestCase):
 
     def test_without_a_pin(self):
         view = shown(boot_pin="no")
-        self.assertEqual(rows(view)["Boot PIN"], "None")
+        self.assertEqual(rows(view)["Boot PIN"], "Not set")
         self.assertTrue(view["canAskPin"])
         self.assertFalse(view["pinSet"])
         self.assertNotIn("sudo gts9p-encryption pin-off", commands(view))
@@ -96,39 +96,39 @@ class View(unittest.TestCase):
             view = shown(recovery_key=recovery, boot_pin="no")
             self.assertTrue(view["recoveryMissing"])
             self.assertFalse(view["canAskPin"])
-            self.assertIn("There is no recovery key", view["pinNote"])
-            self.assertTrue(rows(view)["Recovery key"].startswith("MISSING"))
+            self.assertIn("Create a recovery key first", view["pinNote"])
+            self.assertTrue(rows(view)["Recovery key"].startswith("Not "))
 
     def test_the_layout_that_the_engine_does_not_serve(self):
         view = shown(opened="dm-crypt", sector_size="4096")
-        self.assertEqual(rows(view)["Encrypted and decrypted by"], "The processors (dm-crypt)")
+        self.assertEqual(rows(view)["Encryption engine"], "Software (processor)")
         engine = next(row for row in view["commands"] if row["command"].endswith(" engine"))
-        self.assertIn("PIN has to be taken off first", engine["text"])
+        self.assertIn("Remove the boot PIN first", engine["text"])
         self.assertNotIn("sudo gts9p-encryption engine", commands(shown(opened="dm-crypt")))
 
     def test_header_copies(self):
-        self.assertEqual(rows(shown(header_copy="outdated"))["Copy of the header"],
-                         "Outdated: the header has changed since")
-        self.assertEqual(rows(shown(header_copy="none"))["Copy of the header"],
-                         "None was made on this tablet")
+        self.assertEqual(rows(shown(header_copy="outdated"))["Header backup"],
+                         "Out of date: keys have changed since")
+        self.assertEqual(rows(shown(header_copy="none"))["Header backup"],
+                         "Not created")
 
     def test_a_pin_asked_for(self):
         view = shown(request_pin="yes")
         self.assertTrue(view["pinAsked"])
         self.assertFalse(view["canAskPin"])
-        self.assertEqual(rows(view)["At the next start"], "Ask for a new boot PIN")
+        self.assertEqual(rows(view)["Scheduled for next restart"], "Set a new boot PIN")
 
     def test_what_came_of_the_last_request(self):
         view = shown(pin_result="set")
-        self.assertEqual(rows(view)["Last request for a PIN"], "The PIN was set")
+        self.assertEqual(rows(view)["Last PIN change"], "Completed")
         self.assertEqual(view["pinProblem"], "")
         view = shown(pin_result="not set: no PIN was given")
-        self.assertEqual(rows(view)["Last request for a PIN"], "The PIN was not set")
-        self.assertEqual(view["pinProblem"], "The PIN was not set: no PIN was given.")
+        self.assertEqual(rows(view)["Last PIN change"], "Not completed")
+        self.assertEqual(view["pinProblem"], "The boot PIN wasn't changed: no PIN was given.")
 
     def test_still_being_encrypted(self):
         view = shown(encrypting="yes", boot_pin="no")
-        self.assertEqual(rows(view)["Tablet"], "Begun, goes on at the next start")
+        self.assertEqual(rows(view)["Device encryption"], "In progress: continues at the next restart")
         self.assertFalse(view["canAskPin"])
 
     def test_a_reading_that_failed_offers_nothing(self):
@@ -195,7 +195,7 @@ class Bridge(unittest.TestCase):
         bridge.requestEncrypt("Linuxroot ")
         self.assertTrue(wait_until(lambda: self.failures))
         self.assertEqual(self.requests(), [("request-encrypt", "Linuxroot \n")])
-        self.assertEqual(self.failures, ["Encrypting was not asked for: not asked for"])
+        self.assertEqual(self.failures, ["Couldn't schedule encryption: not asked for"])
         self.assertEqual(self.asked, [])
         self.side.refusal = None
         bridge.requestEncrypt("linuxroot")
@@ -208,7 +208,7 @@ class Bridge(unittest.TestCase):
         self.side.refusal = Refused("Error executing command as another user: Not authorized")
         bridge.requestPin()
         self.assertTrue(wait_until(lambda: self.failures))
-        self.assertEqual(self.failures, ["No PIN was asked for: not authorized"])
+        self.assertEqual(self.failures, ["Couldn't schedule the PIN change: not authorized"])
         self.assertFalse(bridge.busy or bridge.state["pinAsked"])
         self.assertEqual(self.asked, [])
 
@@ -233,7 +233,7 @@ class Bridge(unittest.TestCase):
         self.assertEqual((self.side.restarts, self.failures), (1, []))
         self.side.restart_failure = "no such name"
         bridge.restart()
-        self.assertEqual(self.failures, ["Plasma did not show its restart screen: no such name"])
+        self.assertEqual(self.failures, ["Couldn't open the restart dialog: no such name"])
         self.assertEqual(self.side.requests, [])  # nothing privileged
 
 

@@ -40,13 +40,13 @@ KEYS = ("partition", "device", "encrypted", "encrypting", "opened", "sector_size
 # The sector size that the storage controller's engine serves.
 ENGINE_SECTOR_SIZE = "512"
 
-OPENED = {"engine": "The storage controller's engine",
-          "dm-crypt": "The processors (dm-crypt)"}
-RECOVERY_KEY = {"yes": "There is one", "no": "MISSING",
-                "broken": "MISSING (its entry is left, its key slot is not)"}
-HEADER_COPY = {"current": "Made, of the header as it is now",
-               "outdated": "Outdated: the header has changed since",
-               "none": "None was made on this tablet"}
+OPENED = {"engine": "Hardware (storage controller)",
+          "dm-crypt": "Software (processor)"}
+RECOVERY_KEY = {"yes": "Set up", "no": "Not set up",
+                "broken": "Not usable: create a new one"}
+HEADER_COPY = {"current": "Up to date",
+               "outdated": "Out of date: keys have changed since",
+               "none": "Not created"}
 
 
 def available():
@@ -83,42 +83,45 @@ def read_state():
 def pin_problem(result):
     """What the early boot wrote when it set no PIN ("not set: why"), as a
     sentence; empty for "set" and for no request at all."""
-    return f"The PIN was {result.rstrip('.')}." if result not in ("", "set") else ""
+    if result in ("", "set"):
+        return ""
+    why = result.rstrip(".")
+    why = why[len("not set: "):] if why.startswith("not set: ") else why
+    return f"The boot PIN wasn't changed: {why}."
 
 
 def pin_note(values):
     """Why no PIN can be asked for; empty when one can."""
     if values["encrypted"] != "yes":
-        return "The tablet is not encrypted: there is nothing for a PIN to open."
+        return "Turn on device encryption first."
     if values["encrypting"] == "yes":
-        return "The tablet is still being encrypted. That goes on at the next start."
+        return "Encryption is still in progress. It continues at the next restart."
     if values["recovery_key"] != "yes":
-        return ("There is no recovery key. A PIN is set only when there is one: make it first, "
-                "with the command below.")
+        return "Create a recovery key first, using the command under Advanced."
     if values["request_pin"] == "yes":
-        return "Asked for already. The next start asks for the new PIN."
+        return "Scheduled. You'll be asked for the new PIN at the next restart."
     return ""
 
 
 def state_rows(values):
     encrypted = values["encrypted"] == "yes"
-    encryption = "Encrypted" if encrypted else "Not encrypted"
+    encryption = "On" if encrypted else "Off"
     if values["encrypting"] == "yes":
-        encryption = "Begun, goes on at the next start"
-    rows = [("Tablet", encryption)]
+        encryption = "In progress: continues at the next restart"
+    rows = [("Device encryption", encryption)]
     if encrypted:
-        rows += [("Encrypted and decrypted by", OPENED.get(values["opened"], "Not known")),
-                 ("Boot PIN", "Set" if values["boot_pin"] == "yes" else "None"),
-                 ("Recovery key", RECOVERY_KEY.get(values["recovery_key"], "Not known")),
-                 ("Copy of the header", HEADER_COPY.get(values["header_copy"], "Not known"))]
+        rows += [("Encryption engine", OPENED.get(values["opened"], "Unknown")),
+                 ("Boot PIN", "Set" if values["boot_pin"] == "yes" else "Not set"),
+                 ("Recovery key", RECOVERY_KEY.get(values["recovery_key"], "Unknown")),
+                 ("Header backup", HEADER_COPY.get(values["header_copy"], "Unknown"))]
     asked = [text for key, text in (("request_encrypt", "Encrypt the tablet"),
-                                    ("request_pin", "Ask for a new boot PIN"))
+                                    ("request_pin", "Set a new boot PIN"))
              if values[key] == "yes"]
-    rows.append(("At the next start", ", ".join(asked) or "Nothing asked for"))
+    rows.append(("Scheduled for next restart", ", ".join(asked) or "Nothing"))
     if values["pin_result"]:
         # Why not is said beside the button, where a sentence has the room.
-        rows.append(("Last request for a PIN",
-                     "The PIN was set" if values["pin_result"] == "set" else "The PIN was not set"))
+        rows.append(("Last PIN change",
+                     "Completed" if values["pin_result"] == "set" else "Not completed"))
     return [{"title": title, "value": value} for title, value in rows]
 
 
@@ -126,38 +129,39 @@ def terminal_rows(values):
     """What needs a key typed, or writes one down: no buttons, only the
     commands, each with what it does."""
     if values["encrypted"] != "yes":
-        return [{"title": "Encrypt from a terminal",
-                 "text": "Leaves the same request for the next start. It asks for the partition's name "
-                         "too.",
+        return [{"title": "Turn on encryption from a terminal",
+                 "text": "Schedules the same request for the next restart. You'll be asked to type "
+                         "the partition name to confirm.",
                  "command": "sudo gts9p-encryption encrypt"}]
     recovery = values["recovery_key"] == "yes"
     rows = [{
-        "title": "Make another recovery key" if recovery else "Make a recovery key",
-        "text": ("Asks for a key that opens the tablet now, then shows the new recovery key once. "
-                 "Write it down and keep it away from the tablet."
-                 + (" The one that is there stays valid." if recovery else "")),
+        "title": "Create another recovery key" if recovery else "Create a recovery key",
+        "text": ("You'll be asked for a current key, then shown the new recovery key once. "
+                 "Write it down and store it somewhere other than this tablet."
+                 + (" Your existing recovery key stays valid." if recovery else "")),
         "command": f"sudo systemd-cryptenroll --recovery-key {shlex.quote(values['device'])}"}]
     if values["boot_pin"] == "yes":
         rows.append({
-            "title": "Take the boot PIN off",
-            "text": "Asks for the recovery key or a passphrase. After that only those open the "
-                    "tablet.",
+            "title": "Remove the boot PIN",
+            "text": "You'll be asked for the recovery key or a passphrase. Afterwards, only those "
+                    "unlock the tablet.",
             "command": "sudo gts9p-encryption pin-off"})
     if values["sector_size"] != ENGINE_SECTOR_SIZE:
         rows.append({
-            "title": "Rewrite for the storage controller's engine",
-            "text": ("Then the storage controller encrypts in place of the processors, which is "
-                     "faster. Takes about half an hour and asks for every key."
-                     + (" The boot PIN has to be taken off first and set again after."
+            "title": "Switch to hardware encryption",
+            "text": ("Re-encrypts the storage so that the storage controller does the work "
+                     "instead of the processor, which is faster. Takes about 30 minutes and asks "
+                     "for every key."
+                     + (" Remove the boot PIN first and set it again afterwards."
                         if values["boot_pin"] == "yes" else "")),
             "command": "sudo gts9p-encryption engine"})
     rows.append({
-        "title": "Copy the header",
-        "text": "The header holds the key slots; without it nothing opens the tablet. In place of "
-                "FILE name a new file on removable storage, or move the copy off the tablet "
-                "straight away. It is as good as a key: it opens the tablet with every PIN, "
-                "passphrase and recovery key that was valid when it was made. Make a new one "
-                "after every change and destroy the older ones.",
+        "title": "Back up the encryption header",
+        "text": "The header holds the keys that unlock your data; if it is damaged, nothing can "
+                "unlock the tablet. Replace FILE with a new file on removable storage, or move "
+                "the backup off the tablet right away. Treat it like a key: it unlocks the tablet "
+                "with any PIN, passphrase or recovery key that was valid when it was made. Create "
+                "a new backup after every change and destroy older ones.",
         "command": "sudo gts9p-encryption header-backup FILE"})
     return rows
 
@@ -268,22 +272,22 @@ class EncryptionBridge(PolledBridge):
 
     @Slot()
     def requestPin(self):
-        self._request("request-pin", "No PIN was asked for")
+        self._request("request-pin", "Couldn't schedule the PIN change")
 
     @Slot(str)
     def requestEncrypt(self, typed):
         """`typed` is the partition's name as the person wrote it: the yes
         that gts9p-encryption wants, which it checks itself."""
-        self._request("request-encrypt", "Encrypting was not asked for", typed + "\n")
+        self._request("request-encrypt", "Couldn't schedule encryption", typed + "\n")
 
     @Slot()
     def cancelRequests(self):
-        self._request("cancel", "Nothing was taken back")
+        self._request("cancel", "Couldn't cancel the request")
 
     @Slot()
     def restart(self):
         def done(reason):
             if reason is not None:
-                self.changeFailed.emit(f"Plasma did not show its restart screen: {reason}")
+                self.changeFailed.emit(f"Couldn't open the restart dialog: {reason}")
 
         self._restart(done)

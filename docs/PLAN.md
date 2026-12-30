@@ -237,8 +237,19 @@ start only, on the tablet.
       rewrite) is shown as a command for a terminal. Being built.
 - [ ] Encryption progress and long waits in the prompt's own look, dim and
       moving (OLED).
-- [ ] `super` becomes swap with a fresh key at each boot. First keep what a
-      reinstallation reads from it, in the private local archive.
+- [ ] `super` becomes swap with a fresh key at each boot (the owner
+      again, 2026-12-30, after a game ran the tablet out of memory).
+      10.9 GiB behind the compressed swap, at a lower priority. Before
+      `super` is written: what a first start reads from it goes into the
+      private local archive, an installation is shown to work from that
+      archive, and the owner says yes to the write by name.
+- [ ] Memory under pressure (log, 2026-12-30): `systemd-oomd`, so that
+      a program that eats the memory is ended and the tablet does not
+      stand; the multi-generation LRU in the kernel; both the owner's
+      to say.
+- [ ] Heat: the CPU zones have no cooling device, only the hardware's
+      limiter (it works: 88 to 89 degrees under full CPU load). A long
+      load of CPU and graphics together has not been tried.
 - [ ] A new install ZIP; the packing with the changes of 2026-12-28 has not run.
       A root encrypted at install gets the engine's layout from the start
       (early boot -16 does that); the rootfs image and `check-rootfs.sh`

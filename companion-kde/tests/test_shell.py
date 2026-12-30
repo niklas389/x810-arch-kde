@@ -584,9 +584,9 @@ class Window(unittest.TestCase):
     def test_encryption_with_everything_in_place(self):
         self.show_encryption("everything")
         self.assertEqual(self.control("Boot PIN", "value").property("value"), "Set")
-        self.assertEqual(self.control("Recovery key", "value").property("value"), "There is one")
-        self.assertFalse(self.says("There is no recovery key"))
-        self.assertFalse(self.shown("Encrypt this tablet"))
+        self.assertEqual(self.control("Recovery key", "value").property("value"), "Set up")
+        self.assertFalse(self.says("No recovery key is set up"))
+        self.assertFalse(self.shown("Turn on encryption"))
         self.assertFalse(self.shown("Restart now"))
         for command in ("sudo gts9p-encryption pin-off",
                         "sudo gts9p-encryption header-backup FILE",
@@ -598,13 +598,13 @@ class Window(unittest.TestCase):
 
     def test_changing_the_boot_pin_leaves_a_request_and_offers_the_restart(self):
         self.show_encryption()
-        self.tap(self.control("Change the boot PIN"))
-        self.assertTrue(self.shown("Change the boot PIN?"))
+        self.tap(self.control("Change boot PIN"))
+        self.assertTrue(self.shown("Change boot PIN?"))
         self.picture("pin-question")
         self.tap(self.control("Cancel"))
         self.assertEqual(self.encryption_side.requests, [])
-        self.tap(self.control("Change the boot PIN"))
-        self.tap(self.control("Ask at the next start"))
+        self.tap(self.control("Change boot PIN"))
+        self.tap(self.control("Schedule for next restart"))
         self.assertEqual([request[1:] for request in self.encryption_side.requests],
                          [("request-pin", None)])
         self.assertTrue(wait_until(lambda: self.encryption.state["pinAsked"]))
@@ -614,22 +614,22 @@ class Window(unittest.TestCase):
         self.tap(self.control("Later"))
         self.assertEqual(self.encryption_side.restarts, 0)
         # Still offered, and the request can be taken back.
-        self.assertFalse(self.control("Change the boot PIN").property("enabled"))
+        self.assertFalse(self.control("Change boot PIN").property("enabled"))
         self.picture("pin-asked")
         self.tap(self.control("Restart now"))
         self.assertEqual(self.encryption_side.restarts, 1)
-        self.tap(self.control("Take the request back"))
+        self.tap(self.control("Cancel request"))
         self.assertEqual(self.encryption_side.requests[-1][1:], ("cancel", None))
         self.assertTrue(wait_until(lambda: not self.encryption.state["pinAsked"]))
         pause(300)
-        self.assertFalse(self.shown("Take the request back"))
-        self.assertTrue(self.control("Change the boot PIN").property("enabled"))
+        self.assertFalse(self.shown("Cancel request"))
+        self.assertTrue(self.control("Change boot PIN").property("enabled"))
         self.assert_no_messages()
 
     def test_restarting_from_the_question(self):
         self.show_encryption(boot_pin="no")
-        self.tap(self.control("Set a boot PIN"))
-        self.tap(self.control("Ask at the next start"))
+        self.tap(self.control("Set up boot PIN"))
+        self.tap(self.control("Schedule for next restart"))
         self.assertTrue(wait_until(lambda: self.shown("Restart now?")))
         pause(300)
         # The question's own button, not the one of the message on the page.
@@ -642,9 +642,9 @@ class Window(unittest.TestCase):
     def test_without_a_recovery_key_no_pin_is_offered(self):
         self.show_encryption("no-recovery-key", recovery_key="no", boot_pin="no",
                              header_copy="none", opened="dm-crypt", sector_size="4096")
-        self.assertTrue(self.says("There is no recovery key. If the PIN"))
-        self.assertFalse(self.control("Set a boot PIN").property("enabled"))
-        self.tap(self.control("Set a boot PIN"))
+        self.assertTrue(self.says("No recovery key is set up. If you forget"))
+        self.assertFalse(self.control("Set up boot PIN").property("enabled"))
+        self.tap(self.control("Set up boot PIN"))
         self.assertEqual(self.encryption_side.requests, [])
         self.assertTrue(self.shown("sudo gts9p-encryption engine"))
         self.assert_no_messages()
@@ -652,11 +652,11 @@ class Window(unittest.TestCase):
     def test_encrypting_wants_the_partition_s_name_typed(self):
         self.show_encryption("plain", **FakeEncryption.PLAIN)
         self.assertFalse(self.shown("Boot PIN"))
-        self.tap(self.control("Encrypt this tablet"))
-        self.assertTrue(self.shown("Encrypt this tablet?"))
-        field = self.control("Name of the partition", "placeholderText")
+        self.tap(self.control("Turn on encryption"))
+        self.assertTrue(self.shown("Turn on device encryption?"))
+        field = self.control("Partition name", "placeholderText")
         self.assertEqual(field.property("text"), "")
-        yes = "Encrypt at the next start"
+        yes = "Encrypt at next restart"
         for wrong in ("", "linux", "LINUXROOT", "linuxroot "):
             field.setProperty("text", wrong)
             self.assertFalse(self.control(yes).property("enabled"), wrong)
@@ -671,22 +671,22 @@ class Window(unittest.TestCase):
         pause(400)
         self.tap(self.control("Later"))
         self.picture("encrypt-asked")
-        self.assertFalse(self.shown("Encrypt this tablet?"))
+        self.assertFalse(self.shown("Turn on device encryption?"))
         self.assert_no_messages()
 
     def test_a_pin_that_was_not_set_is_said(self):
         self.show_encryption("pin-failed", header_copy="outdated", pin_result=(
             "not set: the secure element did not take it (status 1); the PIN from before is gone too"),
             boot_pin="no")
-        self.assertTrue(self.says("The PIN was not set: the secure element did not take it"))
-        self.assertTrue(self.says("Outdated: the header has changed since"))
+        self.assertTrue(self.says("The boot PIN wasn't changed: the secure element did not take it"))
+        self.assertTrue(self.says("Out of date: keys have changed since"))
         self.assert_no_messages()
 
     def test_encryption_that_cannot_be_read_says_why(self):
         self.encryption_side.unreadable = "not authorized"
         self.show_encryption("unreadable")
-        self.assertTrue(self.says("could not be read: not authorized"))
-        for gone in ("State", "Boot PIN", "Encrypt", "In a terminal"):
+        self.assertTrue(self.says("read the encryption status: not authorized"))
+        for gone in ("Status", "Boot PIN", "Device encryption", "Advanced"):
             self.assertFalse(self.shown(gone), gone)
         self.assert_no_messages()
 
@@ -712,12 +712,12 @@ class Window(unittest.TestCase):
         for values in ({}, {"boot_pin": "no"}):
             self.show_encryption(**values)
             self.assertEqual(list(editable(self.window.contentItem())), [])
-            self.tap(self.control("Change the boot PIN" if not values else "Set a boot PIN"))
+            self.tap(self.control("Change boot PIN" if not values else "Set up boot PIN"))
             self.assertEqual(list(editable(self.window.contentItem())), [])
             self.tap(self.control("Cancel"))
         self.show_encryption(**FakeEncryption.PLAIN)
-        self.tap(self.control("Encrypt this tablet"))
-        self.assertEqual(list(editable(self.window.contentItem())), ["Name of the partition"])
+        self.tap(self.control("Turn on encryption"))
+        self.assertEqual(list(editable(self.window.contentItem())), ["Partition name"])
         self.tap(self.control("Cancel"))
 
     def test_erasing_asks_first(self):

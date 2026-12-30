@@ -39,7 +39,7 @@ FormCard.FormCardPage {
         Layout.margins: Kirigami.Units.largeSpacing
         visible: page.status.error.length > 0
         type: Kirigami.MessageType.Warning
-        text: "How the encryption stands could not be read: " + page.status.error
+        text: "Couldn't read the encryption status: " + page.status.error
     }
 
     Kirigami.InlineMessage {
@@ -47,9 +47,9 @@ FormCard.FormCardPage {
         Layout.margins: Kirigami.Units.largeSpacing
         visible: page.status.recoveryMissing
         type: Kirigami.MessageType.Error
-        text: "There is no recovery key. If the PIN or passphrase is lost, or the secure element "
-            + "fails, nothing opens this tablet any more. Make a recovery key now, with the "
-            + "command under “In a terminal”, and keep it away from the tablet."
+        text: "No recovery key is set up. If you forget your PIN or passphrase, or the secure "
+            + "element fails, your data can't be recovered. Create a recovery key now, using the "
+            + "command under “Advanced”, and store it somewhere other than this tablet."
     }
 
     Kirigami.InlineMessage {
@@ -58,8 +58,8 @@ FormCard.FormCardPage {
         visible: page.asked
         type: Kirigami.MessageType.Information
         text: page.status.encryptAsked
-            ? "At the next start the tablet asks for a new passphrase on its own keyboard, twice, and then encrypts itself."
-            : "At the next start the tablet is opened as usual. Then it asks for the new PIN on its own keyboard, twice. Have the recovery key at hand."
+            ? "Encryption is scheduled. At the next restart you'll choose a passphrase on the startup screen, and the tablet will then encrypt itself."
+            : "A PIN change is scheduled. At the next restart, unlock the tablet as usual, then enter the new PIN twice on the startup screen. Keep your recovery key at hand."
     }
 
     FormCard.FormCard {
@@ -68,7 +68,7 @@ FormCard.FormCardPage {
         FormCard.FormButtonDelegate {
             icon.name: "system-reboot-symbolic"
             text: "Restart now"
-            description: "Plasma asks once more."
+            description: "You'll be asked to confirm."
             onClicked: Encryption.restart()
         }
 
@@ -77,15 +77,15 @@ FormCard.FormCardPage {
         FormCard.FormButtonDelegate {
             enabled: !Encryption.busy
             icon.name: "edit-undo-symbolic"
-            text: "Take the request back"
-            description: "The next start then asks for nothing new."
+            text: "Cancel request"
+            description: "Nothing will change at the next restart."
             onClicked: Encryption.cancelRequests()
         }
     }
 
     FormCard.FormHeader {
         visible: page.status.loaded
-        title: "State"
+        title: "Status"
     }
 
     FormCard.FormCard {
@@ -105,13 +105,13 @@ FormCard.FormCardPage {
 
     FormCard.FormHeader {
         visible: page.status.canAskEncrypt
-        title: "Encrypt"
+        title: "Device encryption"
     }
 
     FormCard.FormSectionText {
         visible: page.status.canAskEncrypt
-        text: "Protects your files when the tablet is lost or stolen while it is switched off. "
-            + "Every start then asks for a passphrase, or for a PIN once one is set."
+        text: "Protects your data if the tablet is lost or stolen while it's switched off. "
+            + "Once it's on, every start asks for your passphrase, or for your PIN after you set one up."
     }
 
     Kirigami.InlineMessage {
@@ -119,7 +119,7 @@ FormCard.FormCardPage {
         Layout.margins: Kirigami.Units.largeSpacing
         visible: page.status.canAskEncrypt && page.status.encryptProblem.length > 0
         type: Kirigami.MessageType.Warning
-        text: "The last try to encrypt did not finish: " + page.status.encryptProblem
+        text: "The last encryption attempt didn't finish: " + page.status.encryptProblem
     }
 
     FormCard.FormCard {
@@ -128,8 +128,8 @@ FormCard.FormCardPage {
         FormCard.FormButtonDelegate {
             enabled: !Encryption.busy
             icon.name: "drive-harddisk-encrypted-symbolic"
-            text: "Encrypt this tablet"
-            description: "At the next start. Takes about 17 minutes."
+            text: "Turn on encryption"
+            description: "Starts at the next restart and takes about 20 minutes."
             onClicked: encryptQuestion.open()
         }
     }
@@ -141,9 +141,9 @@ FormCard.FormCardPage {
 
     FormCard.FormSectionText {
         visible: page.status.encrypted
-        text: "The PIN is never typed here. It is asked for on the tablet's own keyboard while it starts, before "
-            + "any other program runs that could read along. That is safer, and it is why "
-            + "every change of the PIN needs a restart."
+        text: "For your security, the PIN is never entered in this app. You enter it on the startup screen, before "
+            + "any other software is running. That's why changing the PIN requires "
+            + "a restart."
     }
 
     Kirigami.InlineMessage {
@@ -160,21 +160,21 @@ FormCard.FormCardPage {
         FormCard.FormButtonDelegate {
             enabled: page.status.canAskPin && !Encryption.busy
             icon.name: "lock-symbolic"
-            text: page.status.pinSet ? "Change the boot PIN" : "Set a boot PIN"
-            description: page.status.pinNote || "At the next start. Have the recovery key at hand."
+            text: page.status.pinSet ? "Change boot PIN" : "Set up boot PIN"
+            description: page.status.pinNote || "Takes effect at the next restart. Keep your recovery key at hand."
             onClicked: pinQuestion.open()
         }
     }
 
     FormCard.FormHeader {
         visible: page.status.loaded
-        title: "In a terminal"
+        title: "Advanced"
     }
 
     FormCard.FormSectionText {
         visible: page.status.encrypted
-        text: "These need a key typed, or write one down. That does not belong in a window, so "
-            + "they are commands."
+        text: "These actions ask for a key or display one, so they run in a terminal "
+            + "instead of this app."
     }
 
     FormCard.FormCard {
@@ -226,10 +226,10 @@ FormCard.FormCardPage {
 
         FormCard.FormTextDelegate {
             icon.name: "clock-symbolic"
-            text: "After wrong PINs"
-            description: "After several wrong PINs in a row the secure element makes you wait: seconds first, then "
-                + "minutes, longer each time. The wait only runs down while the tablet stays on "
-                + "at the prompt; a restart starts it over. The recovery key opens the tablet at "
+            text: "Too many wrong attempts"
+            description: "After several wrong PINs in a row, the secure element enforces a waiting period that grows with each attempt: seconds at first, "
+                + "then minutes and longer. The wait only counts down while the tablet stays on "
+                + "at the startup screen; restarting starts it over. The recovery key unlocks the tablet at "
                 + "any time."
         }
 
@@ -237,10 +237,10 @@ FormCard.FormCardPage {
 
         FormCard.FormTextDelegate {
             icon.name: "drive-removable-media-symbolic"
-            text: "What to keep away from the tablet"
-            description: "The recovery key and the copy of the header. Left on the tablet they "
-                + "are locked in when they are needed; lying beside it they are a way in for "
-                + "whoever finds them."
+            text: "Store separately from the tablet"
+            description: "Your recovery key and the header backup. Stored on the tablet, they're "
+                + "locked away when you need them; kept next to it, they give access to "
+                + "anyone who finds them."
         }
     }
 
@@ -248,17 +248,17 @@ FormCard.FormCardPage {
         id: encryptQuestion
 
         maximumWidth: Kirigami.Units.gridUnit * 30
-        title: "Encrypt this tablet?"
-        subtitle: "At the next start the tablet asks for a new passphrase on its own keyboard, twice, "
-            + "and then encrypts everything on it in place. An empty answer leaves it as it is.\n\n"
-            + "On this tablet that took about 17 minutes for 223 GiB. It needs the battery at "
-            + "40 %, or at 15 % with the charger connected; connected is best. Do not switch it "
-            + "off meanwhile; if it stops all the same, it goes on at the next start.\n\n"
-            + "Right after that make a recovery key, then set a boot PIN; both are on this page. "
-            + "Until then only the passphrase opens the tablet.\n\n"
-            + "Copy what matters to you somewhere else first.\n\n"
-            + "To ask for it, type the name of the partition: " + page.status.partition
-        confirmText: "Encrypt at the next start"
+        title: "Turn on device encryption?"
+        subtitle: "At the next restart you'll choose a passphrase on the startup screen, and the tablet "
+            + "will then encrypt all of its storage in place. Leave the passphrase empty to cancel.\n\n"
+            + "Encryption takes about 20 minutes. The battery must be at 40 % or more, or at "
+            + "15 % with the charger connected; keeping it connected is recommended. Don't switch "
+            + "the tablet off while it's encrypting. If it's interrupted, encryption continues at the next start.\n\n"
+            + "Afterwards, create a recovery key and set up a boot PIN on this page. "
+            + "Until then, only the passphrase unlocks the tablet.\n\n"
+            + "Back up important data before you continue.\n\n"
+            + "To confirm, type the partition name: " + page.status.partition
+        confirmText: "Encrypt at next restart"
         confirmEnabled: partitionName.text === page.status.partition
         destructive: true
         onAboutToShow: partitionName.clear()
@@ -269,7 +269,7 @@ FormCard.FormCardPage {
             id: partitionName
 
             Layout.fillWidth: true
-            placeholderText: "Name of the partition"
+            placeholderText: "Partition name"
             inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
         }
     }
@@ -278,14 +278,14 @@ FormCard.FormCardPage {
         id: pinQuestion
 
         maximumWidth: Kirigami.Units.gridUnit * 30
-        title: page.status.pinSet ? "Change the boot PIN?" : "Set a boot PIN?"
-        subtitle: "This leaves a request. At the next start the tablet is opened as usual and then "
-            + "asks for the new PIN on its own keyboard, twice: 6 digits or more. An empty "
-            + "answer leaves everything as it is.\n\n"
+        title: page.status.pinSet ? "Change boot PIN?" : "Set up boot PIN?"
+        subtitle: "At the next restart, unlock the tablet as usual. You'll then be asked to enter the new PIN "
+            + "twice on the startup screen. Use at least 6 digits; 8 or more are recommended. Leave it "
+            + "empty to keep things as they are.\n\n"
             + (page.status.pinSet
-                ? "Have the recovery key at hand: if the secure element does not take the new PIN, the old one is gone too."
-                : "Have the recovery key at hand: it opens the tablet if something goes wrong with the PIN.")
-        confirmText: "Ask at the next start"
+                ? "Keep your recovery key at hand: if the new PIN can't be saved, the current PIN stops working too."
+                : "Keep your recovery key at hand: it unlocks the tablet if something goes wrong.")
+        confirmText: "Schedule for next restart"
         onConfirmed: Encryption.requestPin()
     }
 
@@ -294,9 +294,9 @@ FormCard.FormCardPage {
 
         maximumWidth: Kirigami.Units.gridUnit * 30
         title: "Restart now?"
-        subtitle: "The request is left. The tablet acts on it at the next start, now or whenever "
-            + "you restart it; until then you can take it back on this page. After that start "
-            + "this page shows how it went."
+        subtitle: "Your request is saved and takes effect at the next restart, whether now or "
+            + "later. Until then, you can cancel it on this page. After the restart, "
+            + "this page shows the result."
         confirmText: "Restart now"
         cancelText: "Later"
         onConfirmed: Encryption.restart()
