@@ -154,13 +154,66 @@ find_device() {
 # are about 30 for white, and the keyboard's grey text has a third of that.
 # The system sets its own brightness later.
 dim_panel() {
+	panel_set 7
+}
+
+#   panel_set PERCENT
+panel_set() {
 	local light max
 	for light in /sys/class/backlight/*; do
 		[ -w "$light/brightness" ] || continue
 		max=$(cat "$light/max_brightness") || continue
-		echo $((max * 7 / 100)) > "$light/brightness" 2>/dev/null ||
+		echo $((max * $1 / 100)) > "$light/brightness" 2>/dev/null ||
 			log "the brightness of ${light##*/} could not be set"
 	done
+}
+
+# In daylight 7 % cannot be read, and what tells the system how bright the
+# room is (the sensor hub, its firmware on the root) is not to be had before
+# the root is open.  So a key does it: each press of "volume down" (the
+# PMIC's own key, pmic_resin; this tablet's other volume key is no input
+# device) takes the panel one step up, and from the brightest back to the
+# dimmest: 7, 20, 45, 100 %.
+# bright_loop reads the key's events from its standard input: 24 bytes each,
+# of which the type, the code and the value are the 9th to 11th of twelve
+# 16-bit numbers; a key is type 1, volume down code 114, a press value 1.
+bright_loop() {
+	local event level=0
+	while event=$(dd bs=24 count=1 2>/dev/null | od -An -v -tu2); do
+		set -- $event
+		[ $# = 12 ] || return 0
+		[ "$9" = 1 ] && [ "${10}" = 114 ] && [ "${11}" = 1 ] || continue
+		level=$(((level + 1) % 4))
+		case $level in
+			0) panel_set 7 ;;
+			1) panel_set 20 ;;
+			2) panel_set 45 ;;
+			3) panel_set 100 ;;
+		esac
+	done
+}
+bright_node=
+bright_keys() {
+	local input
+	for input in /sys/class/input/event*; do
+		[ "$(cat "$input/device/name" 2>/dev/null)" = pmic_resin ] || continue
+		[ -c "/dev/input/${input##*/}" ] || continue
+		bright_node=/dev/input/${input##*/}
+		bright_loop < "$bright_node" > /dev/null 2>&1 &
+		log "volume down steps the panel's brightness (${input##*/})"
+		return 0
+	done
+	log "no volume key found: the panel stays as dim as it is"
+}
+# Before the system starts: the reader and what it waits in go away.
+bright_keys_stop() {
+	local process
+	[ -n "$bright_node" ] || return 0
+	for process in /proc/[0-9]*; do
+		[ "$(readlink "$process/fd/0" 2>/dev/null)" = "$bright_node" ] || continue
+		kill "${process#/proc/}" 2>/dev/null
+	done
+	bright_node=
 }
 
 # udev, for as long as the keyboard runs: libinput takes only devices that
@@ -174,6 +227,7 @@ udev_start() {
 		mount -t tmpfs -o nosuid,nodev,mode=0755 run /run || return 1
 		run_moves=yes
 		dim_panel
+		bright_keys
 	fi
 	mkdir -p /run/cryptsetup
 	/usr/lib/systemd/systemd-udevd --daemon --resolve-names=never 2>/dev/kmsg || return 1
@@ -681,7 +735,7 @@ element_ready() {
 				pin_wait=$number
 				# Lines that had been waiting to be read are old news.
 				[ $(($(ticks) - before)) -lt 50 ] ||
-					show "The secure element takes the next PIN in $(span "$number")." ;;
+					show "The next try is taken in $(span "$number")." ;;
 			*)
 				log "the Weaver tool said: $word $number"
 				return 1 ;;
@@ -721,7 +775,7 @@ pin_try() {
 	if [ "$element_state" != ready ]; then
 		if [ "$pin_wait" != 0 ]; then
 			show ""
-			show "The secure element makes the next PIN wait, up to $(span "$pin_wait")."
+			show "The next try has to wait, up to $(span "$pin_wait")."
 		fi
 		element_ready || return 2
 	fi
@@ -735,9 +789,9 @@ pin_try() {
 			element_state=waiting
 			pin_wait=${seconds:-0}
 			if [ "$word" = wrong ]; then
-				pin_note="Wrong PIN, $count in a row."
+				pin_note="Wrong, $count in a row."
 			else
-				pin_note="The secure element did not take that PIN."
+				pin_note="The secure element did not take that."
 			fi
 			[ "$pin_wait" = 0 ] ||
 				pin_note="$pin_note The next one is taken in $(span "$pin_wait")."
@@ -824,11 +878,17 @@ recovery_there() {
 }
 resumed=
 unlock() {
-	local device=$1 name=$2 tries=$3 asked=0 prompt message typed key refused= pin=
+	local device=$1 name=$2 tries=$3 asked=0 prompt recovery_prompt message typed key refused= pin=
 	local rc again
 	shift 3
 	unlocked_by=
-	prompt="Enter the passphrase of $asked_for"
+	# What the prompt says before the volume is open names no kind of key
+	# (owner, 2026-12-30): whoever picks the tablet up is not told that a
+	# PIN would do.  Only a fault says which key is left.
+	prompt="Enter passphrase"
+	[ "$asked_for" = "this tablet" ] || prompt="Enter passphrase for $asked_for"
+	recovery_prompt="Enter the recovery key"
+	[ "$asked_for" = "this tablet" ] || recovery_prompt="Enter the recovery key of $asked_for"
 	message=$prompt
 	if pin_token "$device" && [ "$pin_slot" != "$pin_for" ]; then
 		log "$device has a PIN in the secure element's slot $pin_slot, which is not this volume's ($pin_for): not asked for by PIN"
@@ -836,13 +896,11 @@ unlock() {
 			! cryptsetup luksDump "$device" 2>/dev/null | grep -q online-reencrypt; then
 		if element_start "$pin_slot"; then
 			pin=yes
-			prompt="Enter the PIN of $asked_for, or its recovery key"
-			message=$prompt
 			[ "$pin_wait" = 0 ] ||
-				message="The next PIN is taken in $(span "$pin_wait"). Enter it, or the recovery key"
+				message="The next try is taken in $(span "$pin_wait"). $prompt"
 			log "$device has a PIN; the secure element answers (slot $pin_slot, wait $pin_wait s)"
 		else
-			prompt="Enter the recovery key of $asked_for"
+			prompt=$recovery_prompt
 			message="The secure element does not answer. $prompt"
 			log "$device has a PIN, but the secure element does not answer"
 		fi
@@ -862,22 +920,21 @@ unlock() {
 			case "$typed" in
 			*[!0-9]*) ;;
 			*)
-				if [ ${#typed} -lt 6 ]; then
-					message="A PIN has 6 digits or more. $prompt"
-					continue
-				fi
+				# Too short for a PIN: not sent, and said like any other
+				# that does not open.
+				[ ${#typed} -ge 6 ] || continue
 				key=$(pin_key "$typed" "$pin_salt" "$pin_t" "$pin_m" "$pin_p")
 				typed=
 				if [ ${#key} != 64 ]; then
 					log "the PIN's key could not be made"
 					element_stop
 					pin=
-					prompt="Enter the recovery key of $asked_for"
-					message="The PIN cannot be used at this start. $prompt"
+					prompt=$recovery_prompt
+					message="That cannot be used at this start. $prompt"
 					continue
 				fi
 				if [ "$key" = "$refused" ]; then
-					message="That PIN was refused just now. $prompt"
+					message="That one was refused just now. $prompt"
 					continue
 				fi
 				# If the element stops answering, it is asked once more
@@ -906,8 +963,8 @@ unlock() {
 					element_stop
 					pin=
 					rm -f "$pin_dir/secret"
-					prompt="Enter the recovery key of $asked_for"
-					message="The PIN was right, but does not open it. $prompt" ;;
+					prompt=$recovery_prompt
+					message="That was right, but does not open it. $prompt" ;;
 				1)
 					refused=$key
 					message="$pin_note $prompt" ;;
@@ -915,7 +972,7 @@ unlock() {
 					log "the secure element stopped answering"
 					element_stop
 					pin=
-					prompt="Enter the recovery key of $asked_for"
+					prompt=$recovery_prompt
 					message="The secure element stopped answering. $prompt" ;;
 				esac
 				key=
@@ -1493,4 +1550,5 @@ mount --move /dev /sysroot/dev
 mount --move /proc /sysroot/proc
 mount --move /sys /sysroot/sys
 [ -z "$run_moves" ] || mount --move /run /sysroot/run
+bright_keys_stop
 exec switch_root /sysroot /usr/lib/systemd/systemd

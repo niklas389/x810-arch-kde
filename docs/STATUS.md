@@ -30,7 +30,8 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   for the next start, a copy of the LUKS header; since -43 the PIN taken
   off).
 - Built, not on the tablet (2026-12-30, night): kernel r63 (kexec and
-  the crash-dump kernel off), early boot -20 (number pad, black prompt,
+  the crash-dump kernel off), early boot -21 (number pad, black prompt
+  that names no kind of key, brightness stepped by the volume-down key,
   power off when nobody answers, the security review's fixes), Galaxy
   Companion 0.4.5 (an Encryption page). Seen in the virtual machine and
   in tests on the laptop only.
@@ -91,7 +92,7 @@ installation has the same packages. What was not looked at again since is among 
 |---|---|
 | Desktop | Plasma 6.8 on Wayland, Adreno 740, 120/60/30/24/10 Hz, touch, S Pen with button and hover circle, rounded corners |
 | Boot | The bootloader's picture stays until the splash; 1.7 s kernel, 17.8 s userspace. Password at the first login, finger afterwards |
-| Early boot | Ours: on-screen keyboard and `cryptsetup` before the root file system; the root partition encrypted in place by it and opened at the start (2026-12-30); the root opened by the boot PIN and by the recovery key at a start, a PIN set for it at a start (the owner, 2026-12-30). An encryption that is interrupted and goes on: virtual machine and files only. Built and in the virtual machine only (early boot -20, 2026-12-30): a number pad for the PIN, a black prompt at 7 % backlight, power off after 5 minutes without input, the fixes from the security review (log) |
+| Early boot | Ours: on-screen keyboard and `cryptsetup` before the root file system; the root partition encrypted in place by it and opened at the start (2026-12-30); the root opened by the boot PIN and by the recovery key at a start, a PIN set for it at a start (the owner, 2026-12-30). An encryption that is interrupted and goes on: virtual machine and files only. Built and in the virtual machine only (early boot -21, 2026-12-30): a number pad for the PIN, a black prompt at 7 % backlight that volume down steps up, power off after 5 minutes without input, the fixes from the security review (log) |
 | Wi-Fi, Bluetooth | Work. In sleep Wi-Fi is off, or stays connected if chosen (15 of 15 sleeps on r40) |
 | Sleep | s2idle, the SoC reaches its deepest state; drain about 0.85 % per hour with Wi-Fi off, cause of the rest unknown |
 | Sound | Speakers with Samsung's tuning, microphones, back after a restart of the audio DSP. The exact port of Samsung's processing is installed but not heard yet |

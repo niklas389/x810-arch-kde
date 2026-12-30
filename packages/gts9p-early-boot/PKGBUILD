@@ -21,7 +21,7 @@
 # build this package again when one of them had an update that matters.
 pkgname=gts9p-early-boot
 pkgver=0.1.0
-pkgrel=20
+pkgrel=21
 pkgdesc="Initial ramdisks of the Galaxy Tab S9+: init, and the tools that open an encrypted root"
 arch=('aarch64')
 url='https://github.com/niklas389/x810-arch-kde'
@@ -42,7 +42,7 @@ build() {
   local applet
   for applet in sh mkdir mount umount cat grep sed findfs sleep timeout losetup echo printf \
       tail rm mv cp blockdev switch_root insmod rmmod cut tr mktemp \
-      head od wc mkfifo kill chmod date stat sync poweroff; do
+      head od wc mkfifo kill chmod date stat sync poweroff dd readlink; do
     busybox --list | grep -qx "$applet" || { echo "busybox lacks $applet" >&2; return 1; }
   done
   # The passphrase is in no command line, and a partition's size fits the shell's numbers.

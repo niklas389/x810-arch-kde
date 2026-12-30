@@ -756,8 +756,8 @@ for scenario in "${scenarios[@]}"; do
 	pin-wait)
 		disk pin-wait linuxroot luks-pin
 		boot pin-wait "$log" 314159 161803 141421 "$pin"
-		expect "$log" "The secure element makes the next PIN wait, up to 4 seconds." \
-			"The secure element takes the next PIN in" "/dev/vdb1 is open, by a pin" \
+		expect "$log" "The next try has to wait, up to 4 seconds." \
+			"The next try is taken in" "/dev/vdb1 is open, by a pin" \
 			"vm-system: started; id real; root /dev/mapper/root; request gone"
 		never "$log" "id decoy"
 		same "pin-wait: reads" "$(count "$log" "vm-element: a read")" 4

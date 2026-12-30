@@ -12,7 +12,7 @@ init=${1:?INIT}
 bad=0
 t=$(mktemp -d)
 trap 'rm -r "$t"' EXIT
-for name in recovery_form battery_ok pin_fields weak_pin date_dm date_pin hex_bytes span ticks pause first_free inline_segment \
+for name in recovery_form battery_ok pin_fields weak_pin date_dm date_pin bright_loop hex_bytes span ticks pause first_free inline_segment \
 		ask keyboard element_waits switch_off; do
 	# without the kernel log, which a build cannot write to
 	sed -n "/^$name() {\$/,/^}\$/p" "$init" | sed 's|/dev/kmsg|/dev/null|' > "$t/$name"
@@ -106,6 +106,25 @@ weak() {
 	weak_pin "$1"
 	same "weak_pin $1" $? "$2"
 }
+# The brightness key: of a press of volume down, what follows it, its
+# release, a press of another key and two more presses, three steps are
+# taken; then, from the brightest, back to the dimmest.
+#   key_event TYPE CODE VALUE   (octal, one byte each)
+key_event() {
+	printf '\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0'"\\$1"'\0'"\\$2"'\0'"\\$3"'\0\0\0'
+}
+panel_set() { steps="$steps $1"; }
+{
+	key_event 1 162 1; key_event 0 0 0; key_event 1 162 0; key_event 0 0 0
+	key_event 1 164 1; key_event 1 162 1; key_event 1 162 1; key_event 1 162 1
+} > "$t/events"
+steps=
+bright_loop < "$t/events"
+same "brightness steps" "$steps" " 20 45 100 7"
+steps=
+printf 'short' | bright_loop
+same "brightness steps, a cut event" "$steps" ""
+
 # Dates: day, month and year in the usual orders, with two or four digits
 # of year.  1 is "not a date".
 dated() {
