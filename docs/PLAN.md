@@ -146,8 +146,11 @@ start only, on the tablet.
    2. A sleep and wake with a test mapping open on `userdata`, then
       `userdata` put back as it was. **Done 2026-12-30.**
    3. The owner runs `sudo gts9p-encryption engine` (both keys, about half
-      an hour) and restarts: the root through the engine.
-   4. Storage speed, same script and cores as the baseline.
+      an hour) and restarts: the root through the engine. **Done
+      2026-12-30**; the keys are in slots 2 (recovery) and 3 (passphrase).
+   4. Storage speed, same script and cores as the baseline. **Done in the
+      owner's session on the charger** (STATUS.md); the baseline's
+      conditions (login screen, on battery) come with step 9.
 4. Cold start with the recovery key alone.
 5. Remove the temporary passphrase **by its slot number**. `--wipe-slot=password`
    also removes other plain slots (seen on the laptop).

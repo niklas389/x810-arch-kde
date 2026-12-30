@@ -15,25 +15,34 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   `vbmeta` has verification disabled. `recovery` is TWRP 3.7.1 with our
   device-tree fix.
 - Installed: release image of 2026-12-28 with updates by pacman since.
-  Kernel r60 (linux-gts9p 7.4.0-44: r57, the storage link at gear 5, plus
-  the panel's own 60 Hz drive in the 60 and 30 Hz modes, and switches and
-  test files for the display's idle power that change nothing by default;
-  the command line without `pd_ignore_unused` and
-  `regulator_ignore_unused`) since 2026-12-30 00:17; the early boot of
-  -44 (gts9p-early-boot -15: the root by its partition, the Weaver tool,
-  the boot PIN's whole way, the clock set before the root is written)
-  since 13:32. Since -42 the package also has the command `gts9p-encryption` (how things stand, the requests for
+  Kernel r62 (linux-gts9p 7.4.0-46: r60, which is r57, the storage link at
+  gear 5, plus the panel's own 60 Hz drive in the 60 and 30 Hz modes, and
+  switches and test files for the display's idle power that change nothing
+  by default, the command line without `pd_ignore_unused` and
+  `regulator_ignore_unused`; and `dm-inlinecrypt` built in, with patch
+  0207) since 2026-12-30 15:54; the early boot of -46 (gts9p-early-boot
+  -17: the root by its partition and through the storage controller's
+  engine, the Weaver tool, the boot PIN's whole way, the clock set before
+  the root is written, notices at the prompt) since 16:24. Installed and
+  waiting for the next start: 7.4.0-47 (early boot -18: an encryption
+  gives the unused blocks back to the flash when it is done). Since -42 the package also has the command `gts9p-encryption` (how things stand, the requests for
   the next start, a copy of the LUKS header, the PIN taken off).
-- **The root file system is encrypted** (2026-12-30 13:40 to 13:56): a
-  LUKS2 volume on `linuxroot`, made in place by the early boot at the
-  owner's request (223 GiB in 16.3 minutes), aes-xts with 4096-byte
-  sectors, discards allowed. Key slot 0 is the temporary passphrase
-  (argon2id, 1 GiB), slot 1 the owner's recovery key. No boot PIN yet, no
-  copy of the header yet. Still to do, in order: the root moved to the
-  storage controller's engine (a rewrite with 512-byte sectors; the keys
-  get new slots and the volume a new key, so this comes first), a cold
-  start with the recovery key, the PIN, the temporary passphrase removed,
-  the header's copy off the tablet (section 4 of [PLAN.md](PLAN.md)).
+- **The root file system is encrypted, and the storage controller
+  encrypts it** (2026-12-30): a LUKS2 volume on `linuxroot`, made in
+  place by the early boot at the owner's request (13:40 to 13:56, 223 GiB
+  in 16.3 minutes) and rewritten by the owner with 512-byte sectors and a
+  new volume key (`gts9p-encryption engine`, about 16:00 to 16:24).
+  aes-xts, discards allowed. Since the start at 16:24 the early boot maps
+  it with `dm-inlinecrypt` (the UFS controller's inline crypto engine) in
+  place of dm-crypt; the volume's key goes through the kernel keyring and
+  is not in the mapping's table. Key slot 3 is the temporary passphrase
+  (argon2id), slot 2 the owner's recovery key (its token names it). No
+  boot PIN yet, no copy of the header yet. Still to do, in order: a cold
+  start with the recovery key, the PIN, the temporary passphrase removed
+  (slot 3), the header's copy off the tablet (section 4 of
+  [PLAN.md](PLAN.md)). `cryptsetup status`, `refresh` and a re-encryption
+  of the running root do not work on this mapping; everything in the
+  header does.
 - `userdata` (256 MiB, unused by Linux) carried test volumes for the
   engine on 2026-12-30 and holds what it held before again (written back
   and compared; a copy is in `device/` on the laptop).
@@ -154,11 +163,39 @@ Seen on 2026-12-30: a slot that has been set up is overwritten by seed,
 write and read; several reads in one session; the count of failures across
 a restart.
 
-## Storage speed, to compare after encrypting
+## Storage speed
 
-**Encrypted, a first reading** (2026-12-30 14:15, kernel r60, in the owner's
-session and on the charger, so not the baseline's conditions; the same
-script, median of three):
+**Encrypted, through the storage controller's engine** (2026-12-30 16:40,
+linux-gts9p 7.4.0-46, kernel r62; the root rewritten with 512-byte sectors
+by the owner and its free space trimmed; in the owner's session and on the
+charger, so not the baseline's conditions; the same script, median of
+three, in brackets the share of all processors that was busy):
+
+| | not pinned | on cores 3-6 | on cores 0-2 |
+|---|---|---|---|
+| Sequential write, 1 MiB | 1516 MB/s (7.6 %) | 1673 MB/s (7.3 %) | 1170 MB/s (9.2 %) |
+| Sequential read, 1 MiB | 1571 MB/s (7.7 %) | 1774 MB/s (7.5 %) | 1273 MB/s (8.2 %) |
+| Random read 4 KiB, depth 1 | 12264 /s (11.0 %) | 12884 /s (5.4 %) | 7601 /s (7.1 %) |
+| Random write 4 KiB, synced | 6369 /s (4.4 %) | 6430 /s (3.1 %) | 4685 /s (4.5 %) |
+| Random read 4 KiB, 4 threads | 57185 /s (15.1 %) | 57834 /s (14.7 %) | 26006 /s (21.1 %) |
+
+A second pass a few minutes later, not pinned: 1672 MB/s written, 1783
+read, 12708, 6391 and 57328 a second. Against the baseline below: small
+reads and writes within a few percent, sequential reads and writes at
+about four fifths; the processors are no busier than without encryption.
+
+**Flash that was written in full is slow until it is trimmed.** Encrypting
+in place writes every block of the partition, the unused ones too. Right
+after the rewrite, before any trim, the engine wrote 461 MB/s
+sequentially (read 1596); after `fstrim /` (199 GiB given back, 3 s) 1480
+and more. The first reading of the dm-crypt root (below) was taken in
+that state as well, so its sequential write figure says little about
+dm-crypt. From early boot -18 on the check after an encryption gives the
+unused blocks back (`e2fsck -E discard`), and `gts9p-encryption engine`
+runs `fstrim` when it is done.
+
+**Encrypted, through dm-crypt, a first reading** (2026-12-30 14:15, kernel
+r60, 4096-byte sectors, not trimmed, same conditions otherwise):
 
 | | not pinned | on cores 3-6 | on cores 0-2 |
 |---|---|---|---|
@@ -168,32 +205,13 @@ script, median of three):
 | Random write 4 KiB, synced | 5818 /s (3.7 %) | 5898 /s (3.3 %) | 3933 /s (4.5 %) |
 | Random read 4 KiB, 4 threads | 36209 /s (14.8 %) | 35630 /s (14.9 %) | 20605 /s (19.1 %) |
 
-Against the baseline below: sequential writes a fifth, sequential reads
-half, small reads two thirds, small synced writes nine tenths. The kernel
-encrypts with the processor's AES instructions (`xts-aes-ce`); the volume is
-opened with dm-crypt's default queues. Tried the same afternoon, the
-mapping refreshed by the owner: without the read and write queues
-sequential writes are 271 MB/s and reads 932 (worse), small reads and
-writes 5 to 8 % better; with the processors held at full clock, reads reach
-1572 MB/s and writes stay at 428 with 2 % of the processors busy. dm-crypt
-cuts requests into pieces of 128 KiB (its `max_write_size` can only lower
-that), which is what holds the writes. The way out that this hardware has is
-the storage controller's own engine, see [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md).
-
-The engine, seen on the tablet on a test volume on `userdata` (256 MiB,
-LUKS2 with 512-byte sectors, the kernel's `dm-inlinecrypt` as a module):
-the same bytes as dm-crypt in both directions, 150 MiB written at 1.1 to
-1.4 GB/s and read at 1.6 to 1.7, where dm-crypt on the same volume gave
-0.73 to 0.86 and 0.84 to 0.96. The root is not on it yet: it has
-4096-byte sectors, which the engine cannot serve as LUKS2 numbers them,
-and is rewritten first (`gts9p-encryption engine`, in linux-gts9p
-7.4.0-45: on the tablet since 2026-12-30 15:54, kernel r62 with
-`dm-inlinecrypt`, early boot -16, which says at each start why the root
-still goes to dm-crypt). A test volume opened the way the early boot
-opens the root came through two sleeps with its data and its key. Installed
-and waiting for the next start: 7.4.0-46 (early boot -17, which says on
-the screen that a typed key is being checked and that the volume is open;
-whether that shows on the panel has not been seen).
+The kernel encrypts with the processor's AES instructions (`xts-aes-ce`)
+there. Without dm-crypt's read and write queues sequential reads were 932
+MB/s, small reads and writes 5 to 8 % better; with the processors held at
+full clock reads reached 1572 MB/s. On a small, freshly made test volume
+on `userdata` dm-crypt wrote 0.73 to 0.86 GB/s and read 0.84 to 0.96,
+the engine 1.1 to 1.4 and 1.6 to 1.7. How the engine is used:
+[ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md).
 
 **The baseline, not encrypted:**
 
@@ -210,8 +228,9 @@ three; in brackets the share of all processors that was busy.
 | Random write 4 KiB, synced | 6489 /s (3.1 %) | 6559 /s (3.1 %) | 5013 /s (4.0 %) |
 | Random read 4 KiB, 4 threads | 58681 /s (13.9 %) | 58954 /s (13.5 %) | 27410 /s (19.8 %) |
 
-Every figure depends on the cores the benchmark runs on, so the comparison
-after encrypting needs all three columns again, under the same conditions.
+Every figure depends on the cores the benchmark runs on, so a comparison
+needs all three columns, under the same conditions (still owed for the
+engine: at the login screen, on battery).
 Raw reads of 64 MiB blocks reach 2.2 to 2.9 GB/s. Earlier kernels, for the
 record: r52 275 MB/s sequential (the engine's clock at 19.2 MHz); r53 1164
 and 1210 MB/s (100 MHz); r56 1259 and 1359 MB/s not pinned (the clock

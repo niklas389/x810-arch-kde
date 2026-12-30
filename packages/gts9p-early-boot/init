@@ -330,9 +330,13 @@ open_volume() {
 }
 
 # The file system of a volume that was just encrypted takes the 16 MiB that
-# the encryption needed only while it ran.
+# the encryption needed only while it ran.  Encrypting has written every
+# block of the partition, the unused ones too, and flash that holds no
+# block it may forget writes at a fraction of its speed (seen on the
+# tablet: 0.46 GB/s in place of 1.5): the check tells the storage which
+# blocks the file system does not use (-E discard).
 grow_root() {
-	e2fsck -f -p "$1" > /dev/kmsg 2>&1
+	e2fsck -f -p -E discard "$1" > /dev/kmsg 2>&1
 	[ $? -le 1 ] || fail "the file system on $1 has errors that need a person (e2fsck)"
 	resize2fs "$1" > /dev/kmsg 2>&1 || log "the file system on $1 was not grown"
 }

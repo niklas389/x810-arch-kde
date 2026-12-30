@@ -252,9 +252,15 @@ not its bytes; mounted over two sleeps, the data from before reads as
 written and what is written after a wake reads the same through dm-crypt;
 after a rewrite the recovery key's token names its new slot.
 
-*Not seen yet:* the root itself through the engine (the early boot takes
-the engine's branch only for a volume in the new layout), and the speed
-on the root.
+*The root through the engine* (2026-12-30 16:24): rewritten by the owner
+with `gts9p-encryption engine` while the system ran, then a start: `init`
+opened it by the passphrase through the engine in 2.1 s; mapping
+`gts9p-inline-root` with the key's reference in its table, no key left on
+the keyring; recovery key in slot 2 with its token, passphrase in slot 3.
+Speed in [STATUS.md](STATUS.md): small reads and writes as without
+encryption, sequential ones at about four fifths, once the free space
+was trimmed. That trim is part of both ways of encrypting from early boot
+-18 and linux-gts9p -47 on.
 
 **6. Setting it up and release.** The order is in section 4 of
 [PLAN.md](PLAN.md). Then PIN change and lockout help in the Companion, and a new

@@ -281,6 +281,12 @@ EOF
 		fi
 		die "cryptsetup did not begin (status $rc); nothing changed"
 	fi
+	# Every block was written again, the unused ones too: tell the storage
+	# which ones the file system does not need, or it writes slowly.
+	if [ -z "${GTS9P_STATE:-}" ]; then
+		echo "Telling the storage which blocks are free:"
+		fstrim -v / || echo "That did not work; run 'fstrim -v /' after the restart."
+	fi
 	cat <<EOF
 Done: the volume has 512-byte sectors and a new volume key. Restart; the
 next start opens it through the storage controller's engine ('gts9p-encryption

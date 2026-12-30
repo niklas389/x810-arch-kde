@@ -402,7 +402,7 @@ boot() {
 		-kernel Image -initrd initrd \
 		-append "console=ttyAMA0 ignore_loglevel root=LABEL=ARCH_X810 rootfstype=ext4 panic=1${inline:+ gts9p.inline=$inline}" \
 		-drive if=none,file=decoy.img,format=raw,id=d0 -device virtio-blk-pci,drive=d0 \
-		-drive if=none,file="$name.img",format=raw,id=d1 \
+		-drive if=none,file="$name.img",format=raw,id=d1,discard=unmap \
 		-device virtio-blk-pci,drive=d1,logical_block_size=$sector,physical_block_size=$sector \
 		-drive if=none,file=element.img,format=raw,id=d2 -device virtio-blk-pci,drive=d2 \
 		< /dev/null > "$log" 2>&1 || echo "qemu ended with status $?" >> "$log"
@@ -485,6 +485,10 @@ for scenario in "${scenarios[@]}"; do
 			"vm-system: the root is mapped by dm-inlinecrypt"
 		never "$log" "id decoy"
 		same "encrypt: the volume's sectors" "$(header encrypt | sed -n 's/^[[:space:]]*sector: *//p')" "512 [bytes]"
+		# Encrypting wrote every block; the unused ones were given back
+		# to the disk afterwards (its file has holes there again).
+		[ "$(du -m encrypt.img | cut -f1)" -lt $((part_mib / 2)) ] ||
+			same "encrypt: free blocks given back to the disk" "$(du -m encrypt.img | cut -f1) of $part_mib MiB still allocated" "less than half"
 		boot encrypt "$work/encrypt-again.log" "$good"
 		expect "$work/encrypt-again.log" "/dev/vdb1 is open, by a passphrase, through dm-inlinecrypt" \
 			"vm-system: started; id real; root /dev/mapper/root; request gone" \
