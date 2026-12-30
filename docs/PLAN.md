@@ -171,9 +171,12 @@ start only, on the tablet.
       built from a community device tree, as a userdebug build (root
       shell over adb after a tap, unsigned ZIPs after a question, classic
       installer scripts still run; no `awk`, `sgdisk` or `zstd` in it).
-      Nothing of it is tried. Open, the owner's to decide: build our own,
-      or take the OrangeFox build that the maintainer of that tree uses
-      as a stopgap. Either way: the present TWRP image and its checksum
+      Nothing of it is tried. The owner's choice (2026-12-30): the
+      OrangeFox build that the maintainer of that tree uses, first. It
+      has TWRP's kernel and needs TWRP's three device-tree changes; it
+      also writes its settings to `persist`, so the image to try is the
+      variant that does not know `persist`, `efs` and `sec_efs` (log;
+      prepared on the laptop, not flashed). Either way: the present TWRP image and its checksum
       kept at hand, a write of `recovery` only with a yes that names
       partition and file, and the way back shown on the new one before
       TWRP is given up.

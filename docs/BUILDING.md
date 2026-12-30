@@ -113,11 +113,20 @@ kernel builder: `pacman -S qemu-system-aarch64 cpio`), with made-up disks: a
 plain root, an encrypted one, a recovery key typed another way, encrypting
 in place, an encryption that was begun and goes on, a file system that the
 check refuses, the clock in 1970, and the boot PIN: opened by it, wrong ones and a wait, set,
-changed, refused by the element, and the self-test's volume with a PIN. For the secure element there are stand-ins
+changed, refused by the element, the self-test's volume with a PIN, prompts that
+nobody answers (`gts9p.idle=` sets the seconds; the tablet has 300), also while
+the element makes the next PIN wait, and a number pad that fails. For the secure element there are stand-ins
 that speak the Weaver tool's lines, so `init` is tried there and the tool
 and the element are not; `openssl` makes the PIN's key a second way. About
-ten minutes without hardware acceleration. What it cannot show is in the
-script's head.
+a quarter of an hour without hardware acceleration. What it cannot show is in
+the script's head.
+
+The on-screen keyboard is a stand-in there as well, except in the scenario `ui`,
+which has to be named (`... /kwork74/vmtest-ui ui`, two minutes, needs `dtc`):
+the real `unl0kr` on a 2800x1752 framebuffer in the machine's memory, touched
+through a virtio touchscreen by `test-ui`. Look at the pictures it leaves in
+`WORKDIR/ui/`. The panel, its brightness and its touch layer are the tablet's
+alone.
 
 ## Installation ZIP for TWRP
 
