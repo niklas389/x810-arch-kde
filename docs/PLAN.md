@@ -96,9 +96,11 @@ Gaps found in the review of 2026-12-29.
       of a kernel package back from the laptop, with the tablet in
       recovery; written down in [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md),
       tested with a stand-in for adb (`tools/twrp/test-restore.sh`).
-- [ ] The same rehearsed on the tablet: `compare` in recovery (writes
-      nothing), then `rewrite` of one partition with what it holds. Needs
-      the owner's yes for the start into recovery and for the write.
+- [x] The same rehearsed on the tablet (2026-12-30 03:26, with the owner's
+      yes): into recovery by `systemctl reboot --reboot-argument=recovery`,
+      `compare` (all four as in the package), `rewrite` of `init_boot` with
+      what it held (copied to the laptop first, read back), the system
+      started again.
 - [x] A copy of the LUKS header: `gts9p-encryption header-backup FILE`
       (seen on the tablet with the test volume), and `status` says when the
       header has changed since the last one.
@@ -143,6 +145,8 @@ start only, on the tablet.
 
 ## 5. Afterwards
 
+- Recovery: the owner has seen faults in TWRP and wants it mended. First
+  write down which; the way back of section 3 depends on it.
 - [ ] PIN change and what to do after a lockout, in the Companion.
 - [ ] Encryption progress and long waits in the prompt's own look, dim and
       moving (OLED).

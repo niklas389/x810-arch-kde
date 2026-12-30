@@ -152,13 +152,17 @@ package that is known to start, written from the laptop with the tablet in
 recovery. The root is not touched and no passphrase is needed.
 
     # tablet: hold Volume Up + Power until recovery shows; connect USB
+    # (from a system that still runs: systemctl reboot --reboot-argument=recovery)
     tools/twrp/restore-boot-set.sh compare work/out/linux-gts9p-VERSION-aarch64.pkg.tar.zst
     tools/twrp/restore-boot-set.sh write   work/out/linux-gts9p-VERSION-aarch64.pkg.tar.zst
 
 `compare` writes nothing. `write` names the partitions that differ (of
 `boot`, `init_boot`, `vendor_boot`, `dtbo`; no other is ever written), wants
 them typed, copies what they hold to the laptop first, and reads each back
-after writing. Not seen on the tablet yet. What it cannot mend: a damaged
+after writing. Seen on the tablet on 2026-12-30: `compare`, and `rewrite`
+of `init_boot` with the image it held; a write of an image that differs
+goes the same way but was not needed. Recovery was entered from the
+running system there, not by the keys. What it cannot mend: a damaged
 LUKS header (that is the header's copy, put back from recovery or a start
 with `cryptsetup luksHeaderRestore`) and a lost passphrase (the recovery
 key).

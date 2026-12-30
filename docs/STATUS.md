@@ -58,6 +58,9 @@ installation has the same packages. What was not looked at again since is under
 
 ## Known faults and limits
 
+- Recovery (TWRP) has faults that the owner has seen and wants mended
+  later; which ones is not written down yet. For the way back it did what
+  was needed on 2026-12-30 (adb, `getprop`, `blockdev`, `sha256sum`, `dd`).
 - At the login screen with the display switched off and the tablet awake
   (as my remote checks leave it), the first press of the power key shows
   the picture for a moment and sends the tablet to sleep; the second press

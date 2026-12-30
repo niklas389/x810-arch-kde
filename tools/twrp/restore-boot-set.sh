@@ -122,7 +122,7 @@ echo "saved first: $(cd "$save" && pwd)"
 # ---- write, read back ----
 #   put FILE PARTITION
 put() {
-	"$adb" push "$1" "/tmp/restore-$2.img" </dev/null >/dev/null || return 1
+	"$adb" push "$1" "/tmp/restore-$2.img" </dev/null >/dev/null 2>&1 || return 1
 	sh_ "dd if=/tmp/restore-$2.img of=$bb/$2 bs=1048576 conv=fsync 2>/dev/null; sync; rm -f /tmp/restore-$2.img" >/dev/null
 	[ "$(sum_part "$2")" = "$(sum_file "$1")" ]
 }
