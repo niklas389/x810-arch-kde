@@ -247,6 +247,13 @@ start only, on the tablet.
       ntsync comes with kernel r65: seen in use by Proton or not?
 - [ ] GTK 4 draws with cairo since gts9p-device -27: look at the
       fingerprint target on the lock screen and at a Steam dialog.
+- [ ] The fingerprint target as a Qt program (the owner's idea,
+      2026-12-30): then nothing of ours draws with GTK 4, and the special
+      case with `TU_DEBUG` goes. It has to keep what the patches of
+      galaxy-companion-gts9p do: above the lock screen
+      (`kde_lockscreen_overlay_v1`), rotation, no KWin animation.
+- [ ] Report the broken blocks to Mesa (Turnip, Adreno 740): upstream's
+      test shows them within seconds, still with 26.3.3.
 - [ ] The number pad at the start a little smaller (the owner; not urgent).
 - [ ] `systemd-oomd` stays out for now (the owner, 2026-12-30).
 - [ ] Heat: the CPU zones have no cooling device, only the hardware's
