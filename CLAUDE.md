@@ -30,7 +30,14 @@ and docs/PLAN.md (what comes next).
   2026-12-29): the read `0x2766` and the write `0x2767` (the trusted app's
   only ones; its table names them `KV1_ENHANCED_WEAVER_READ`/`_WRITE`; it has
   no handler for `0x2727`/`0x2728`, which are off the list again) for slots 15
-  and 14 only. Slot 14 is for tests, with keys that protect nothing. Slot 15
+  and 14 only. Slot 14 is for tests, with keys that protect nothing. While
+  slot 15 holds the boot PIN's value, nothing is written to slot 14 either
+  (owner, 2026-12-30): a seed sends the states of all 16 slots with every
+  other one zero, and the write after it stores that as the element's
+  record, so slot 15 would be left without its state and the PIN would open
+  nothing. A test that writes any slot runs only after the owner has taken
+  the PIN off the volume (`gts9p-encryption pin-off`); the owner sets a PIN
+  again afterwards. Slot 15
   is the boot PIN's (owner, 2026-12-30): its read and write may carry the key
   made from the PIN and the secret that opens the encrypted root; neither is
   printed, logged or left in a file that outlasts the start. `WEAVER_UPDATE 0x2729`
