@@ -33,7 +33,15 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   also has the command `gts9p-encryption` (how things stand, the requests
   for the next start, a copy of the LUKS header; since -43 the PIN taken
   off).
-- Running since 2026-12-30 22:25: linux-gts9p 7.4.0-51 (kernel r64: the
+- Running since the night of 2026-12-30: linux-gts9p 7.4.0-52 (kernel r65:
+  `/dev/ntsync`), gts9p-device 1.0.982-28 (`GSK_RENDERER=cairo` in the
+  session, no `TU_DEBUG`), gts9p-fingerprint-target 0.1.0-2 (Qt, draws the
+  reader's target; seen working by the owner; the GTK one is removed),
+  galaxy-companion-gts9p 1.1.0.166-28. Seen after the start: the PIN taken,
+  the volume opened through the engine, swap on `super` by itself, 0 failed
+  units. Not seen yet: Proton using ntsync; a finger after the old overlay
+  was removed.
+- From 2026-12-30 22:25: linux-gts9p 7.4.0-51 (kernel r64: the
   multi-generation LRU and zswap; kexec and the crash-dump kernel off),
   early boot -22 (black prompt that names no kind of key, number pad,
   brightness stepped by the volume-down key, power off when nobody
@@ -47,8 +55,9 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   controller; zram is off then. `gts9p-swap status`. `super` holds no
   Android any more; what an installation reads from it is in
   `/var/lib/gts9p-super` and `device/super-kept/`, the whole partition in
-  `device/before-android-removal-2026-12-25/`. Not seen yet: it coming up
-  by itself at a start; the game that ran out of memory.
+  `device/before-android-removal-2026-12-25/`. It comes up by itself at
+  a start (seen), and the game that ran out of memory no longer freezes
+  (the owner).
 - **The root file system is encrypted, and the storage controller
   encrypts it** (2026-12-30): a LUKS2 volume on `linuxroot`, made in
   place by the early boot at the owner's request (13:40 to 13:56, 223 GiB

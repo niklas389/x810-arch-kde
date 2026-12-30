@@ -57,6 +57,9 @@ done
 [ ! -e "$new/etc/systemd/system/sleep.target.wants/gts9p-monitor-sleep.service" ] && [ ! -L "$new/etc/systemd/system/sleep.target.wants/gts9p-monitor-sleep.service" ] || err "the monitor sleep workaround of gts9p-device 1.0.982-12 is still enabled"
 [ -f "$new/usr/lib/systemd/system/bluetooth.service.d/20-gts9p-stop-order.conf" ] || err "bluetooth.service stop order drop-in is missing"
 [ -L "$new/usr/lib/systemd/user/graphical-session.target.wants/gts9p-screen-corners.service" ] && [ -x "$new/usr/bin/qml6" ] && [ -d "$new/usr/lib/qt6/qml/org/kde/layershell" ] || err "screen corners are not set up"
+[ -L "$new/usr/lib/systemd/user/graphical-session.target.wants/gts9p-fingerprint-target.service" ] && [ -f "$new/usr/share/gts9p-fingerprint/animations/to-unlock.json" ] || err "the fingerprint target does not start"
+[ "$(inroot env GTS9P_TARGET_BACKLIGHT=/none /usr/lib/gts9p-fingerprint-target/gts9p-fingerprint-target 2>&1)" = "this kernel does not darken the picture itself: no fingerprint target" ] || err "the fingerprint target does not run"
+[ ! -e "$new/usr/libexec/galaxy-companion-fingerprint-overlay" ] || err "the old fingerprint overlay is in the image"
 [ ! -e "$new/usr/bin/tuned-gui" ] && [ ! -e "$new/usr/share/applications/tuned-gui.desktop" ] || err "tuned-gui is in the image"
 for f in usr/bin/{qv4l2,qvidcap,vkcube,vkcubepp,lstopo} usr/share/applications/{assistant,designer,linguist,qdbusviewer}.desktop; do
   [ ! -e "$new/$f" ] || err "$f is in the image"

@@ -3,7 +3,7 @@
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=gts9p-device
 pkgver=1.0.982
-pkgrel=27
+pkgrel=28
 pkgdesc="Services, audio, power, GPS and firmware provisioning for the Galaxy Tab S9+ Wi-Fi on Arch"
 arch=('aarch64')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
@@ -299,9 +299,7 @@ UNIT
   # Upstream sets TU_DEBUG=flushall (Vulkan flushes after every draw) for the
   # whole session, because GTK 4 programs showed broken text and switches.
   # Games paid for it as well.  GSK_RENDERER is read by GTK 4 alone, and
-  # upstream found its cairo renderer clean too, so the session gets that.  The
-  # fingerprint overlay, GTK 4 as well, keeps Vulkan with the flushes: the
-  # hardware service starts it.
+  # upstream found its cairo renderer clean too, so the session gets that.
   f=usr/lib/systemd/user-environment-generators/60-gts9p-turnip-flushall
   grep -q '^echo "TU_DEBUG=' "$f" || { echo "$f is not what it was" >&2; return 1; }
   rm "$f"
@@ -313,11 +311,6 @@ UNIT
 grep -qa 'samsung,gts9pwifi' /proc/device-tree/compatible 2>/dev/null || exit 0
 [ -n "${GSK_RENDERER:-}" ] || echo "GSK_RENDERER=cairo"
 SH
-  install -Dm644 /dev/stdin usr/lib/systemd/user/galaxy-companion-hardware.service.d/20-gts9p-gtk4.conf <<'UNIT'
-[Service]
-UnsetEnvironment=GSK_RENDERER
-Environment=TU_DEBUG=flushall
-UNIT
   # Swap on `super` behind zswap, once the owner has given the partition up;
   # and what an installation reads from it, from a copy kept before that.
   install -Dm755 "$srcdir/gts9p-swap" usr/bin/gts9p-swap

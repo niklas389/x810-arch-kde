@@ -7,9 +7,7 @@
 // waits until the compositor reports that frame as shown on the screen, and
 // says so (Presented).  Only then does the driver raise the panel's
 // brightness.  The kernel darkens the rest of the picture in the same frame
-// (fod_kernel_dim, fod_dim_round); without such a kernel this program leaves
-// the target to Galaxy Companion's own overlay, as it does whenever it is
-// not running: the service starts that one when nobody has claimed the target.
+// (fod_kernel_dim, fod_dim_round); without such a kernel there is no target.
 //
 // The window is painted by the processor into shared memory, so no graphics
 // driver takes part in it.
@@ -623,7 +621,7 @@ int main(int argc, char **argv)
     if (!QFile::exists(animations))
         animations = u"/usr/share/gts9p-fingerprint/animations"_s;
     if (readFile(backlight + "/fod_kernel_dim"_L1) != "1" || readFile(backlight + "/fod_dim_round"_L1) != "1") {
-        say(u"this kernel does not darken the picture itself: Galaxy Companion's overlay draws the target"_s);
+        say(u"this kernel does not darken the picture itself: no fingerprint target"_s);
         return 0;
     }
     qputenv("QT_QPA_PLATFORM", "wayland");
@@ -631,7 +629,7 @@ int main(int argc, char **argv)
     app.setApplicationName(u"gts9p-fingerprint-target"_s);
     app.setQuitOnLastWindowClosed(false);
     TargetWindow window;
-    return window.start(animations) ? app.exec() : 0;
+    return window.start(animations) ? app.exec() : 1;
 }
 
 #include "main.moc"

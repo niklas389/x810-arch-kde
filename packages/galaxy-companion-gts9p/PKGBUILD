@@ -3,12 +3,12 @@
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=galaxy-companion-gts9p
 pkgver=1.1.0.166
-pkgrel=27
+pkgrel=28
 pkgdesc="Galaxy Companion: S Pen, battery, dual boot and fingerprint settings for Galaxy tablets"
 arch=('any')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
 license=('custom' 'Apache-2.0')
-depends=('python' 'python-gobject' 'python-dbus' 'python-cairo' 'python-markdown-it-py' 'gtk4' 'gtk4-layer-shell' 'libadwaita' 'polkit' 'util-linux' 'dconf')
+depends=('python' 'python-gobject' 'python-dbus' 'python-cairo' 'python-markdown-it-py' 'gtk4' 'libadwaita' 'polkit' 'util-linux' 'dconf')
 makedepends=('python')
 provides=('galaxy-companion')
 conflicts=('galaxy-companion')
@@ -16,13 +16,8 @@ options=('!strip' '!debug' '!zipman')
 _base=https://github.com/kat1ewolf/gts9p-fedora-packages/releases/download/fedora-45-aarch64
 install=galaxy-companion-gts9p.install
 source=("$_base/galaxy-companion-1.1.0-166.gitebfd48b.fc45.noarch.rpm"
-        'fingerprint-overlay-plasma.patch'
-        'fingerprint-overlay-rotation.patch'
         'power-menu.patch'
-        'gts9p_lottie.py'
-        'lottie2svg.py'
         'aosp-NOTICE'
-        'aosp-udfps_lockscreen_fp.json'
         'aosp-fingerprint_dialogue_fingerprint_to_unlock_lottie.json'
         'aosp-fingerprint_dialogue_fingerprint_to_success_lottie.json'
         'aosp-fingerprint_dialogue_fingerprint_to_error_lottie.json'
@@ -31,11 +26,6 @@ noextract=('galaxy-companion-1.1.0-166.gitebfd48b.fc45.noarch.rpm')
 sha256sums=('b98cbe0ed3c913710f8f63ca634fa7c4025be9e61ae61296a9c0b87e9a921d68'
             'SKIP'
             'SKIP'
-            'SKIP'
-            'SKIP'
-            'SKIP'
-            'SKIP'
-            'ee7f3aff59ff1b65ecc40bf62d056ac8431025de40a66d10dcc682857e5ea7ef'
             '7a8d4808d91760257d5d49be73d9351b1af61aeeea2c5f6e6dd8e09134634e56'
             '6eed771efa91da28be8a216f8357fd49fa21fe4af2220dc3188a67f632e4931d'
             'd84f87bb21269728672621bacc26d53fe0f86c300a44afd05f4fd048276314b5'
@@ -47,14 +37,12 @@ package() {
   # Fedora is lib64; Arch Linux ARM has only /usr/lib
   if [ -d "$pkgdir/usr/lib64" ]; then cp -a "$pkgdir/usr/lib64/." "$pkgdir/usr/lib/"; rm -r "$pkgdir/usr/lib64"; fi
   rm -rf "$pkgdir/usr/lib/.build-id"
-  # The fingerprint target under Plasma: nothing of it is animated by KWin
-  # (mapped empty, never unmapped while it shows something), it also shows
-  # above the lock screen (kde_lockscreen_overlay_v1), and darken the
-  # rest of the screen only by as much as
-  # the panel gets brighter, as One UI does, instead of painting it black.
-  patch -d "$pkgdir" -Np1 < "$srcdir/fingerprint-overlay-plasma.patch"
-  # The target follows the screen's rotation on Plasma too.
-  patch -d "$pkgdir" -Np1 < "$srcdir/fingerprint-overlay-rotation.patch"
+  # Upstream's GTK fingerprint target and its helper: gts9p-fingerprint-target
+  # draws it.  The hardware service starts a target of its own only where that
+  # program exists.
+  rm "$pkgdir/usr/libexec/galaxy-companion-fingerprint-overlay" \
+    "$pkgdir/usr/lib/galaxy-companion/galaxy_companion/fingerprint_overlay.py"
+  ! grep -rIlE 'import fingerprint_overlay|from .*fingerprint_overlay' "$pkgdir/usr/lib/galaxy-companion" "$pkgdir/usr/libexec"
   # An action that shows Plasma's shut down / restart screen, and holding the
   # power button does that unless the owner chose something else.
   patch -d "$pkgdir" -Np1 < "$srcdir/power-menu.patch"
@@ -62,39 +50,23 @@ package() {
 [io.github.agcarbajo.GalaxyCompanion]
 button-power-hold='power-menu'
 OVERRIDE
-  # Draws Android's animated symbols.
-  install -m644 "$srcdir/gts9p_lottie.py" "$pkgdir/usr/lib/galaxy-companion/galaxy_companion/"
-  # The symbols themselves: the fingerprint of Android's lock screen as the
-  # target, and its four animations for what a read came to.  From the
-  # Android Open Source Project (aosp-NOTICE), not from any firmware.  Files
-  # of the same names in /etc still come first.
+  # Android's symbols for the fingerprint target (gts9p-fingerprint-target):
+  # four animations for what a read came to; the first begins with the still
+  # fingerprint.  From the Android Open Source Project (aosp-NOTICE), not from
+  # any firmware.  A directory /etc/gts9p-fingerprint-animations comes first.
   local s=$pkgdir/usr/share/gts9p-fingerprint n
   install -d "$s/animations"
-  python3 -I "$srcdir/lottie2svg.py" "$srcdir/aosp-udfps_lockscreen_fp.json" "$s/target.svg"
-  chmod 644 "$s/target.svg"
-  grep -q '<path d=' "$s/target.svg"
   for n in to-unlock:fingerprint_to_unlock to-success:fingerprint_to_success \
            to-error:fingerprint_to_error from-error:error_to_fingerprint; do
     install -m644 "$srcdir/aosp-fingerprint_dialogue_${n#*:}_lottie.json" "$s/animations/${n%%:*}.json"
   done
   install -Dm644 "$srcdir/aosp-NOTICE" "$pkgdir/usr/share/licenses/$pkgname/NOTICE.fingerprint-symbols"
-  local o=$pkgdir/usr/libexec/galaxy-companion-fingerprint-overlay
-  sed -i -e 's|^TARGET_ICON = "/etc/gts9p-fingerprint-target.svg"$|TARGET_ICON = next((p for p in ("/etc/gts9p-fingerprint-target.svg", "/usr/share/gts9p-fingerprint/target.svg") if os.path.exists(p)), "")|' \
-         -e 's|^ANIMATIONS = "/etc/gts9p-fingerprint-animations"$|ANIMATIONS = next((p for p in ("/etc/gts9p-fingerprint-animations", "/usr/share/gts9p-fingerprint/animations") if os.path.isdir(p)), "")|' "$o"
-  grep -q '^TARGET_ICON = next(.*"/usr/share/gts9p-fingerprint/target.svg"' "$o"
-  grep -q '^ANIMATIONS = next(.*"/usr/share/gts9p-fingerprint/animations"' "$o"
-  python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$o"
-  # Fedora's library directory: Arch has /usr/lib only.  With the wrong path
-  # the fingerprint target preloads nothing and finds "no layer-shell".
-  sed -i 's|/usr/lib64/libgtk4-layer-shell.so.0|/usr/lib/libgtk4-layer-shell.so.0|' \
-    "$pkgdir/usr/libexec/galaxy-companion-fingerprint-overlay"
-  grep -q '"/usr/lib/libgtk4-layer-shell.so.0"' "$pkgdir/usr/libexec/galaxy-companion-fingerprint-overlay"
   ! grep -rIl '/usr/lib64/' "$pkgdir/usr/libexec" "$pkgdir/usr/lib/galaxy-companion"
   # On GNOME the shell extension starts the hardware service.  On Plasma
   # nothing did until Galaxy Companion was opened once, so after a start the
   # lock screen had no fingerprint target and the button actions were off.
   # Start it with the graphical session (after Plasma has handed its
-  # environment to systemd: the overlay it starts needs WAYLAND_DISPLAY).
+  # environment to systemd).
   install -d "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
   ln -s ../galaxy-companion-hardware.service \
     "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/galaxy-companion-hardware.service"
@@ -118,10 +90,6 @@ UNIT
   local api="$pkgdir/usr/lib/galaxy-companion/galaxy_companion/api.py"
   [ "$(grep -c '^            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)$' "$api")" = 1 ]
   sed -i 's/^            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)$/            bus = self._system_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)/' "$api"
-  # A new overlay at most every two seconds, not ten: one that had just ended
-  # made the target late by up to that long.
-  [ "$(grep -c '^    RETRY_US = 10_000_000$' "$api")" = 1 ]
-  sed -i 's/^    RETRY_US = 10_000_000$/    RETRY_US = 2_000_000/' "$api"
   grep -q 'self._system_bus = Gio.bus_get_sync' "$api"
   find "$pkgdir" -name __pycache__ -type d -prune -exec rm -rf {} +
   # Fedora/Debian updaters do not apply; gnome-mimeapps is GNOME's.

@@ -10,4 +10,5 @@ polkit-kde-agent xdg-desktop-portal-kde kde-gtk-config breeze-gtk tuned-ppd
 konsole dolphin ark spectacle gwenview okular plasma-camera firefox
 # This project
 linux-gts9p gts9p-device galaxy-companion-gts9p galaxy-companion-kde gts9p-screen-corners
+gts9p-fingerprint-target
 gts9p-display-calibration gts9p-battery-health gts9p-pen-cursor

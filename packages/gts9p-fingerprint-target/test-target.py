@@ -128,7 +128,7 @@ if len(sys.argv) > 1 and sys.argv[1] == "--inside":
     (backlight / "fod_dim_round").write_text("0\n")
     env = {**os.environ, "GTS9P_TARGET_BACKLIGHT": str(backlight), "GTS9P_TARGET_ANIMATIONS": animations}
     done = subprocess.run([program], env=env, capture_output=True, text=True, timeout=10)
-    check("leaves without a kernel that darkens", done.returncode == 0 and "overlay draws" in done.stderr)
+    check("leaves without a kernel that darkens", done.returncode == 0 and "no fingerprint target" in done.stderr)
     (backlight / "fod_dim_round").write_text("1\n")
 
     wait(2)

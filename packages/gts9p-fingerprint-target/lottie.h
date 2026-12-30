@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // A small renderer for the vector animations (Lottie files) Android draws its
-// fingerprint symbols with; the same subset as gts9p_lottie.py: shape layers
+// fingerprint symbols with; a subset: shape layers
 // with groups, paths, rounded rectangles, fills, strokes, trims, transforms.
 #pragma once
 #include <QJsonArray>

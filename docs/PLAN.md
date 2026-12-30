@@ -237,23 +237,16 @@ start only, on the tablet.
       rewrite) is shown as a command for a terminal. Being built.
 - [ ] Encryption progress and long waits in the prompt's own look, dim and
       moving (OLED).
-- [x] `super` is swap behind zswap (2026-12-30, log). Left: the game
-      again; the start by itself; a copy of `device/super-kept/` and of
+- [x] `super` is swap behind zswap (2026-12-30, log). Left: a copy of `device/super-kept/` and of
       the partition's image off the laptop; a whole installation from a
       ZIP with the kept copy.
 - [ ] Games (log, 2026-12-30: the processor is the limit). Keeping the main
       thread on the fastest core made one game a quarter faster; no
       launcher for it unless a second game shows the same (the owner).
       ntsync comes with kernel r65: seen in use by Proton or not?
-- [ ] GTK 4 draws with cairo since gts9p-device -27: look at the
-      fingerprint target on the lock screen and at a Steam dialog.
-- [ ] The fingerprint target as a Qt program (the owner's idea,
-      2026-12-30): built and tested off the tablet, `gts9p-fingerprint-target`
-      0.1.0-1, installed switched off. Left: the owner's yes to install it;
-      a finger on the lock screen, at a Steam dialog and in both upright
-      positions; the light's timing against the old one. Then it goes into
-      `rootfs/packages.txt`, switched on, and `20-gts9p-gtk4.conf` of
-      gts9p-device can go once the GTK one is no longer the fallback.
+- [x] GTK 4 draws with cairo since gts9p-device -27; the fingerprint target
+      is a Qt program (gts9p-fingerprint-target), the GTK one is removed
+      (2026-12-30, log).
 - [ ] Try Mesa's commit 8a494f248a70 (flushes lost between command buffers;
       its message is not in the release notes up to 26.3.3) against the
       broken blocks of GTK 4, with the scrolling list of switches.
