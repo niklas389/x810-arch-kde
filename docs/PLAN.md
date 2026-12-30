@@ -85,13 +85,24 @@ Stage 5 of [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md), with the root still plain.
 
 Gaps found in the review of 2026-12-29.
 
-- [ ] A way back that does not lie inside the encrypted volume. The earlier
+- [x] A way back that does not lie inside the encrypted volume. The earlier
       boot images are in `/var/lib/gts9p-kernel/previous`, out of reach when an
-      early boot fails. Write down and rehearse the restore from the laptop
-      through TWRP.
-- [ ] Off-tablet backup of the LUKS header, after every change of its slots.
-- [ ] Nothing creates the request `/var/lib/gts9p-arch/encrypt-root`: a command
-      or a button in the Companion.
+      early boot fails. `tools/twrp/restore-boot-set.sh` puts the boot set
+      of a kernel package back from the laptop, with the tablet in
+      recovery; written down in [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md),
+      tested with a stand-in for adb (`tools/twrp/test-restore.sh`).
+- [ ] The same rehearsed on the tablet: `compare` in recovery (writes
+      nothing), then `rewrite` of one partition with what it holds. Needs
+      the owner's yes for the start into recovery and for the write.
+- [x] A copy of the LUKS header: `gts9p-encryption header-backup FILE`
+      (seen on the tablet with the test volume), and `status` says when the
+      header has changed since the last one.
+- [ ] Off the tablet with it after every change of the slots; each step of
+      section 4 says so.
+- [x] The requests come from a command, `gts9p-encryption encrypt` and
+      `pin` (linux-gts9p -42). `encrypt` wants the partition's name typed
+      at a terminal: that is the owner's yes, and nothing else creates the
+      request. No button in the Companion yet.
 - [x] The notice "up to 40 minutes" is from before the storage fix: a 4 GiB
       file on the tablet took 18 s, 17 minutes for the partition at that
       rate; the notice says about 20.

@@ -11,18 +11,19 @@
 # (kat1ewolf/fedora-galaxy-tab-s9-plus, packaging/gts9p-kernel, MIT).
 pkgname=linux-gts9p
 pkgver=7.4.0
-pkgrel=41
+pkgrel=42
 pkgdesc="Mainline kernel, modules and Android boot set for the Galaxy Tab S9+ Wi-Fi (SM-X810)"
 arch=('aarch64')
 url='https://github.com/niklas389/x810-arch-kde'
 license=('GPL-2.0-only')
-depends=('coreutils' 'util-linux' 'systemd' 'kmod')
+depends=('coreutils' 'util-linux' 'systemd' 'kmod' 'cryptsetup')
+makedepends=('cryptsetup')
 provides=('linux' 'WIREGUARD-MODULE')
 conflicts=('linux-aarch64')
 options=('!strip' '!debug' '!zipman')
 install=linux-gts9p.install
-source=('gts9p-kernel-install')
-sha256sums=('SKIP')
+source=('gts9p-kernel-install' 'gts9p-encryption' 'test-encryption')
+sha256sums=('SKIP' 'SKIP' 'SKIP')
 _repo=${X810_REPO:-/x810}
 _bundle=${X810_KERNEL_BUNDLE:-$_repo/work/kernel-series}
 _kver=$pkgver-x810
@@ -46,6 +47,11 @@ package() {
   rm -f "$pkgdir/usr/lib/modules/$_kver/build" "$pkgdir/usr/lib/modules/$_kver/source"
   install -Dm644 "$_bundle/config" "$pkgdir/usr/lib/modules/$_kver/config"
   install -Dm755 "$srcdir/gts9p-kernel-install" "$pkgdir/usr/libexec/gts9p-kernel-install"
+  # The command for the encrypted root (docs/ENCRYPTION-PLAN.md): what it
+  # says, asks for and refuses, against volumes in files.  Here and not in
+  # check(): this repository's builder runs makepkg --nocheck.
+  bash "$srcdir/test-encryption" "$srcdir/gts9p-encryption"
+  install -Dm755 "$srcdir/gts9p-encryption" "$pkgdir/usr/bin/gts9p-encryption"
   install -Dm644 /dev/stdin "$pkgdir/usr/lib/modprobe.d/gts9p-arch-k250a.conf" <<'EOC'
 # The K250A bus belongs to TrustZone on One UI 8/9 firmware: never load its driver.
 blacklist snvm

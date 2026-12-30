@@ -134,6 +134,33 @@ Screens that can last (pad without touch, waits, encrypting) must not burn in:
 dim from the start, panel off after a short time without touch, small text that
 moves, no light backgrounds.
 
+**The running system's side** is the command `gts9p-encryption` (in
+linux-gts9p, run as root): `status` (encrypted or not, key slots, recovery
+key, PIN, what is asked for at the next start, whether the header has
+changed since its last copy), `encrypt` and `pin` (leave the request for the
+next start; `encrypt` only after the partition's name is typed at a
+terminal, `pin` only with a recovery key on the volume), `cancel`, and
+`header-backup FILE`. A copy of the header opens the volume for every key
+that was valid when it was made: it is kept off the tablet like a key, and
+an older one is destroyed once a passphrase in it has been given up.
+
+**The way back** when a start fails before the root is open (a boot set
+that does not start, an early boot that hangs): the boot set of a kernel
+package that is known to start, written from the laptop with the tablet in
+recovery. The root is not touched and no passphrase is needed.
+
+    # tablet: hold Volume Up + Power until recovery shows; connect USB
+    tools/twrp/restore-boot-set.sh compare work/out/linux-gts9p-VERSION-aarch64.pkg.tar.zst
+    tools/twrp/restore-boot-set.sh write   work/out/linux-gts9p-VERSION-aarch64.pkg.tar.zst
+
+`compare` writes nothing. `write` names the partitions that differ (of
+`boot`, `init_boot`, `vendor_boot`, `dtbo`; no other is ever written), wants
+them typed, copies what they hold to the laptop first, and reads each back
+after writing. Not seen on the tablet yet. What it cannot mend: a damaged
+LUKS header (that is the header's copy, put back from recovery or a start
+with `cryptsetup luksHeaderRestore`) and a lost passphrase (the recovery
+key).
+
 **6. Setting it up and release.** The order is in section 4 of
 [PLAN.md](PLAN.md). Then PIN change and lockout help in the Companion, and a new
 install ZIP.

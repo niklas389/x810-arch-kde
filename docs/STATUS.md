@@ -15,13 +15,15 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   `vbmeta` has verification disabled. `recovery` is TWRP 3.7.1 with our
   device-tree fix.
 - Installed: release image of 2026-12-28 with updates by pacman since.
-  Kernel r60 (linux-gts9p 7.4.0-41: r57, the storage link at gear 5, plus
+  Kernel r60 (linux-gts9p 7.4.0-42: r57, the storage link at gear 5, plus
   the panel's own 60 Hz drive in the 60 and 30 Hz modes, and switches and
   test files for the display's idle power that change nothing by default;
   the command line without `pd_ignore_unused` and
   `regulator_ignore_unused`) since 2026-12-30 00:17; the early boot of
   -41 (gts9p-early-boot -14: the root by its partition, the Weaver tool,
-  and the boot PIN's whole way) since 02:36.
+  and the boot PIN's whole way) since 02:36. -42 has the same boot set and
+  adds the command `gts9p-encryption` (how things stand, the requests for
+  the next start, a copy of the LUKS header).
 - **The root file system is not encrypted yet.**
 - Permission: since 2026-12-29 the owner treats this installation as a test
   system. `boot`, `vendor_boot` and `init_boot` may be written as tests need;
@@ -56,6 +58,14 @@ installation has the same packages. What was not looked at again since is under
 
 ## Known faults and limits
 
+- At the login screen with the display switched off and the tablet awake
+  (as my remote checks leave it), the first press of the power key shows
+  the picture for a moment and sends the tablet to sleep; the second press
+  wakes it with the picture (owner, 2026-12-30 02:57; the log shows the
+  press taken as logind's "suspend"). In a session Plasma takes the key;
+  at the login screen nothing looks at the display's state first. Not
+  fixed. A touch on the screen should wake the picture without a sleep
+  (not tried).
 - Waking at the login screen: the first press of the power key woke the
   tablet but the display stayed dark, the second press sent it to sleep again
   (seen by the owner). Cause found: the greeter's compositor switches its

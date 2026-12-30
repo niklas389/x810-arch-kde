@@ -91,6 +91,11 @@ x86-64 builder system and packaged afterwards; makepkg does not compile it.
   on Linux 7.2.9 (the kernel of upstream's release 931), kept as the known
   good fallback in `work/kernel-own`.
 
+`packages/linux-gts9p/test-encryption` runs at every build of the package:
+the command `gts9p-encryption` against LUKS volumes in files.
+`tools/twrp/test-restore.sh` runs `tools/twrp/restore-boot-set.sh` (the boot
+set put back through recovery) against a stand-in for adb.
+
 ## The early boot in a virtual machine
 
     X810_BUILDER=$PWD/work/kbuilder tools/rootless-builder.sh \

@@ -1,0 +1,98 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# gts9p-encryption against volumes in files: what it says, what it asks for
+# and what it refuses.  Needs cryptsetup; no root, no tablet.
+#   test-encryption GTS9P_ENCRYPTION
+set -u
+tool=$(realpath "${1:?GTS9P_ENCRYPTION}")
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+bad=0
+export GTS9P_STATE=$t/state GTS9P_ROOT_PART=$t/part GTS9P_MOUNTED_ROOT=$t/part
+mkdir "$t/state"
+
+#   run INPUT ARGUMENT...   -> $out, $rc
+run() {
+	local input=$1
+	shift
+	out=$(printf '%s\n' "$input" | "$tool" "$@" 2>&1)
+	rc=$?
+}
+#   want WHAT STATUS TEXT...
+want() {
+	local what=$1 status=$2 text
+	shift 2
+	[ "$rc" = "$status" ] || { echo "FAIL $what: status $rc, expected $status: $out" >&2; bad=1; }
+	for text in "$@"; do
+		case "$out" in
+			*"$text"*) ;;
+			*) echo "FAIL $what: no '$text' in: $out" >&2; bad=1 ;;
+		esac
+	done
+}
+gone() {
+	[ ! -e "$t/state/$1" ] || { echo "FAIL $2: $1 is there" >&2; bad=1; }
+}
+there() {
+	[ -e "$t/state/$1" ] || { echo "FAIL $2: $1 is not there" >&2; bad=1; }
+}
+
+run "" status;                want "no partition" 1 "there is no partition linuxroot"
+run "" bogus;                 want "usage" 2 "gts9p-encryption status"
+
+# A plain root.
+truncate -s 32M "$t/part"
+run "" status;                want "plain: status" 0 "is not encrypted"
+run "" pin;                   want "plain: pin" 1 "is not encrypted"; gone set-boot-pin "plain: pin"
+run "" header-backup "$t/h";  want "plain: header" 1 "it has no header"
+run "no" encrypt;             want "plain: encrypt, declined" 1 "not asked for"; gone encrypt-root "declined"
+run "" encrypt;               want "plain: encrypt, no answer" 1 "not asked for"; gone encrypt-root "no answer"
+run "LINUXROOT" encrypt;      want "plain: encrypt, another spelling" 1 "not asked for"; gone encrypt-root "spelling"
+GTS9P_MOUNTED_ROOT=$t/other run "linuxroot" encrypt
+want "plain: encrypt from another root" 1 "does not run from linuxroot"; gone encrypt-root "another root"
+run "linuxroot" encrypt;      want "plain: encrypt" 0 "Asked for"; there encrypt-root "encrypt"
+run "" status;                want "plain: status, asked" 0 "is not encrypted" "Asked for at the next start: encrypting"
+run "" cancel;                want "cancel" 0 "Taken back: encrypting"; gone encrypt-root "cancel"
+run "" cancel;                want "cancel, nothing" 0 "Nothing was asked for"
+chmod 555 "$t/state"
+if [ "$(id -u)" != 0 ]; then
+	run "linuxroot" encrypt;  want "no write access" 1 "run this as root"
+fi
+chmod 755 "$t/state"
+
+# An encrypted one, first without a recovery key.
+printf %s 'a passphrase' | cryptsetup luksFormat --batch-mode --type luks2 --key-file=- \
+	--pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$t/part" || { echo "luksFormat failed" >&2; exit 1; }
+run "" status
+want "luks: status" 0 "is encrypted; 1 key slots" "Recovery key: NONE" "Boot PIN: none" "Header backup: none"
+run "linuxroot" encrypt;      want "luks: encrypt" 1 "encrypted already"; gone encrypt-root "luks: encrypt"
+run "" pin;                   want "luks: pin without a recovery key" 1 "no recovery key yet"; gone set-boot-pin "no recovery key"
+
+# With one, as systemd-cryptenroll marks it.
+printf %s 'a recovery key' > "$t/new"
+printf %s 'a passphrase' | cryptsetup luksAddKey --batch-mode --key-file=- \
+	--pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$t/part" "$t/new"
+printf '{"type":"systemd-recovery","keyslots":["1"]}' > "$t/token"
+cryptsetup token import --json-file "$t/token" "$t/part"
+run "" status;                want "recovery: status" 0 "2 key slots" "Recovery key: there is one" "Boot PIN: none"
+run "" pin;                   want "recovery: pin" 0 "Asked for" "asks for a PIN, twice"; there set-boot-pin "pin"
+echo set > "$t/state/set-boot-pin.result"
+run "" status;                want "recovery: status, asked" 0 "Asked for at the next start: a boot PIN"
+run "" cancel;                want "cancel a PIN" 0 "Taken back: a PIN"; gone set-boot-pin "cancel a PIN"
+
+# The header's backup, and a change after it.
+run "" header-backup "$t/header"
+want "header backup" 0 "copied to $t/header" "SHA-256" "Keep it like a key"
+[ "$(stat -c %a "$t/header" 2>/dev/null)" = 600 ] || { echo "FAIL header backup: mode" >&2; bad=1; }
+cryptsetup isLuks "$t/header" || { echo "FAIL header backup: not a LUKS header" >&2; bad=1; }
+run "" header-backup "$t/header"; want "header backup, again" 1 "exists already"
+run "" status;                want "status after the backup" 0 "the last one is of the header as it is now"
+printf '{"type":"gts9p-weaver","keyslots":["1"],"slot":15,"salt":"00112233445566778899aabbccddeeff","t":4,"m":18,"p":4}' > "$t/token"
+cryptsetup token import --json-file "$t/token" "$t/part"
+run "" status
+want "status with a PIN" 0 "Boot PIN: set" "the header has changed since the last one" "The last request for a PIN: set."
+run "" pin;                   want "pin, another" 0 "asks for the new PIN, twice"
+run "" cancel
+
+[ $bad = 0 ] && echo "test-encryption: gts9p-encryption says, asks and refuses as described"
+exit $bad
