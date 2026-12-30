@@ -64,8 +64,9 @@ Not seen: see "Open checks" in [STATUS.md](STATUS.md).
 
 **2. Tablet: read-only questions to the element.** Done.
 
-**3. Encrypted root with a passphrase at boot, no secure element.** Built; the
-root partition is not encrypted yet.
+**3. Encrypted root with a passphrase at boot, no secure element.** Done on
+the tablet on 2026-12-30: the root partition is a LUKS2 volume, opened at the
+start by the passphrase.
 - `packages/gts9p-early-boot`: `init` and busybox in `init_boot`; `cryptsetup`,
   the on-screen keyboard (`packages/unl0kr`), udev and the ext4 tools in
   `vendor_boot`'s ramdisk. No helper partition is used.

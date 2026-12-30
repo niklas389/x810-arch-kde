@@ -134,9 +134,10 @@ start only, on the tablet.
 
 ## 4. Encrypt, then the PIN
 
-1. Encrypt in place with a temporary passphrase.
+1. Encrypt in place with a temporary passphrase. **Done 2026-12-30** (the
+   second request; the first was refused by the check, see the log).
 2. The owner runs `systemd-cryptenroll --recovery-key` personally and writes the
-   key down.
+   key down. **Done 2026-12-30** (key slot 1).
 3. Cold start with the recovery key alone.
 4. Remove the temporary passphrase **by its slot number**. `--wipe-slot=password`
    also removes other plain slots (seen on the laptop).

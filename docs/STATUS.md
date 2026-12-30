@@ -24,13 +24,14 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   the boot PIN's whole way, the clock set before the root is written)
   since 13:32. Since -42 the package also has the command `gts9p-encryption` (how things stand, the requests for
   the next start, a copy of the LUKS header, the PIN taken off).
-- **The root file system is not encrypted yet.** The owner's first request
-  (2026-12-30 03:49) was refused by the check before encrypting; nothing
-  was changed. Cause and fix below ("The first try to encrypt"); the fix
-  (gts9p-early-boot -15, linux-gts9p -44) is on the tablet since 13:32:
-  the clock is set at the start (seen), and a read-only check of the root
-  finds nothing of that kind. The check before encrypting itself has not
-  run there again: that is the second try.
+- **The root file system is encrypted** (2026-12-30 13:40 to 13:56): a
+  LUKS2 volume on `linuxroot`, made in place by the early boot at the
+  owner's request (223 GiB in 16.3 minutes), aes-xts with 4096-byte
+  sectors, discards allowed. Key slot 0 is the temporary passphrase
+  (argon2id, 1 GiB), slot 1 the owner's recovery key. No boot PIN yet, no
+  copy of the header yet. Still to do, in order: a cold start with the
+  recovery key, the PIN, the temporary passphrase removed (slot 0), the
+  header's copy off the tablet (section 4 of [PLAN.md](PLAN.md)).
 - Permission: since 2026-12-29 the owner treats this installation as a test
   system. `boot`, `vendor_boot` and `init_boot` may be written as tests need;
   every other partition write is asked for. The irreversible HwVault lock is
@@ -50,7 +51,7 @@ installation has the same packages. What was not looked at again since is under
 |---|---|
 | Desktop | Plasma 6.8 on Wayland, Adreno 740, 120/60/30/24/10 Hz, touch, S Pen with button and hover circle, rounded corners |
 | Boot | The bootloader's picture stays until the splash; 1.7 s kernel, 17.8 s userspace. Password at the first login, finger afterwards |
-| Early boot | Ours: on-screen keyboard and `cryptsetup` before the root file system, tested on the tablet with a LUKS volume in a file, also opened by a PIN through the secure element and a PIN set for it; an encrypted root and encrypting in place only in a virtual machine |
+| Early boot | Ours: on-screen keyboard and `cryptsetup` before the root file system; the root partition encrypted in place by it and opened at the start (2026-12-30); a LUKS volume in a file opened by a PIN through the secure element and a PIN set for it. The root's own PIN, the recovery key at a start and an interrupted encryption: virtual machine only |
 | Wi-Fi, Bluetooth | Work. In sleep Wi-Fi is off, or stays connected if chosen (15 of 15 sleeps on r40) |
 | Sleep | s2idle, the SoC reaches its deepest state; drain about 0.85 % per hour with Wi-Fi off, cause of the rest unknown |
 | Sound | Speakers with Samsung's tuning, microphones, back after a restart of the audio DSP. The exact port of Samsung's processing is installed but not heard yet |
@@ -149,6 +150,27 @@ write and read; several reads in one session; the count of failures across
 a restart.
 
 ## Storage speed, to compare after encrypting
+
+**Encrypted, a first reading** (2026-12-30 14:15, kernel r60, in the owner's
+session and on the charger, so not the baseline's conditions; the same
+script, median of three):
+
+| | not pinned | on cores 3-6 | on cores 0-2 |
+|---|---|---|---|
+| Sequential write, 1 MiB | 409 MB/s (8.9 %) | 363 MB/s (8.0 %) | 353 MB/s (9.2 %) |
+| Sequential read, 1 MiB | 1074 MB/s (13.1 %) | 1112 MB/s (13.0 %) | 505 MB/s (11.6 %) |
+| Random read 4 KiB, depth 1 | 8666 /s (4.7 %) | 8708 /s (4.5 %) | 5513 /s (6.1 %) |
+| Random write 4 KiB, synced | 5818 /s (3.7 %) | 5898 /s (3.3 %) | 3933 /s (4.5 %) |
+| Random read 4 KiB, 4 threads | 36209 /s (14.8 %) | 35630 /s (14.9 %) | 20605 /s (19.1 %) |
+
+Against the baseline below: sequential writes a fifth, sequential reads
+half, small reads two thirds, small synced writes nine tenths. The kernel
+encrypts with the processor's AES instructions (`xts-aes-ce`); the volume is
+opened with dm-crypt's default queues. Not tried yet: opening without the
+read and write queues (`--perf-no_read_workqueue`,
+`--perf-no_write_workqueue`), which needs a key and so the owner.
+
+**The baseline, not encrypted:**
 
 Root file system not encrypted, kernel r57 (linux-gts9p 7.4.0-31, the link at
 HS gear 5 under load), scheduler `none`, on battery, at the login screen,
