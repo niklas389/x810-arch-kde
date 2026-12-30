@@ -16,6 +16,9 @@ partition by partition (docs/SAFETY.md).
 | `super` (10.9 GB) | firmware, the fingerprint runtime, Samsung's speaker table | first boot of an installation |
 | saved Android `vendor_boot` | the display calibration | once |
 
+(Since 2026-12-30 `super` is swap, and an installation reads the kept
+copy, `/var/lib/gts9p-super`: docs/BUILDING.md.)
+
 So the first install after Android still reads `super`. Everything else it
 gives up is `userdata` (112 GB), which holds nothing Linux uses.
 

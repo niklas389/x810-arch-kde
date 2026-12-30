@@ -8,8 +8,7 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
 
 - Linux is the only system. Android was removed on 2026-12-28; `userdata` is
   256 MiB, `linuxroot` 223.7 GiB ([REMOVE-ANDROID.md](REMOVE-ANDROID.md)).
-  `super` (10.9 GB) still holds One UI 9's vendor files, which the first start
-  of an installation reads.
+  `super` (10.9 GiB) is swap since 2026-12-30.
 - Bootloader: One UI 7's `abl` (`X810XXS5CYG1`), unlocked, never to be
   replaced or locked ([SAFETY.md](SAFETY.md), [BOOTLOADER.md](BOOTLOADER.md)).
   `vbmeta` has verification disabled. `recovery` holds OrangeFox R12 with
@@ -34,23 +33,22 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   also has the command `gts9p-encryption` (how things stand, the requests
   for the next start, a copy of the LUKS header; since -43 the PIN taken
   off).
-- Running since 2026-12-30 20:56: linux-gts9p 7.4.0-49 (kernel
-  r63: kexec and the crash-dump kernel off; early boot -21: number pad,
-  black prompt that names no kind of key, brightness stepped by the
-  volume-down key, power off when nobody answers, the security review's
-  fixes) and galaxy-companion-kde 0.4.5 (an Encryption page). Seen of
-  the early boot at that start: the prompt with a passphrase, a new PIN
-  set after a wait of the secure element that the tool served itself.
-  The Companion's page the owner has seen (0.4.6 since has a product's
-  wording). Not seen yet: the number pad taking the PIN, the power-off. -21 left its reader of the brightness key running
-  in the system; -22 stops it (virtual machine). Installed and **not
-  started yet**: linux-gts9p 7.4.0-51 with early boot -22 and kernel r64
-  (multi-generation LRU, zswap).
-- **Swap**: compressed in memory (zram, 5.4 GiB). gts9p-device
-  1.0.982-26 is installed with `gts9p-swap`, which will put it on
-  `super` behind zswap once that partition is marked for it (virtual
-  machine; on the tablet it leaves the unmarked partition alone). What an
-  installation reads from `super` is kept in `/var/lib/gts9p-super`.
+- Running since 2026-12-30 22:25: linux-gts9p 7.4.0-51 (kernel r64: the
+  multi-generation LRU and zswap; kexec and the crash-dump kernel off),
+  early boot -22 (black prompt that names no kind of key, number pad,
+  brightness stepped by the volume-down key, power off when nobody
+  answers), gts9p-device 1.0.982-26, galaxy-companion-kde 0.4.6. Seen at
+  that start: the number pad took the PIN (the owner; it could be a
+  little smaller), the volume opened through the engine, nothing of the
+  early boot left running, 0 failed units. Not seen yet: the brightness
+  steps and the power-off.
+- **Swap: memory, then zswap, then `super`** (since 2026-12-30, seen):
+  10.9 GiB, a new random key at every start, encrypted by the storage
+  controller; zram is off then. `gts9p-swap status`. `super` holds no
+  Android any more; what an installation reads from it is in
+  `/var/lib/gts9p-super` and `device/super-kept/`, the whole partition in
+  `device/before-android-removal-2026-12-25/`. Not seen yet: it coming up
+  by itself at a start; the game that ran out of memory.
 - **The root file system is encrypted, and the storage controller
   encrypts it** (2026-12-30): a LUKS2 volume on `linuxroot`, made in
   place by the early boot at the owner's request (13:40 to 13:56, 223 GiB

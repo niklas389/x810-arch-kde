@@ -237,14 +237,11 @@ start only, on the tablet.
       rewrite) is shown as a command for a terminal. Being built.
 - [ ] Encryption progress and long waits in the prompt's own look, dim and
       moving (OLED).
-- [ ] `super` becomes swap: memory, then zswap, then the partition with a
-      fresh key at each start (the owner, 2026-12-30). Done: the service
-      (`gts9p-swap`), zswap and the multi-generation LRU in kernel r64,
-      the copy of what an installation reads from `super`, the readers
-      shown to make the same from it. Left: the owner's yes to erase
-      `super` by name, then the game again; a copy of
-      `device/super-kept/` off the laptop; a whole installation from a
-      ZIP with it.
+- [x] `super` is swap behind zswap (2026-12-30, log). Left: the game
+      again; the start by itself; a copy of `device/super-kept/` and of
+      the partition's image off the laptop; a whole installation from a
+      ZIP with the kept copy.
+- [ ] The number pad at the start a little smaller (the owner; not urgent).
 - [ ] `systemd-oomd` stays out for now (the owner, 2026-12-30).
 - [ ] Heat: the CPU zones have no cooling device, only the hardware's
       limiter (it works: 88 to 89 degrees under full CPU load). A long
