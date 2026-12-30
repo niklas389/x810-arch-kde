@@ -171,24 +171,26 @@ a restart.
 
 ## Storage speed
 
-**Encrypted, through the storage controller's engine** (2026-12-30 16:40,
-linux-gts9p 7.4.0-46, kernel r62; the root rewritten with 512-byte sectors
-by the owner and its free space trimmed; in the owner's session and on the
-charger, so not the baseline's conditions; the same script, median of
+**Encrypted, through the storage controller's engine** (2026-12-30 17:08
+to 17:13, linux-gts9p 7.4.0-47, kernel r62; the root with 512-byte
+sectors, its free space trimmed; under the baseline's conditions: at the
+login screen, on battery, scheduler `none`; the same script, median of
 three, in brackets the share of all processors that was busy):
 
 | | not pinned | on cores 3-6 | on cores 0-2 |
 |---|---|---|---|
-| Sequential write, 1 MiB | 1516 MB/s (7.6 %) | 1673 MB/s (7.3 %) | 1170 MB/s (9.2 %) |
-| Sequential read, 1 MiB | 1571 MB/s (7.7 %) | 1774 MB/s (7.5 %) | 1273 MB/s (8.2 %) |
-| Random read 4 KiB, depth 1 | 12264 /s (11.0 %) | 12884 /s (5.4 %) | 7601 /s (7.1 %) |
-| Random write 4 KiB, synced | 6369 /s (4.4 %) | 6430 /s (3.1 %) | 4685 /s (4.5 %) |
-| Random read 4 KiB, 4 threads | 57185 /s (15.1 %) | 57834 /s (14.7 %) | 26006 /s (21.1 %) |
+| Sequential write, 1 MiB | 1645 MB/s (7.1 %) | 1657 MB/s (7.2 %) | 1119 MB/s (9.1 %) |
+| Sequential read, 1 MiB | 1761 MB/s (7.0 %) | 1773 MB/s (7.4 %) | 1187 MB/s (8.3 %) |
+| Random read 4 KiB, depth 1 | 12844 /s (5.3 %) | 12810 /s (5.2 %) | 7244 /s (7.3 %) |
+| Random write 4 KiB, synced | 6407 /s (3.0 %) | 6461 /s (3.0 %) | 4549 /s (4.6 %) |
+| Random read 4 KiB, 4 threads | 57270 /s (14.5 %) | 57308 /s (14.2 %) | 19761 /s (19.1 %) |
 
-A second pass a few minutes later, not pinned: 1672 MB/s written, 1783
-read, 12708, 6391 and 57328 a second. Against the baseline below: small
-reads and writes within a few percent, sequential reads and writes at
-about four fifths; the processors are no busier than without encryption.
+Against the baseline below, not pinned and on the middle cores: small
+reads and writes at 97 to 99 %, sequential writes at 83 %, sequential
+reads at 82 %; the processors are no busier than without encryption. On
+the small cores 83 to 91 %, four threads 72 %. In the owner's session on
+the charger an hour before (16:40): 1516 to 1673 MB/s written and 1571
+to 1783 read not pinned, the small figures the same.
 
 **Flash that was written in full is slow until it is trimmed.** Encrypting
 in place writes every block of the partition, the unused ones too. Right
@@ -235,8 +237,7 @@ three; in brackets the share of all processors that was busy.
 | Random read 4 KiB, 4 threads | 58681 /s (13.9 %) | 58954 /s (13.5 %) | 27410 /s (19.8 %) |
 
 Every figure depends on the cores the benchmark runs on, so a comparison
-needs all three columns, under the same conditions (still owed for the
-engine: at the login screen, on battery).
+needs all three columns, under the same conditions.
 Raw reads of 64 MiB blocks reach 2.2 to 2.9 GB/s. Earlier kernels, for the
 record: r52 275 MB/s sequential (the engine's clock at 19.2 MHz); r53 1164
 and 1210 MB/s (100 MHz); r56 1259 and 1359 MB/s not pinned (the clock

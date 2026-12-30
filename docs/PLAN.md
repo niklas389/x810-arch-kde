@@ -160,7 +160,7 @@ start only, on the tablet.
 7. Header backup, off the tablet. **Done 2026-12-30** (in `device/` on the
    laptop; a second copy somewhere else is the owner's to make).
 8. Storage speed again under the baseline's conditions: at the login
-   screen, on battery, all three columns. Open.
+   screen, on battery, all three columns. **Done 2026-12-30** (STATUS.md).
 
 ## 5. Afterwards
 
