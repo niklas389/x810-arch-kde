@@ -12,7 +12,7 @@ init=${1:?INIT}
 bad=0
 t=$(mktemp -d)
 trap 'rm -r "$t"' EXIT
-for name in recovery_form battery_ok pin_fields weak_pin date_dm date_pin bright_loop hex_bytes span ticks pause first_free inline_segment \
+for name in recovery_form battery_ok pin_fields weak_pin date_dm date_pin bright_loop volume_down_key hex_bytes span ticks pause first_free inline_segment \
 		ask keyboard element_waits switch_off; do
 	# without the kernel log, which a build cannot write to
 	sed -n "/^$name() {\$/,/^}\$/p" "$init" | sed 's|/dev/kmsg|/dev/null|' > "$t/$name"
@@ -121,6 +121,13 @@ panel_set() { steps="$steps $1"; }
 steps=
 bright_loop < "$t/events"
 same "brightness steps" "$steps" " 20 45 100 7"
+# Which input devices have the key: the tablet's own, not its power key,
+# not the headset's volume up, not a touchscreen; a whole keyboard has.
+for keys in "4000000000000 0:0" "10000000000000 0:1" "8000000000000 0:1" "400 0 0 0 0 0:1" \
+		"ffffffffffffffff ffffffffffffffff fffffffffffffffe:0" "0:1" ":1"; do
+	volume_down_key "${keys%:*}"
+	same "volume_down_key ${keys%:*}" $? "${keys#*:}"
+done
 steps=
 printf 'short' | bright_loop
 same "brightness steps, a cut event" "$steps" ""

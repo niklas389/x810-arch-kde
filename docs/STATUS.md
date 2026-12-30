@@ -14,9 +14,11 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   replaced or locked ([SAFETY.md](SAFETY.md), [BOOTLOADER.md](BOOTLOADER.md)).
   `vbmeta` has verification disabled. `recovery` holds OrangeFox R12 with
   our device-tree fix and without its entries for `persist`, `efs` and
-  `sec_efs` since 2026-12-30 (written and read back from Linux; **not
-  started yet**). Until that day it was TWRP 3.7.1 with the same fix,
-  which started here; its image is kept for the way back.
+  `sec_efs` since 2026-12-30. Seen there once: it starts, adb as root,
+  touch events, none of those three partitions mounted, and
+  `restore-boot-set.sh compare` works; a write from it and its picture
+  are not on record. Until that day it was TWRP 3.7.1 with the same fix;
+  its image is kept for the way back.
 - Installed: release image of 2026-12-28 with updates by pacman since.
   Kernel r62 (linux-gts9p 7.4.0-46: r60, which is r57, the storage link at
   gear 5, plus the panel's own 60 Hz drive in the 60 and 30 Hz modes, and
@@ -32,13 +34,16 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   also has the command `gts9p-encryption` (how things stand, the requests
   for the next start, a copy of the LUKS header; since -43 the PIN taken
   off).
-- Installed 2026-12-30 about 20:50 and **not started yet** (linux-gts9p
-  7.4.0-49, galaxy-companion-kde 0.4.5): kernel r63 (kexec and
-  the crash-dump kernel off), early boot -21 (number pad, black prompt
-  that names no kind of key, brightness stepped by the volume-down key,
-  power off when nobody answers, the security review's fixes), Galaxy
-  Companion 0.4.5 (an Encryption page). Seen in the virtual machine and
-  in tests on the laptop only.
+- Running since 2026-12-30 about 21:15: linux-gts9p 7.4.0-49 (kernel
+  r63: kexec and the crash-dump kernel off; early boot -21: number pad,
+  black prompt that names no kind of key, brightness stepped by the
+  volume-down key, power off when nobody answers, the security review's
+  fixes) and galaxy-companion-kde 0.4.5 (an Encryption page). Seen of
+  the early boot at that start: the prompt with a passphrase, a new PIN
+  set after a wait of the secure element that the tool served itself.
+  Not seen yet: the number pad taking the PIN, the power-off, the
+  Companion's page. -21 left its reader of the brightness key running
+  in the system; -22 (built, virtual machine) stops it.
 - **The root file system is encrypted, and the storage controller
   encrypts it** (2026-12-30): a LUKS2 volume on `linuxroot`, made in
   place by the early boot at the owner's request (13:40 to 13:56, 223 GiB
@@ -51,10 +56,10 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   0, through Weaver slot 15 of the secure element; set by the owner
   2026-12-30, a start by it seen at 17:00, 1.1 s from the last digit to
   the opened volume) and the owner's recovery key (slot 2, a cold start
-  by it done by the owner). **Since the evening of 2026-12-30 the PIN
-  is off** (the owner's, for the count test below) and a temporary
-  passphrase of the owner's is on the volume next to the recovery key,
-  until a new PIN is set at a start. The copy of the header in
+  by it done by the owner). On the evening of 2026-12-30 the owner took
+  the PIN off for the count test below and set a new one at the start
+  after it; a temporary passphrase of the owner's is on the volume next
+  to both until the owner removes it (three key slots). The copy of the header in
   `device/luks-header/` on the laptop (epoch 29095, not on the tablet)
   is from before that: it no longer matches the volume's key slots, and
   a new one is due once the PIN is set and the passphrase removed. It

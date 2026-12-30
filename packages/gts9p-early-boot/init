@@ -170,10 +170,18 @@ panel_set() {
 
 # In daylight 7 % cannot be read, and what tells the system how bright the
 # room is (the sensor hub, its firmware on the root) is not to be had before
-# the root is open.  So a key does it: each press of "volume down" (the
-# PMIC's own key, pmic_resin; this tablet's other volume key is no input
+# the root is open.  So a key does it: each press of "volume down" (on the
+# tablet the PMIC's own key, pmic_resin; its other volume key is no input
 # device) takes the panel one step up, and from the brightest back to the
 # dimmest: 7, 20, 45, 100 %.
+# volume_down_key says whether an input device's list of keys (its
+# capabilities/key: 64 bits a word, the highest first) has key 114.
+volume_down_key() {
+	set -- $1
+	[ $# -ge 2 ] || return 1
+	shift $(($# - 2))
+	[ $((0x$1 & 0x4000000000000)) != 0 ]
+}
 # bright_loop reads the key's events from its standard input: 24 bytes each,
 # of which the type, the code and the value are the 9th to 11th of twelve
 # 16-bit numbers; a key is type 1, volume down code 114, a press value 1.
@@ -196,7 +204,7 @@ bright_node=
 bright_keys() {
 	local input
 	for input in /sys/class/input/event*; do
-		[ "$(cat "$input/device/name" 2>/dev/null)" = pmic_resin ] || continue
+		volume_down_key "$(cat "$input/device/capabilities/key" 2>/dev/null)" || continue
 		[ -c "/dev/input/${input##*/}" ] || continue
 		bright_node=/dev/input/${input##*/}
 		bright_loop < "$bright_node" > /dev/null 2>&1 &
@@ -205,7 +213,8 @@ bright_keys() {
 	done
 	log "no volume key found: the panel stays as dim as it is"
 }
-# Before the system starts: the reader and what it waits in go away.
+# Before the system starts, and while /proc is still here: the reader and
+# what it waits in go away.
 bright_keys_stop() {
 	local process
 	[ -n "$bright_node" ] || return 0
@@ -1546,9 +1555,9 @@ if [ -d "$wtest" ] && [ -x /usr/bin/gts9p-weaver-probe ] && [ -x /usr/bin/gts9p-
 fi
 
 log "root $root is $device; starting the system"
+bright_keys_stop
 mount --move /dev /sysroot/dev
 mount --move /proc /sysroot/proc
 mount --move /sys /sysroot/sys
 [ -z "$run_moves" ] || mount --move /run /sysroot/run
-bright_keys_stop
 exec switch_root /sysroot /usr/lib/systemd/systemd

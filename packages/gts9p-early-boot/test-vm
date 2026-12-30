@@ -115,6 +115,15 @@ case $($b cat /sys/block/dm-0/dm/uuid 2>/dev/null) in
 	CRYPT-LUKS2-*) echo "vm-system: the root is mapped by dm-crypt" > /dev/kmsg ;;
 esac
 ! $b grep -q 'gts9p:' /proc/keys 2>/dev/null || echo "vm-system: THE VOLUME'S KEY IS ON THE KEYRING" > /dev/kmsg
+# Nothing of the early boot runs on: every process but this one has no
+# program (the kernel's own).
+left=
+for p in /proc/[0-9]*; do
+	[ "${p#/proc/}" != $$ ] || continue
+	[ -e "$p/exe" ] || continue
+	left="$left $($b cat "$p/comm" 2>/dev/null)"
+done
+[ -z "$left" ] || echo "vm-system: LEFT RUNNING FROM THE EARLY BOOT:$left" > /dev/kmsg
 d=/var/lib/gts9p-arch
 [ "$($b date +%Y)" -ge 2020 ] || echo "vm-system: THE CLOCK IS IN $($b date +%Y)" > /dev/kmsg
 [ ! -e $d/encrypt-root.failed ] || echo "vm-system: not encrypted: $($b tail -n 1 $d/encrypt-root.failed)" > /dev/kmsg
@@ -549,6 +558,7 @@ boot() {
 		-kernel Image -initrd initrd \
 		-append "console=ttyAMA0 ignore_loglevel root=LABEL=ARCH_X810 rootfstype=ext4 panic=1${inline:+ gts9p.inline=$inline}${idle:+ gts9p.idle=$idle}" \
 		"${display[@]}" \
+		-device virtio-keyboard-pci \
 		-drive if=none,file=decoy.img,format=raw,id=d0 -device virtio-blk-pci,drive=d0 \
 		-drive if=none,file="$name.img",format=raw,id=d1,discard=unmap \
 		-device virtio-blk-pci,drive=d1,logical_block_size=$sector,physical_block_size=$sector \
@@ -603,7 +613,7 @@ for scenario in "${scenarios[@]}"; do
 		disk plain linuxroot plain
 		boot plain "$log"
 		expect "$log" "vm-system: started; id real; root /dev/vdb1; request gone"
-		never "$log" "vm-unl0kr" "id decoy" ;;
+		never "$log" "vm-unl0kr" "id decoy" "steps the panel's brightness" ;;
 	fallback)
 		disk fallback somethingelse plain
 		boot fallback "$log"
@@ -618,7 +628,8 @@ for scenario in "${scenarios[@]}"; do
 			"/dev/vdb1 is open, by a passphrase, through dm-inlinecrypt" \
 			"Checking. This takes a few seconds." "Opened. Starting the system." \
 			"vm-system: started; id real; root /dev/mapper/root; request gone" \
-			"vm-system: the root is mapped by dm-inlinecrypt"
+			"vm-system: the root is mapped by dm-inlinecrypt" \
+			"volume down steps the panel's brightness"
 		never "$log" "vm-unl0kr: asked 3 times" "id decoy"
 		# One notice for each answer, wrong or right.
 		same "luks: notices that a key is being checked" "$(count "$log" "gts9p-initramfs: Checking. This takes a few seconds.")" 2 ;;
@@ -1124,7 +1135,8 @@ for scenario in "${scenarios[@]}"; do
 	*)
 		echo "  no such scenario"; failed=1 ;;
 	esac
-	never "$log" "THE CLOCK IS IN" "THE VOLUME'S KEY IS ON THE KEYRING" "is still on the keyring"
+	never "$log" "THE CLOCK IS IN" "THE VOLUME'S KEY IS ON THE KEYRING" "is still on the keyring" \
+		"LEFT RUNNING FROM THE EARLY BOOT"
 done
 [ $failed = 0 ] && echo "test-vm: all of ${scenarios[*]} as expected" || echo "test-vm: FAILED, logs in $work"
 exit $failed
