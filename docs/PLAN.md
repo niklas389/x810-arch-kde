@@ -151,18 +151,25 @@ start only, on the tablet.
    4. Storage speed, same script and cores as the baseline. **Done in the
       owner's session on the charger** (STATUS.md); the baseline's
       conditions (login screen, on battery) come with step 9.
-4. Cold start with the recovery key alone.
-5. Remove the temporary passphrase **by its slot number**. `--wipe-slot=password`
-   also removes other plain slots (seen on the laptop).
-6. Header backup.
-7. The PIN in Weaver slot 15, as a further key slot. Cold starts with both.
-8. Fresh header backup.
-9. Storage speed again, same script and cores as the baseline.
+4. Cold start with the recovery key alone. **Done 2026-12-30** (the owner).
+5. The PIN in Weaver slot 15, as a further key slot; a start with it.
+   **Done 2026-12-30** (the owner; key slot 0).
+6. Remove the temporary passphrase **by its slot number**. **Done
+   2026-12-30** (the owner; slot 3). `--wipe-slot=password` also removes
+   other plain slots (seen on the laptop).
+7. Header backup, off the tablet. **Done 2026-12-30** (in `device/` on the
+   laptop; a second copy somewhere else is the owner's to make).
+8. Storage speed again under the baseline's conditions: at the login
+   screen, on battery, all three columns. Open.
 
 ## 5. Afterwards
 
 - [ ] Recovery: the owner has seen faults in TWRP and wants it mended.
       First write down which; the way back of section 3 depends on it.
+- [ ] The early boot's self-test sets and tries its PIN in Weaver slot 15,
+      which is the boot PIN's now: before it is used again it moves to
+      slot 14 (the tests' slot) and refuses a test volume whose token
+      names another slot. Until then no self-test files on the tablet.
 - [ ] The encryption in the Companion (owner, 2026-12-30): a page that
       offers to encrypt while the root is not encrypted, and afterwards
       shows and manages it: recovery key, PIN set, changed and taken off,

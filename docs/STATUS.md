@@ -23,9 +23,9 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   0207) since 2026-12-30 15:54; the early boot of -46 (gts9p-early-boot
   -17: the root by its partition and through the storage controller's
   engine, the Weaver tool, the boot PIN's whole way, the clock set before
-  the root is written, notices at the prompt) since 16:24. Installed and
-  waiting for the next start: 7.4.0-47 (early boot -18: an encryption
-  gives the unused blocks back to the flash when it is done). Since -42 the package also has the command `gts9p-encryption` (how things stand, the requests for
+  the root is written, notices at the prompt) since 16:24. Installed 16:44 and
+  running since 17:00: 7.4.0-47 (early boot -18: an encryption gives the
+  unused blocks back to the flash when it is done). Since -42 the package also has the command `gts9p-encryption` (how things stand, the requests for
   the next start, a copy of the LUKS header, the PIN taken off).
 - **The root file system is encrypted, and the storage controller
   encrypts it** (2026-12-30): a LUKS2 volume on `linuxroot`, made in
@@ -35,12 +35,14 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   aes-xts, discards allowed. Since the start at 16:24 the early boot maps
   it with `dm-inlinecrypt` (the UFS controller's inline crypto engine) in
   place of dm-crypt; the volume's key goes through the kernel keyring and
-  is not in the mapping's table. Key slot 3 is the temporary passphrase
-  (argon2id), slot 2 the owner's recovery key (its token names it). No
-  boot PIN yet, no copy of the header yet. Still to do, in order: a cold
-  start with the recovery key, the PIN, the temporary passphrase removed
-  (slot 3), the header's copy off the tablet (section 4 of
-  [PLAN.md](PLAN.md)). `cryptsetup status`, `refresh` and a re-encryption
+  is not in the mapping's table. Two keys open it: the boot PIN (key slot
+  0, through Weaver slot 15 of the secure element; set by the owner
+  2026-12-30, a start by it seen at 17:00, 1.1 s from the last digit to
+  the opened volume) and the owner's recovery key (slot 2, a cold start
+  by it done by the owner). The temporary passphrase is removed. A copy
+  of the header as it is now (epoch 29095) is in `device/luks-header/` on
+  the laptop and not on the tablet; it opens the volume for both keys, so
+  it is kept like one. `cryptsetup status`, `refresh` and a re-encryption
   of the running root do not work on this mapping; everything in the
   header does.
 - `userdata` (256 MiB, unused by Linux) carried test volumes for the
@@ -50,10 +52,14 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   system. `boot`, `vendor_boot` and `init_boot` may be written as tests need;
   every other partition write is asked for. The irreversible HwVault lock is
   never to be triggered, and the command allowlists are not relaxed by this.
-- Weaver slot 15 holds the value of a test PIN for the self-test's volume
-  (the volume is kept on the tablet in root's `/var/tmp/weaver-probe`); it
-  opens nothing else. The element's credential store has the record that
-  goes with the slot, which nothing we may send removes.
+- Weaver slot 15 holds the value that the boot PIN releases. **Nothing
+  may write or try that slot for a test any more**: a write replaces the
+  value (the PIN then opens nothing; the recovery key still does), wrong
+  tries count against the owner's PIN. The early boot's self-test still
+  names slot 15 and must not be used until it is moved to slot 14
+  (PLAN.md, section 5); its test volume is removed from the tablet. The
+  element's credential store has the record that goes with the slot,
+  which nothing we may send removes.
 
 ## What works (seen)
 
