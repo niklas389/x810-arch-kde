@@ -98,8 +98,9 @@ What the early boot needs:
   session stays open until the wait is over. The recovery key is always
   offered, and asked for by itself when the element does not answer in time.
 
-Built (gts9p-early-boot -11), seen in a virtual machine with a stand-in for
-the element, not yet on the tablet:
+Built (gts9p-early-boot -14) and seen on the tablet with the self-test's
+volume and a PIN that protects nothing (2026-12-30; the root itself only in
+a virtual machine with a stand-in for the element):
 - A volume with a PIN has a token of type `gts9p-weaver` in its LUKS header:
   the element's slot, a salt, the cost of argon2id (4 passes, 256 MiB, 4
   lanes: 0.65 s on the tablet), and the key slot that the element's value
@@ -110,9 +111,9 @@ the element, not yet on the tablet:
 - The Weaver tool's mode `serve` is one session with the element for the
   whole dialogue. It never reads while the element reports a wait, and it
   prints neither key nor value; the value goes to a file in the ramdisk's
-  memory that `cryptsetup` reads and `init` removes. Several keys in one
-  session are new to the element as far as the tablet has shown: if it
-  stops answering, `init` asks once more in a new session.
+  memory that `cryptsetup` reads and `init` removes. The element takes
+  several keys in one session (seen); should it stop answering, `init`
+  asks once more in a new session.
 - A PIN is set at a start, on the request `/var/lib/gts9p-arch/set-boot-pin`,
   after the volume was opened by a passphrase, the recovery key or the PIN
   before: new value, new key slot, seed, write and read back in the
@@ -121,8 +122,13 @@ the element, not yet on the tablet:
   the volume is as before; if a write went out and did not read back, no
   PIN is left and the recovery key opens.
 - The self-test's volume goes the same way
-  (`early-unlock-test.set-pin`, `.tries`): the whole of it on the tablet
-  with a PIN that protects nothing, before the root is encrypted.
+  (`early-unlock-test.set-pin`, `.tries`, and `.answers` for runs that
+  nobody sits at): the whole of it on the tablet with a PIN that protects
+  nothing, before the root is encrypted.
+- Nothing that is asked for can hang every start: a request for a PIN is
+  taken back before it is acted on, a self-test leaves a mark while it
+  runs and is not run again while the mark is there, and a tool that does
+  not end is killed and not waited for.
 
 Screens that can last (pad without touch, waits, encrypting) must not burn in:
 dim from the start, panel off after a short time without touch, small text that

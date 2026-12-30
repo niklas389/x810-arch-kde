@@ -36,12 +36,14 @@
 #   pin-set-refused      a request for a PIN that the element does not take
 #   pin-set-garbled      a new PIN that the element stores wrongly: the one
 #                        before is gone with it, the recovery key opens
+#   selftest   the self-test's volume on a plain root, answered from a
+#              file: a PIN set for it, opened by it at the next start
 set -euo pipefail
 image=$(realpath "${1:?IMAGE_GZ}"); package=$(realpath "${2:?EARLY_BOOT_PACKAGE}")
 work=${3:?WORKDIR}; shift 3
 scenarios=("$@"); [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain fallback luks recovery encrypt declined \
 	pin pin-wait pin-recovery pin-no-element pin-one-read pin-set pin-set-no-recovery pin-set-refused \
-	pin-set-garbled)
+	pin-set-garbled selftest)
 mkdir -p "$work"; work=$(cd "$work" && pwd)
 rm -rf "$work/base"; mkdir -p "$work/base"; cd "$work/base"
 
@@ -72,6 +74,13 @@ echo "vm-system: started; id $($b cat /etc/vm-id); root $root; request $request"
 d=/var/lib/gts9p-arch
 [ ! -e $d/set-boot-pin ] || echo "vm-system: the request for a PIN is still there" > /dev/kmsg
 [ ! -e $d/set-boot-pin.result ] || echo "vm-system: PIN: $($b cat $d/set-boot-pin.result)" > /dev/kmsg
+# The self-test's answers for the start after this one.
+if [ -e $d/vm-next-answers ] && $b mount -o remount,rw /; then
+	$b mv $d/vm-next-answers $d/early-unlock-test.answers
+	$b mount -o remount,ro /
+fi
+[ ! -e $d/early-unlock-test.set-pin.result ] ||
+	echo "vm-system: self-test PIN: $($b cat $d/early-unlock-test.set-pin.result)" > /dev/kmsg
 # A second request, for the start after this one.
 if [ -e $d/vm-ask-again ] && [ ! -e $d/set-boot-pin ] && $b mount -o remount,rw /; then
 	$b mv $d/vm-ask-again $d/set-boot-pin
@@ -248,6 +257,8 @@ disk() {
 	for file in "$@"; do
 		: > "$name-tree/var/lib/gts9p-arch/$file"
 	done
+	# $tree: a function that puts more into the root, if set
+	[ -z "${tree:-}" ] || "$tree" "$name-tree/var/lib/gts9p-arch"
 	rm -f "$name.part" "$name.img"
 	if [ "$kind" != plain ]; then
 		truncate -s $((part_mib - 32))M "$name.part"
@@ -497,6 +508,37 @@ for scenario in "${scenarios[@]}"; do
 		same "pin-set-refused: key slots" "$(header pin-set-refused | grep -cE '^ +[0-9]+: luks2$')" 3
 		boot pin-set-refused "$work/pin-set-refused-2.log" "$pin"
 		expect "$work/pin-set-refused-2.log" "/dev/vdb1 is open, by a pin" "vm-system: started" ;;
+	selftest)
+		element
+		selftest_files() {
+			truncate -s 24M "$1/early-unlock-test.luks"
+			printf %s 'test volume' | cryptsetup luksFormat --batch-mode --type luks2 --key-file=- \
+				--pbkdf argon2id --pbkdf-memory 32768 --pbkdf-parallel 1 --pbkdf-force-iterations 4 \
+				"$1/early-unlock-test.luks"
+			printf '%s\n' 'not it' 'test volume' 135790 135790 > "$1/early-unlock-test.answers"
+			printf '%s\n' 314159 135790 > "$1/vm-next-answers"
+		}
+		tree=selftest_files
+		disk selftest linuxroot plain early-unlock-test.set-pin
+		tree=
+		boot selftest "$log"
+		expect "$log" "self-test: opened by a passphrase" "vm-element: a write" "self-test: PIN: set" \
+			"self-test: done" "vm-system: started; id real; root /dev/vdb1; request gone" \
+			"vm-system: self-test PIN: set"
+		never "$log" "vm-unl0kr" "vm-element: a read"
+		boot selftest "$work/selftest-2.log"
+		expect "$work/selftest-2.log" "has a PIN; the secure element answers" "self-test: opened by a pin" \
+			"self-test: done" "vm-system: started; id real; root /dev/vdb1; request gone"
+		never "$work/selftest-2.log" "vm-unl0kr" "vm-element: a write"
+		same "selftest, second start: reads" "$(count "$work/selftest-2.log" "vm-element: a read")" 2
+		# A self-test that did not come to its end is not run again.
+		tree=selftest_files
+		disk selftest linuxroot plain early-unlock-test.running
+		tree=
+		boot selftest "$work/selftest-left.log"
+		expect "$work/selftest-left.log" "self-test: the one before did not come to its end" \
+			"vm-system: started; id real; root /dev/vdb1; request gone"
+		never "$work/selftest-left.log" "self-test: asking" "vm-element" ;;
 	pin-set-garbled)
 		disk pin-set-garbled linuxroot luks-pin set-boot-pin
 		flags=vm-element-garbles

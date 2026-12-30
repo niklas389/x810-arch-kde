@@ -10,7 +10,7 @@ init=${1:?INIT}
 bad=0
 t=$(mktemp -d)
 trap 'rm -r "$t"' EXIT
-for name in recovery_form battery_ok pin_fields weak_pin hex_bytes span ticks; do
+for name in recovery_form battery_ok pin_fields weak_pin hex_bytes span ticks pause first_free; do
 	sed -n "/^$name() {\$/,/^}\$/p" "$init" > "$t/$name"
 	[ -s "$t/$name" ] || { echo "init has no function $name" >&2; exit 1; }
 	. "$t/$name"
@@ -131,6 +131,14 @@ same "span 119" "$(span 119)" "119 seconds"
 same "span 120" "$(span 120)" "2 minutes"
 same "span 270" "$(span 270)" "5 minutes"
 same "span 810" "$(span 810)" "14 minutes"
+same "first_free, none used" "$(first_free "")" 0
+same "first_free, 0 1" "$(first_free "0 1 ")" 2
+same "first_free, 0 2" "$(first_free "0 2")" 1
+same "first_free, 1 10" "$(first_free "1 10")" 0
+same "first_free, 0 to 11" "$(first_free "0 1 2 3 4 5 6 7 8 9 10 11")" 12
+# pause lasts although something that this shell is told of ends meanwhile
+a=$(ticks); (sleep 0.3) & pause 1; b=$(ticks); wait
+[ $((b - a)) -ge 100 ] && [ $((b - a)) -le 250 ] || same "pause 1" $((b - a)) "about 100"
 a=$(ticks); sleep 0.3; b=$(ticks)
 [ $((b - a)) -ge 25 ] && [ $((b - a)) -le 200 ] || same "ticks over 0.3 s" $((b - a)) "about 30"
 

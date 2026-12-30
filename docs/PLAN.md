@@ -51,28 +51,35 @@ Stage 5 of [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md), with the root still plain.
       read-only configuration query; then one read of slot 15 with the test
       key. Seen on the tablet 1.8 s after the kernel's start: status 0, the
       value equal, both runs in 0.9 s.
-- [ ] The fingerprint start after it in the same boot is as before. It was
-      not: the test removed `qcomtee` again and the second loading broke the
-      fingerprint start for that boot. Fixed in gts9p-early-boot -8 (on the
-      tablet); the test with it needs the owner's yes again.
+- [x] The fingerprint start after it in the same boot is as before. At
+      first it was not: the test removed `qcomtee` again and the second
+      loading broke the fingerprint start for that boot. Since
+      gts9p-early-boot -8 the module stays; seen with the read test and in
+      every boot of the rehearsal.
 - [x] The boot's own flow, in the virtual machine with a stand-in for the
-      element (gts9p-early-boot -11, on the tablet as linux-gts9p -39):
+      element (gts9p-early-boot -14, on the tablet as linux-gts9p -41):
       argon2id in the ramdisk, slot, salt and cost as a token in the LUKS
       header, the tool's mode `serve` (the value goes to a file in memory
       for `cryptsetup`, never printed), a wait served in one session, the
       recovery key taken at any time, a PIN set or changed at a start on
       request.
-- [ ] The same on the tablet, with the self-test's volume and a PIN that
-      protects nothing: set a PIN (this overwrites slot 15, which holds the
-      test value, by seed, write and read: never tried on a slot that has
-      been set up), open by it at the next start, wrong PINs up to a wait,
-      set another. The fingerprint after each. Needs the owner at the
-      tablet and the owner's yes.
+- [x] The same on the tablet (2026-12-30), with the self-test's volume, a
+      PIN that protects nothing and answers from a file: a PIN set over
+      slot 15's test value, opened by it at the next start, wrong PINs up
+      to the wait of 54 s and through it, the count and the wait across a
+      restart, another PIN set. The fingerprint start after each.
+- [ ] The owner at the keyboard: a PIN typed on the screen (the test
+      volume is in root's `/var/tmp/weaver-probe` on the tablet), and a
+      finger after it.
 - [ ] Screens that last: the keyboard without touch and a wait of minutes
       still stand as they are drawn. Panel off after a while without touch,
       and a number pad instead of the keyboard for a PIN.
 - [ ] A way to take a PIN off again, and the request itself from the
       running system (a command or the Companion).
+- [ ] Changing the PIN from the running system as well, not only at a
+      start (owner, 2026-12-30). There the fingerprint service holds the
+      trusted app, and the element takes one session per power-on: to be
+      worked out.
 
 ## 3. Before encrypting
 

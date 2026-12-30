@@ -101,7 +101,7 @@ The tablet's kernel and both ramdisks under `qemu-system-aarch64` (in the
 kernel builder: `pacman -S qemu-system-aarch64 cpio`), with made-up disks: a
 plain root, an encrypted one, a recovery key typed another way, encrypting
 in place, and the boot PIN: opened by it, wrong ones and a wait, set,
-changed, refused by the element. For the secure element there are stand-ins
+changed, refused by the element, and the self-test's volume with a PIN. For the secure element there are stand-ins
 that speak the Weaver tool's lines, so `init` is tried there and the tool
 and the element are not; `openssl` makes the PIN's key a second way. About
 ten minutes without hardware acceleration. What it cannot show is in the

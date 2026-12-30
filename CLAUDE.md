@@ -48,7 +48,10 @@ and docs/PLAN.md (what comes next).
   weaken that check or `test-guard` to make something build or run. The
   PIN's use of slot 15 adds no command, slot or state to that list, and the
   sender stays the program built from `tools/weaver-probe`, also where the
-  early boot runs it (`packages/gts9p-early-boot`). Each test run on the
-  tablet needs the owner's yes; the read at a start of the encrypted tablet
-  and a PIN that the owner sets or changes are the owner's own acts.
+  early boot runs it (`packages/gts9p-early-boot`). Test runs on the tablet
+  within this list need no yes of their own any more (owner, 2026-12-30,
+  for this installation as a test system; until then each run needed one):
+  the list is what holds, and nothing outside it is sent for a test either.
+  The read at a start of the encrypted tablet and a PIN that the owner sets
+  or changes are the owner's own acts.
   `KV2_PROVISION_AND_LOCK_SAKM 0x277E` is never sent by anything.
