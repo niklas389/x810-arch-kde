@@ -1,0 +1,17 @@
+[Unit]
+Description=Fingerprint target for Plasma
+# KWin hands WAYLAND_DISPLAY to systemd a moment after it starts.
+After=graphical-session-pre.target plasma-kwin_wayland.service
+# First, so that this one claims the target and Galaxy Companion's overlay is
+# never started.  When this one is not there, that overlay is.
+Before=galaxy-companion-hardware.service
+PartOf=graphical-session.target
+
+[Service]
+ExecStartPre=/bin/sh -c 'n=0; until systemctl --user show-environment | grep -q "^WAYLAND_DISPLAY="; do n=$((n+1)); [ $n -lt 100 ] || exit 0; sleep 0.1; done'
+ExecStart=/usr/lib/gts9p-fingerprint-target/gts9p-fingerprint-target
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

@@ -248,12 +248,19 @@ start only, on the tablet.
 - [ ] GTK 4 draws with cairo since gts9p-device -27: look at the
       fingerprint target on the lock screen and at a Steam dialog.
 - [ ] The fingerprint target as a Qt program (the owner's idea,
-      2026-12-30): then nothing of ours draws with GTK 4, and the special
-      case with `TU_DEBUG` goes. It has to keep what the patches of
-      galaxy-companion-gts9p do: above the lock screen
-      (`kde_lockscreen_overlay_v1`), rotation, no KWin animation.
+      2026-12-30): built and tested off the tablet, `gts9p-fingerprint-target`
+      0.1.0-1, installed switched off. Left: the owner's yes to install it;
+      a finger on the lock screen, at a Steam dialog and in both upright
+      positions; the light's timing against the old one. Then it goes into
+      `rootfs/packages.txt`, switched on, and `20-gts9p-gtk4.conf` of
+      gts9p-device can go once the GTK one is no longer the fallback.
+- [ ] Try Mesa's commit 8a494f248a70 (flushes lost between command buffers;
+      its message is not in the release notes up to 26.3.3) against the
+      broken blocks of GTK 4, with the scrolling list of switches.
 - [ ] Report the broken blocks to Mesa (Turnip, Adreno 740): upstream's
-      test shows them within seconds, still with 26.3.3.
+      test shows them within seconds, still with 26.3.3. Mesa issue 15792
+      (open) describes the like on Adreno 725 and 750: add ours there? The
+      owner decides before anything is posted.
 - [ ] The number pad at the start a little smaller (the owner; not urgent).
 - [ ] `systemd-oomd` stays out for now (the owner, 2026-12-30).
 - [ ] Heat: the CPU zones have no cooling device, only the hardware's

@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT
+# The fingerprint reader's target as a small Qt program for Plasma, in place
+# of Galaxy Companion's GTK one (which stays as the fallback).  It only draws
+# and says when a frame was shown; nothing in it talks to the reader.
+#
+# Installed switched off.  To use it, and to go back:
+#   systemctl --user enable --now gts9p-fingerprint-target
+#   systemctl --user disable --now gts9p-fingerprint-target
+#   and after either: systemctl --user restart galaxy-companion-hardware
+pkgname=gts9p-fingerprint-target
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Fingerprint target for Plasma on the Galaxy Tab S9+"
+arch=('aarch64')
+url='https://github.com/niklas389/x810-arch-kde'
+license=('MIT')
+depends=('qt6-base' 'layer-shell-qt' 'wayland' 'galaxy-companion-gts9p')
+makedepends=('cmake' 'wayland-protocols' 'plasma-wayland-protocols' 'qt6-base' 'layer-shell-qt')
+source=('main.cpp' 'lottie.cpp' 'lottie.h' 'geometry.h' 'CMakeLists.txt' 'gts9p-fingerprint-target.service')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+build() {
+  cmake -S "$srcdir" -B "$srcdir/build" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build "$srcdir/build"
+  # Symbols of one Qt version only would stop it at the next Qt update.
+  ! nm -D --undefined-only "$srcdir/build/gts9p-fingerprint-target" | grep -q '@Qt_6.*PRIVATE'
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install "$srcdir/build"
+  install -Dm644 "$srcdir/gts9p-fingerprint-target.service" -t "$pkgdir/usr/lib/systemd/user"
+}
