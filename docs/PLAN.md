@@ -44,14 +44,22 @@ first.
 
 Stage 5 of [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md), with the root still plain.
 
-- [ ] The owner's rule for the boot's own Weaver client. Today only
-      `tools/weaver-probe` may send Weaver commands, with test keys.
-- [ ] First build: firmware partition mounted read-only, modules, rail, the
-      read-only configuration query; then one read of slot 15 with the test key.
-      Built and on the tablet (linux-gts9p 7.4.0-35, gts9p-early-boot -6): a
-      one-shot test in `init`, asked for by a directory on the root file
-      system. Not run: it needs the owner's yes.
-- [ ] The fingerprint start after it in the same boot is as before.
+- [x] The owner's rule for the boot's own Weaver client (2026-12-30): slot 15
+      is the PIN's, the sender stays the program built from
+      `tools/weaver-probe`.
+- [x] First build: firmware partition mounted read-only, modules, rail, the
+      read-only configuration query; then one read of slot 15 with the test
+      key. Seen on the tablet 1.8 s after the kernel's start: status 0, the
+      value equal, both runs in 0.9 s.
+- [ ] The fingerprint start after it in the same boot is as before. It was
+      not: the test removed `qcomtee` again and the second loading broke the
+      fingerprint start for that boot. Fixed in gts9p-early-boot -8 (on the
+      tablet); the test with it needs the owner's yes again.
+- [ ] The boot's own flow: argon2id in the ramdisk, the salt and the slot as
+      a token in the LUKS header, a mode of the tool that hands the value to
+      `cryptsetup` without printing it, the wait after refused PINs served in
+      one session, the recovery key always offered. In the virtual machine
+      with a stand-in for the tool first.
 - [ ] Overwriting slot 15 once it has been set up: needed for the real PIN and
       for every change of it, and never tried.
 

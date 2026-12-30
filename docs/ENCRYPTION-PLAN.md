@@ -83,14 +83,17 @@ root partition is not encrypted yet.
 trusted app and power are enough. A first build is on the tablet: `init` runs
 `tools/weaver-probe` once when the directory
 `/var/lib/gts9p-arch/early-weaver-test` asks for it (the configuration query,
-and with a key and a value file one read of slot 15). Not run yet. What the
-early boot needs:
+and with a key and a value file one read of slot 15). Seen on the tablet: both
+answered as in the running system, 1.8 s after the kernel's start. `qcomtee`
+has to stay loaded afterwards, or the fingerprint start of that boot fails.
+What the early boot needs:
 - the nine `hwvault` files (1.2 MB), read from the tablet's firmware partition
   `apnhlos` (vfat, `image/`), mounted read-only. Nothing of Samsung's in a
   package;
 - `qcomtee` and our power module, in the ramdisk or built in;
-- a Weaver client. `tools/weaver-probe` is the only sender the rule allows and
-  uses test keys only: the boot's own client needs a rule by the owner;
+- a Weaver client. The rule (CLAUDE.md, owner, 2026-12-30) gives slot 15 to
+  the boot PIN and keeps the program built from `tools/weaver-probe` as the
+  only sender, so the boot's client is that program;
 - `init`: pad, PIN, key, Weaver read, `cryptsetup open`. After a refused PIN the
   session stays open until the wait is over. The recovery key is always
   offered, and asked for by itself when the element does not answer in time.

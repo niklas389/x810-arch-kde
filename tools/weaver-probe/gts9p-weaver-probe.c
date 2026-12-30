@@ -94,7 +94,8 @@ weaver_command_allowed (guint32 command)
     }
 }
 
-/* The two slots of the tests.  They hold random bytes that protect nothing. */
+/* The two slots of the rule (CLAUDE.md, "Weaver"): 14 for tests, with random
+ * bytes that protect nothing; 15 the boot PIN's since 2026-12-30. */
 static gboolean
 weaver_slot_allowed (guint32 slot)
 {

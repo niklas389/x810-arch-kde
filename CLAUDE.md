@@ -30,7 +30,10 @@ and docs/PLAN.md (what comes next).
   2026-12-29): the read `0x2766` and the write `0x2767` (the trusted app's
   only ones; its table names them `KV1_ENHANCED_WEAVER_READ`/`_WRITE`; it has
   no handler for `0x2727`/`0x2728`, which are off the list again) for slots 15
-  and 14 only, with test keys that protect nothing; `WEAVER_UPDATE 0x2729`
+  and 14 only. Slot 14 is for tests, with keys that protect nothing. Slot 15
+  is the boot PIN's (owner, 2026-12-30): its read and write may carry the key
+  made from the PIN and the secret that opens the encrypted root; neither is
+  printed, logged or left in a file that outlasts the start. `WEAVER_UPDATE 0x2729`
   only while a wait is pending on our own slot; `SET_MIGRATION_DATA 0x2769`
   (owner, 2026-12-29) only to seed state 1 for slot 15 or 14: one item of
   16 state bytes, every other byte zero. The write after it then stores
@@ -42,6 +45,10 @@ and docs/PLAN.md (what comes next).
   slot) until the owner adds it to this list by name. The list is in three places that change together: here,
   `weaver_command_allowed()`, `weaver_slot_allowed()` and
   `weaver_request_allowed()` in the tool, and `check-weaver-commands`; never
-  weaken that check or `test-guard` to make something build or run. Each run
-  on the tablet needs the owner's yes. `KV2_PROVISION_AND_LOCK_SAKM 0x277E` is
-  never sent by anything.
+  weaken that check or `test-guard` to make something build or run. The
+  PIN's use of slot 15 adds no command, slot or state to that list, and the
+  sender stays the program built from `tools/weaver-probe`, also where the
+  early boot runs it (`packages/gts9p-early-boot`). Each test run on the
+  tablet needs the owner's yes; the read at a start of the encrypted tablet
+  and a PIN that the owner sets or changes are the owner's own acts.
+  `KV2_PROVISION_AND_LOCK_SAKM 0x277E` is never sent by anything.

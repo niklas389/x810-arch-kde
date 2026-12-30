@@ -27,6 +27,10 @@ tablet). `0x2769` sets it. With state 1 the first write also stores a record
 credentials are, and later reads load the state from that record. The owner
 has accepted that write (2026-12-29); nothing we may send removes the record.
 
+Slot 14 is for tests. Slot 15 is the boot PIN's (owner, 2026-12-30): the
+same read and write, with the key made from the PIN and the secret that
+opens the encrypted root.
+
 That is its whole allowlist (`CLAUDE.md`, "Weaver"). `weaver_send()` refuses
 everything else, `check-weaver-commands` refuses to let anything else be
 compiled, and `test-guard` tries the guard with every command and many slots

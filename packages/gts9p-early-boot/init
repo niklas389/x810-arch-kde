@@ -45,8 +45,11 @@
 # early-weaver-test.ran before anything is sent, so one request is one run,
 # and the tool's output is left in it as the file log.  The trusted app's
 # signed files are read from the tablet's own firmware partition, mounted
-# read-only for that time; the two kernel modules come from this ramdisk and
-# are removed again, so that the system finds the element as at any start.
+# read-only for that time; the two kernel modules come from this ramdisk.
+# The rail's is removed again, so that the system finds the element switched
+# off as at any start.  qcomtee stays loaded: TrustZone takes its memory for
+# the secure processor once per start, and a second loading is refused it,
+# which the fingerprint start then fails on (seen on the tablet).
 #
 # On failure it says why on the screen and the kernel log, then exits: init
 # exiting panics the kernel, and panic=10 on the command line reboots.
@@ -454,7 +457,6 @@ weaver_test() {
 		if [ -f "$1/key" ] && [ -f "$1/value" ]; then
 			weaver_run "$mounted/image" read 15 "$1/key" "$1/value"
 		fi
-		rmmod qcomtee 2>> "$weaver_log"
 	fi
 	umount "$mounted" 2>> "$weaver_log"
 }

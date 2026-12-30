@@ -15,13 +15,13 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   `vbmeta` has verification disabled. `recovery` is TWRP 3.7.1 with our
   device-tree fix.
 - Installed: release image of 2026-12-28 with updates by pacman since.
-  Kernel r60 (linux-gts9p 7.4.0-35: r57, the storage link at gear 5, plus
+  Kernel r60 (linux-gts9p 7.4.0-37: r57, the storage link at gear 5, plus
   the panel's own 60 Hz drive in the 60 and 30 Hz modes, and switches and
   test files for the display's idle power that change nothing by default;
   the command line without `pd_ignore_unused` and
   `regulator_ignore_unused`) since 2026-12-30 00:17; the early boot of
-  -36 (the root by its partition, and the Weaver tool for the test of
-  stage 5, not run yet) since 00:51.
+  -37 (the root by its partition, and the Weaver tool for the test of
+  stage 5) since 01:07.
 - **The root file system is not encrypted yet.**
 - Permission: since 2026-12-29 the owner treats this installation as a test
   system. `boot`, `vendor_boot` and `init_boot` may be written as tests need;
@@ -85,6 +85,12 @@ installation has the same packages. What was not looked at again since is under
   [the log](log/2026-12-29.md).
 - `systemctl restart plasmalogin.service` can leave a dead login screen
   (frozen last frame, no compositor): stop, wait, start.
+
+Weaver in the early boot, seen on the tablet (2026-12-30): the configuration
+query and a read of slot 15 with the test key 1.8 s after the kernel's start,
+0.9 s for both. `qcomtee` must not be removed afterwards: its second loading
+breaks the fingerprint start for that boot. Not seen: that test with the
+fix and the fingerprint start after it in the same boot.
 
 Weaver, not seen: a read while a wait is pending, whether a wait holds other
 slots, waits after the seventh failure, overwriting a slot that has been set up.
