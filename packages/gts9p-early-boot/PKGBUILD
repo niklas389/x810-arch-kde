@@ -21,7 +21,7 @@
 # build this package again when one of them had an update that matters.
 pkgname=gts9p-early-boot
 pkgver=0.1.0
-pkgrel=16
+pkgrel=17
 pkgdesc="Initial ramdisks of the Galaxy Tab S9+: init, and the tools that open an encrypted root"
 arch=('aarch64')
 url='https://github.com/niklas389/x810-arch-kde'

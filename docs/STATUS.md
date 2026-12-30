@@ -34,10 +34,9 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   get new slots and the volume a new key, so this comes first), a cold
   start with the recovery key, the PIN, the temporary passphrase removed,
   the header's copy off the tablet (section 4 of [PLAN.md](PLAN.md)).
-- `userdata` (256 MiB, unused by Linux) holds a test volume since
-  2026-12-30; what it held before is in root's
-  `/var/tmp/userdata-before-ice-test.img` on the tablet and in `device/`
-  on the laptop, and goes back when the engine's tests are done.
+- `userdata` (256 MiB, unused by Linux) carried test volumes for the
+  engine on 2026-12-30 and holds what it held before again (written back
+  and compared; a copy is in `device/` on the laptop).
 - Permission: since 2026-12-29 the owner treats this installation as a test
   system. `boot`, `vendor_boot` and `init_boot` may be written as tests need;
   every other partition write is asked for. The irreversible HwVault lock is
@@ -188,9 +187,13 @@ the same bytes as dm-crypt in both directions, 150 MiB written at 1.1 to
 0.73 to 0.86 and 0.84 to 0.96. The root is not on it yet: it has
 4096-byte sectors, which the engine cannot serve as LUKS2 numbers them,
 and is rewritten first (`gts9p-encryption engine`, in linux-gts9p
-7.4.0-45: installed 2026-12-30, `boot`, `init_boot` and `vendor_boot`
-written, **not started yet**; kernel r62 with `dm-inlinecrypt`, early boot
--16).
+7.4.0-45: on the tablet since 2026-12-30 15:54, kernel r62 with
+`dm-inlinecrypt`, early boot -16, which says at each start why the root
+still goes to dm-crypt). A test volume opened the way the early boot
+opens the root came through two sleeps with its data and its key. Installed
+and waiting for the next start: 7.4.0-46 (early boot -17, which says on
+the screen that a typed key is being checked and that the volume is open;
+whether that shows on the panel has not been seen).
 
 **The baseline, not encrypted:**
 

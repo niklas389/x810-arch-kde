@@ -463,9 +463,12 @@ for scenario in "${scenarios[@]}"; do
 		boot luks "$log" "wrong horse battery" "$good"
 		expect "$log" "is a LUKS volume; asking for its passphrase" "vm-unl0kr: asked 2 times" \
 			"/dev/vdb1 is open, by a passphrase, through dm-inlinecrypt" \
+			"Checking. This takes a few seconds." "Opened. Starting the system." \
 			"vm-system: started; id real; root /dev/mapper/root; request gone" \
 			"vm-system: the root is mapped by dm-inlinecrypt"
-		never "$log" "vm-unl0kr: asked 3 times" "id decoy" ;;
+		never "$log" "vm-unl0kr: asked 3 times" "id decoy"
+		# One notice for each answer, wrong or right.
+		same "luks: notices that a key is being checked" "$(count "$log" "gts9p-initramfs: Checking. This takes a few seconds.")" 2 ;;
 	recovery)
 		disk recovery linuxroot luks
 		boot recovery "$log" "$(printf %s "$key" | tr -d - | tr a-z A-Z)"

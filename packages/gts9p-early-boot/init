@@ -697,6 +697,10 @@ unlock() {
 		typed=$pass
 		pass=
 		[ -n "$typed" ] || continue
+		# The keyboard is gone from the screen now, and checking a key
+		# takes seconds: say that something happens.
+		show ""
+		show "Checking. This takes a few seconds."
 		if [ -n "$pin" ]; then
 			case "$typed" in
 			*[!0-9]*) ;;
@@ -1016,6 +1020,7 @@ if [ -z "$device" ] && [ -n "$luks" ]; then
 	log "$luks ($crypt) is a LUKS volume; asking for its passphrase"
 	udev_start || fail "udev did not start; cannot ask for the passphrase"
 	unlock "$luks" root 0 --allow-discards
+	show "Opened. Starting the system."
 	[ -z "$resumed" ] || grow_root /dev/mapper/root
 	udev_stop
 	opened=$luks

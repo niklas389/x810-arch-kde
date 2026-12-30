@@ -142,9 +142,9 @@ start only, on the tablet.
    gives every slot a new number and the volume a new key):
    1. linux-gts9p 7.4.0-45 (kernel r62 with `dm-inlinecrypt`, early boot
       -16) on the tablet: `boot`, `init_boot`, `vendor_boot`; a start, still
-      through dm-crypt.
+      through dm-crypt. **Done 2026-12-30.**
    2. A sleep and wake with a test mapping open on `userdata`, then
-      `userdata` put back as it was.
+      `userdata` put back as it was. **Done 2026-12-30.**
    3. The owner runs `sudo gts9p-encryption engine` (both keys, about half
       an hour) and restarts: the root through the engine.
    4. Storage speed, same script and cores as the baseline.

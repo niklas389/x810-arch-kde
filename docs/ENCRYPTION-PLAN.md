@@ -246,9 +246,15 @@ layout, among them the PIN's whole way; `engine` (which volume goes
 where) and `convert` (a begun rewrite finished at a start, then opened
 with both keys).
 
-*Not seen yet:* the root itself through the engine, the early boot's path
-on the tablet, a sleep and wake with a mapping open, the speed on the
-root.
+*Seen on the tablet with kernel r62* (the target built in, on `userdata`):
+a volume opened as `init` opens it; the table shows the key's reference,
+not its bytes; mounted over two sleeps, the data from before reads as
+written and what is written after a wake reads the same through dm-crypt;
+after a rewrite the recovery key's token names its new slot.
+
+*Not seen yet:* the root itself through the engine (the early boot takes
+the engine's branch only for a volume in the new layout), and the speed
+on the root.
 
 **6. Setting it up and release.** The order is in section 4 of
 [PLAN.md](PLAN.md). Then PIN change and lockout help in the Companion, and a new
