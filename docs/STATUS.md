@@ -188,7 +188,9 @@ the same bytes as dm-crypt in both directions, 150 MiB written at 1.1 to
 0.73 to 0.86 and 0.84 to 0.96. The root is not on it yet: it has
 4096-byte sectors, which the engine cannot serve as LUKS2 numbers them,
 and is rewritten first (`gts9p-encryption engine`, in linux-gts9p
-7.4.0-45, which is built and not installed).
+7.4.0-45: installed 2026-12-30, `boot`, `init_boot` and `vendor_boot`
+written, **not started yet**; kernel r62 with `dm-inlinecrypt`, early boot
+-16).
 
 **The baseline, not encrypted:**
 
