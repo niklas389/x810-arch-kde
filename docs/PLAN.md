@@ -241,10 +241,12 @@ start only, on the tablet.
       again; the start by itself; a copy of `device/super-kept/` and of
       the partition's image off the laptop; a whole installation from a
       ZIP with the kept copy.
-- [ ] Games (log, 2026-12-30: the processor is the limit): try one without
-      `TU_DEBUG=flushall`; ship the ntsync module; find out what the
-      "Dispatch Thread" is that holds the fastest core, and whether the
-      game's main thread runs better there.
+- [ ] Games (log, 2026-12-30: the processor is the limit): a launcher for
+      Steam's launch options that drops `TU_DEBUG` and keeps the game's
+      main thread on the fastest core (a quarter faster, measured);
+      ship the ntsync module.
+- [ ] `TU_DEBUG=flushall` for GTK 4 programs only, not the whole session;
+      look at one of them without it first.
 - [ ] The number pad at the start a little smaller (the owner; not urgent).
 - [ ] `systemd-oomd` stays out for now (the owner, 2026-12-30).
 - [ ] Heat: the CPU zones have no cooling device, only the hardware's
