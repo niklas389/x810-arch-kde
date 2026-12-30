@@ -1,8 +1,10 @@
 # Giving the whole storage to Linux
 
-Done on 2026-12-28 (docs/log/2026-12-28.md); what differed from
-this plan is under "As it went". Every write named here needs the owner's yes,
-partition by partition (docs/SAFETY.md).
+How Android was removed from this tablet on 2026-12-28, and Linux installed on
+the whole storage ([log](log/2026-12-28.md)). It is a record of one tablet, not a
+general guide; what differed from the plan is under "As it went". Read
+[SAFETY.md](SAFETY.md) first: every write named here needs the owner's yes,
+partition by partition.
 
 ## What Linux needs from the Android side
 
@@ -74,5 +76,4 @@ On the laptop, in the ignored `device/`: `backup-2026-12-23` (all small
 partitions; without `super userdata cache prism`) and
 `before-android-removal-2026-12-25` (`super`, and what Linux has made from the
 Android side: firmware, fingerprint runtime, speaker table, display profile,
-animations, Android's boot set). The owner archived them on the NAS too
-(2026-12-26). Nothing on the tablet itself needs a backup (owner).
+animations, Android's boot set). A second copy is kept away from the laptop.

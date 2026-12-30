@@ -1,5 +1,10 @@
 # How Samsung's under-display fingerprint overlay works (SM-X810, One UI)
 
+> Research notes from before the port's reader worked. The port now draws the
+> target with `packages/gts9p-fingerprint-target` (Qt) and darkens the rest of
+> the screen in the kernel; where this text describes the port's older overlay,
+> it is out of date. [STATUS.md](STATUS.md) says what works.
+
 Date 2026-12-25. This documents **how stock Android / One UI drives the
 under-display (FOD) fingerprint on the Galaxy Tab S9+**: the "tap the sensor, a
 bright circle lights the finger while the rest of the screen looks unchanged"

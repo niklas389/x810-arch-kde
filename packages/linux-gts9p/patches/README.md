@@ -6,7 +6,7 @@ git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git).
 
 `series` lists the patches in order. `tools/build-kernel-series.sh` applies
 them with `git am` (exact match only) and builds with `../config`. The series
-gives tree `70d0d0d3831e0d37bc9207f154259130d48377f6`; the script checks that.
+gives tree `fae9fa6f09336f4028f3fe85fd074bcc84d71b20`; the script checks that.
 
 What has run on the tablet is recorded in docs/STATUS.md.
 
@@ -23,9 +23,9 @@ What has run on the tablet is recorded in docs/STATUS.md.
 | 0110–0111, 0113 | Ours: memory: drop the uH regions the bootloader adds itself; return about 300 MiB of unused virtual-machine and tag regions and the 173 MiB ramdump region | this repository |
 | 0112 | Ours: a visible lowest panel brightness (`min_brightness`) | this repository |
 | 0114–0119 | Ours: the fingerprint mode's darkening in the kernel, in the frame of the panel's high brightness (`fod_dim`, off by default); 0117 also changes how `fod_mode` 0 ends without it | this repository |
-| 0120–0121 | Ours: the 43 MiB of the bootloader's splash picture: the region stays reserved until msm has taken the display over and is then freed (`memory-region` on the MDSS node). NOT yet seen on the tablet |
-| 0122–0123 | Ours: `fod_dim` after the first reads on the tablet: the fingerprint mode's commands in Samsung's order, and the 35 ms before the panel fades again on the way out. Compiled, NOT yet on the tablet | this repository |
-| 0124–0125 | Ours: `fod_dim`: the 8 bpc output dithered while the picture is darkened (`msm.dpu_dither`, 1 by default), and the darkening computed for this panel's 557 cd/m² in the fingerprint mode (the 634 was the Ultra's panel). Compiled, NOT yet on the tablet | this repository |
+| 0120–0121 | Ours: the 43 MiB of the bootloader's splash picture: the region stays reserved until msm has taken the display over and is then freed (`memory-region` on the MDSS node).  On the tablet with the whole series since |
+| 0122–0123 | Ours: `fod_dim` after the first reads on the tablet: the fingerprint mode's commands in Samsung's order, and the 35 ms before the panel fades again on the way out. On the tablet with the whole series since | this repository |
+| 0124–0125 | Ours: `fod_dim`: the 8 bpc output dithered while the picture is darkened (`msm.dpu_dither`, 1 by default), and the darkening computed for this panel's 557 cd/m² in the fingerprint mode (the 634 was the Ultra's panel). On the tablet with the whole series since | this repository |
 | 0126–0129 | Ours: `fod_dim`: a darkening curve of this panel's own, fitted by eye on the tablet, and a round light instead of the reader's rectangle (`fod_dim_round`, on by default). On the tablet since 2026-12-25, confirmed by the owner | this repository |
 | 0130 | Ours: serial: qcom-geni: an interrupt between "suspended" and the port's shutdown is handled, not refused; refused, the kernel switched the Bluetooth UART's interrupt off until the next boot. Fit for upstream. On the tablet since 2026-12-25; 30 of 30 timed sleeps without the fault | this repository |
 | 0131 | Ours: the bootloader's picture is copied into the console's framebuffer and shown again at once, the panel held in reset meanwhile (no static, no white flash); with `FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER`. On the tablet with 0132: the picture comes back after a dark gap, with some static | this repository |
@@ -209,7 +209,8 @@ source; NOT yet proven on the tablet:
 The reader under the display needs the whole panel at 634 cd/m2
 (`fod_mode`).  User space hid that with a dark layer of its compositor, which
 cannot be made to meet the panel's command: a flash at the start and end of
-every read.  NOT yet seen on the tablet; `fod_dim` is off in the kernel.
+every read.  Works on the tablet with 0126–0129; `fod_dim` is off in the
+kernel by default.
 
 | Patch | Change |
 |---|---|

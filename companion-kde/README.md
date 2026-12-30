@@ -20,6 +20,7 @@ the logic.
 | `galaxy_companion_kde/pages.py` | The pages and the condition each is shown under |
 | `galaxy_companion_kde/*_bridge.py` | One `QObject` for each page: properties, slots and signals for QML |
 | `galaxy_companion_kde/hardware_service.py` | The state of upstream's session service, and whether it runs |
+| `galaxy_companion_kde/boot_check.py` | The results of the check at each start, and the login reminder about a storage that is not encrypted |
 | `galaxy_companion_kde/settings_bridge.py` | Upstream's GSettings (`io.github.agcarbajo.GalaxyCompanion`, in dconf) |
 | `galaxy_companion_kde/keys.py` | The on-screen keyboard and key combinations of "Simulate a key" |
 | `galaxy_companion_kde/background.py`, `helper.py`, `polling.py` | Reads off the GUI thread, `pkexec` runs, refresh while a page is on screen |
@@ -89,8 +90,8 @@ pages say so when it does not run, and what does not work without it.
 | Display & touch | Automatic brightness (`gts9p-auto-brightness`) and forgetting the level it learned from brightness set by hand, the refresh rate (120 Hz, or 60 Hz in the panel's power-saving drive, a mode KWin is asked for through `kscreen-doctor`), screen colours (Vivid or Natural, with `gts9p-display-calibration`), increased touch sensitivity, double tap to wake. Not a page of upstream's: upstream has touch sensitivity on System and double tap on Battery |
 | System | Torch and its brightness, an action for a double press and a hold of each hardware button, USB data |
 | Dualboot | The saved systems with "On next restart" / "Restart now" / "Keep this system", the storage shares, restart into recovery or Download mode, switching without the password, factory reset |
-| Fingerprint | The fingers fprintd has, adding one (it becomes "Fingerprint N"; progress, cancel), an optional name of one's own for each, testing, deleting, the diagnostics log, the overlay switch |
-| Encryption | Whether the tablet is encrypted, by what, the boot PIN, the recovery key, the copy of the header, what the next start is asked for and what came of the last PIN; asking for a new boot PIN or for the encryption at the next start, taking that back, Plasma's restart screen; the commands for what needs a key typed. Not a page of upstream's; shown when `/usr/bin/gts9p-encryption` (`packages/linux-gts9p`) is there. See below |
+| Fingerprint | The fingers fprintd has, adding one (it becomes "Fingerprint N"; progress, cancel), an optional name of one's own for each, testing, deleting, the diagnostics log |
+| Encryption | Whether the tablet is encrypted, by what, the boot PIN, the recovery key, the copy of the header, what the next start is asked for and what came of the last PIN; asking for a new boot PIN or for the encryption at the next start, taking that back, Plasma's restart screen; the commands for what needs a key typed; a warning while the storage is not encrypted, when a locked tablet switches off, and what the check at the start found. Not a page of upstream's; shown when `/usr/bin/gts9p-encryption` (`packages/linux-gts9p`) is there. See below |
 | Battery | Level and readings, charger, fast charging, charge limit, Wi-Fi in sleep, details |
 | Sensors | Compass, accelerometer, gyroscope, magnetometer and ambient light, read while the page is on screen |
 | Developer | USB and wireless debugging with the allowed computers, revoking them, deep sleep |
@@ -137,11 +138,27 @@ Two programs of `packages/linux-gts9p` stand between the page and
 | Program | Words | Polkit |
 |---|---|---|
 | `/usr/libexec/gts9p-encryption-companion-state` | none: prints `gts9p-encryption state` | runs without a question |
-| `/usr/libexec/gts9p-encryption-companion` | `request-pin`, `request-encrypt` (the typed name on its input), `cancel`, `state` | asks every time |
+| `/usr/libexec/gts9p-encryption-companion` | `request-pin`, `request-encrypt` (the typed name on its input), `cancel`, `accept-changes`, `switch-off-never`, `switch-off-4` (`8`, `12`, `24`, `48`), `state` | asks every time |
 
 `gts9p-encryption encrypt` takes its yes from a person: at a terminal, or
 from this helper, which hands on the name typed into the page's question
 after polkit has asked. The command for a terminal is on the page too.
+
+The rest of the page is about three protections of `packages/linux-gts9p`:
+
+- **Startup check.** `gts9p-boot-check` compares, a minute after each start,
+  the boot partitions with the installed package, and `recovery`, `vbmeta`
+  and the encrypted root's header with what was last accepted. The page reads
+  its results from `/var/lib/gts9p-arch/boot-check.result`, without root. "I
+  made this change" accepts the last three; boot partitions that differ are
+  never accepted, the package is installed again. The check shows simple
+  tampering only: whoever replaces the boot partition can also fool it.
+- **Automatic switch-off.** `gts9p-switch-off` switches the tablet off when it
+  was locked or asleep for the chosen hours. Off by default.
+- **The login notifications** are `gts9p-security-notice`'s, not this
+  window's. "Remind me at login" is a file in the user's configuration
+  (`gts9p-security/no-encryption-reminder`) that switches off the one about a
+  storage without encryption; the one about changes cannot be switched off.
 
 ## Where it differs from the GTK window
 

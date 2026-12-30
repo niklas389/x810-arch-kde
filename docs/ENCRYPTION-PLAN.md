@@ -1,7 +1,8 @@
 # Encrypted system with a PIN at boot
 
-The design and where each stage stands, 2026-12-30. The order of the next steps
-is in [PLAN.md](PLAN.md), the reasoning and all runs in
+The design and how each stage was reached, 2026-12-31. **All stages are done**:
+the tablet's root is encrypted and opens by PIN. How to use it is in
+[ENCRYPTION.md](ENCRYPTION.md); open tasks are in [PLAN.md](PLAN.md), the reasoning and all runs in
 [the log](log/2026-12-29-encryption-plan.md) and
 [the day's log](log/2026-12-29.md). The Weaver interface is described in
 [ENCRYPTION-PIN-BUILD.md](ENCRYPTION-PIN-BUILD.md), the choice of Weaver in
@@ -53,9 +54,8 @@ bootloader every system started on the tablet gets it.
   minutes a try it is about 107 tries a day, so every date written as six
   digits falls within a year and the 720 orders of six known digits
   within a week. Eight digits, and no date, are the better PIN. The right
-  key sets the count to 0. Not tried: whether a right read of *another*
-  slot does so too; with an open bootloader that would be a way round the
-  wait (PLAN.md, section 5).
+  key sets the count to 0; a right read of *another* slot does not (tried
+  on 2026-12-30 with test values).
 - A wait runs down only while a session with the element is open, and starts
   over with every new session. Cutting the power or restarting does not shorten
   it; `WEAVER_UPDATE` does not clear it.
@@ -63,8 +63,7 @@ bootloader every system started on the tablet gets it.
   fingerprint start and not the secure processor. Loading, a query and a read
   take about a second.
 
-Not seen: see "Weaver, not seen" under the known faults and limits in
-[STATUS.md](STATUS.md).
+Not seen: see "Encryption in detail" in [STATUS.md](STATUS.md).
 
 ## Stages
 
@@ -213,8 +212,8 @@ opens; only the way the early boot maps it changes:
   and leaves the volume's key in the kernel keyring as a logon key, which
   has no way of being read through the keyring's interface. (Root is not
   kept from kernel memory altogether: the lockdown is at "integrity",
-  which leaves reading through BPF and kprobes open, and kexec is not
-  closed yet, PLAN.md section 5.) `dmsetup` makes the mapping with a
+  which leaves reading through BPF and kprobes open; kexec is off since
+  build r63.) `dmsetup` makes the mapping with a
   reference to it (`:64:logon:gts9p:root`), and `keyctl` takes the key off
   the keyring again. The key is in no file and no command line.
 - Kernel patch 0207: the target printed its key's bytes in its table also
@@ -272,14 +271,12 @@ with `gts9p-encryption engine` while the system ran, then a start: `init`
 opened it by the passphrase through the engine in 2.1 s; mapping
 `gts9p-inline-root` with the key's reference in its table, no key left on
 the keyring; recovery key in slot 2 with its token, passphrase in slot 3.
-Speed in [STATUS.md](STATUS.md): not pinned and on the middle cores small
+Speed in [STORAGE-SPEED.md](STORAGE-SPEED.md): not pinned and on the middle cores small
 reads and writes as without encryption (97 to 99 %), on the small cores
 88 to 91 %; sequential ones at about four fifths, once the free space
 was trimmed. That trim is part of both ways of encrypting from early boot
 -18 and linux-gts9p -47 on.
 
-**6. Setting it up and release.** The order is in section 4 of
-[PLAN.md](PLAN.md). Then PIN change and lockout help in the Companion, and a new
-install ZIP.
-
-If stage 5 fails, stage 3 with a long passphrase is the end state.
+**6. Setting it up and release.** Set up on 2026-12-30: PIN and recovery key,
+the temporary passphrase removed, the header's copy off the tablet. The
+Companion has a page for it. Left: a new install ZIP ([PLAN.md](PLAN.md)).
