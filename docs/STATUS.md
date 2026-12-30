@@ -29,7 +29,8 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   also has the command `gts9p-encryption` (how things stand, the requests
   for the next start, a copy of the LUKS header; since -43 the PIN taken
   off).
-- Built, not on the tablet (2026-12-30, night): kernel r63 (kexec and
+- Installed 2026-12-30 about 20:50 and **not started yet** (linux-gts9p
+  7.4.0-49, galaxy-companion-kde 0.4.5): kernel r63 (kexec and
   the crash-dump kernel off), early boot -21 (number pad, black prompt
   that names no kind of key, brightness stepped by the volume-down key,
   power off when nobody answers, the security review's fixes), Galaxy
