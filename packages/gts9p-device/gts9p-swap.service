@@ -1,0 +1,16 @@
+[Unit]
+Description=Swap on the storage behind compressed memory
+# The swap in memory comes first and goes when this is up; at this point it
+# is empty.
+After=systemd-udevd.service systemd-zram-setup@zram0.service dev-zram0.swap local-fs.target
+Wants=dev-zram0.swap
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+KeyringMode=private
+ExecStart=/usr/bin/gts9p-swap start
+
+[Install]
+WantedBy=multi-user.target

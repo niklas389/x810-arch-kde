@@ -43,9 +43,14 @@ the laptop or read in source code says so. What comes next: [PLAN.md](PLAN.md).
   set after a wait of the secure element that the tool served itself.
   The Companion's page the owner has seen (0.4.6 since has a product's
   wording). Not seen yet: the number pad taking the PIN, the power-off. -21 left its reader of the brightness key running
-  in the system; -22 stops it (virtual machine). Installed about 21:25
-  and **not started yet**: linux-gts9p 7.4.0-50 with early boot -22
-  (only `init_boot` differs from -49).
+  in the system; -22 stops it (virtual machine). Installed and **not
+  started yet**: linux-gts9p 7.4.0-51 with early boot -22 and kernel r64
+  (multi-generation LRU, zswap).
+- **Swap**: compressed in memory (zram, 5.4 GiB). gts9p-device
+  1.0.982-26 is installed with `gts9p-swap`, which will put it on
+  `super` behind zswap once that partition is marked for it (virtual
+  machine; on the tablet it leaves the unmarked partition alone). What an
+  installation reads from `super` is kept in `/var/lib/gts9p-super`.
 - **The root file system is encrypted, and the storage controller
   encrypts it** (2026-12-30): a LUKS2 volume on `linuxroot`, made in
   place by the early boot at the owner's request (13:40 to 13:56, 223 GiB

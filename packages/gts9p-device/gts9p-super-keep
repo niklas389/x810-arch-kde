@@ -1,0 +1,132 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Keep what an installation reads from the partition `super`.
+
+An installation takes its firmware, the fingerprint daemons' Android
+libraries and Samsung's speaker table from Android's vendor, system and
+system_ext partitions inside `super`.  Before `super` becomes swap, this
+copies those files, and only those, to a directory with the same paths; the
+provisioners read that when `super` no longer holds Android's partitions
+(see super_extent() in ubuntu-gts9u-fingerprint-provision).
+
+    gts9p-super-keep make DIRECTORY     copy them (super is only read)
+    gts9p-super-keep verify DIRECTORY   all there, and unchanged since
+
+The files are Samsung's and Qualcomm's: the copy stays on the owner's
+devices and never goes into a repository or a public image.
+"""
+import hashlib
+import importlib.machinery
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import sys
+
+HELPERS = '/usr/libexec/ubuntu-gts9u-fingerprint-provision'
+LIST = 'SHA256SUMS'
+SPEAKER_TABLE = 'etc/SoundBoosterParam.txt'
+
+# What the three readers open.  A name ending in / is a directory whose own
+# files are taken, one with * a pattern.  test: tools/test-super-keep, which
+# runs the readers on super and on the copy and compares what they make.
+WANTED = {
+    'vendor': ['build.prop', SPEAKER_TABLE,
+               'firmware/a740_zap.*', 'firmware/a740_sqe.fw', 'firmware/gmu_gen70200.bin',
+               'firmware/cs35l45-dsp1-spk-prot*', 'firmware/keyboard_stm/stm32_gts9family.bin',
+               'firmware/vpu30_4v.mbn', 'firmware/hpbtfw21*', 'firmware/hpnv21*',
+               'firmware/qca6490/bdwlang.elf', 'firmware/qca6490/amss20.bin',
+               'firmware/qca6490/m3.bin', 'firmware/qca6490/regdb.bin',
+               'etc/sensors/config/*', 'etc/sensors/sns_reg_config'],
+}
+
+
+def load():
+    loader = importlib.machinery.SourceFileLoader('gts9u_fingerprint_provision', HELPERS)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    module.MOUNT_ROOT = Path('/run/gts9p-super-keep')
+    return module
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def wanted(helpers):
+    lists = {name: list(patterns) for name, patterns in WANTED.items()}
+    lists['vendor'] += helpers.VENDOR_FILES.values()
+    # Under system/ or at the image's root, whichever it is; see roots['system'].
+    system = [path for candidates in helpers.SYSTEM_FILES.values()
+              for image, path in candidates if image == 'system'] + [helpers.RUNTIME_APEX]
+    lists['system'] = system + ['system/' + path for path in system]
+    lists['system_ext'] = [helpers.VNDK_APEX]
+    return lists
+
+
+def make(directory):
+    helpers = load()
+    if os.geteuid() != 0:
+        raise SystemExit('gts9p-super-keep: root is needed')
+    if directory.exists():
+        raise SystemExit(f'gts9p-super-keep: {directory} is there already')
+    part = directory.with_name(directory.name + '.part')
+    if part.exists():
+        shutil.rmtree(part)
+    part.mkdir(mode=0o700, parents=True)
+    sums = {}
+    for name, patterns in wanted(helpers).items():
+        extent = helpers.super_extent(name)
+        if extent[0] == 'kept':
+            raise SystemExit('gts9p-super-keep: super does not hold Android\'s partitions any more')
+        with helpers.Mount('super', extent=extent) as root:
+            for pattern in patterns:
+                for source in sorted(root.glob(pattern)):
+                    if not source.is_file():
+                        continue
+                    relative = Path(name) / source.relative_to(root)
+                    target = part / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source, target)   # a link's content, not the link
+                    sums[str(relative)] = digest(target)
+                    if digest(source) != sums[str(relative)]:
+                        raise SystemExit(f'gts9p-super-keep: {relative} was not copied faithfully')
+    (part / LIST).write_text(''.join(f'{sums[p]}  {p}\n' for p in sorted(sums)))
+    os.sync()
+    os.rename(part, directory)
+    size = sum((directory / p).stat().st_size for p in sums)
+    print(f'{len(sums)} files, {size / 1e6:.0f} MB, in {directory}')
+
+
+def verify(directory):
+    try:
+        lines = (directory / LIST).read_text().splitlines()
+    except OSError as error:
+        raise SystemExit(f'gts9p-super-keep: {error}')
+    sums = {path: value for value, path in (line.split('  ', 1) for line in lines)}
+    for needed in ('vendor/' + SPEAKER_TABLE, 'vendor/bin/spdaemon', 'vendor/firmware/a740_sqe.fw',
+                   'vendor/firmware/qca6490/bdwlang.elf', 'vendor/etc/sensors/sns_reg_config'):
+        if needed not in sums:
+            raise SystemExit(f'gts9p-super-keep: {needed} is not in the copy')
+    if not any(p.startswith('system/') for p in sums) or not any(p.startswith('system_ext/') for p in sums):
+        raise SystemExit('gts9p-super-keep: system or system_ext is not in the copy')
+    for path, value in sums.items():
+        try:
+            same = digest(directory / path) == value
+        except OSError as error:
+            raise SystemExit(f'gts9p-super-keep: {error}')
+        if not same:
+            raise SystemExit(f'gts9p-super-keep: {path} has changed')
+    print(f'{len(sums)} files, all as they were copied')
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 3 or sys.argv[1] not in ('make', 'verify'):
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    {'make': make, 'verify': verify}[sys.argv[1]](Path(sys.argv[2]))

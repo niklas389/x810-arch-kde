@@ -76,6 +76,14 @@ for f in age.json results.json; do
   rm -f "$new/var/lib/gts9p-battery/$f"
   [ ! -s "/x810/device/battery/$f" ] || install -Dm644 "/x810/device/battery/$f" "$new/var/lib/gts9p-battery/$f"
 done
+# What a first start reads from `super`, if that is swap now
+# (gts9p-super-keep make; the copy lies in device/super-kept, private).
+rm -rf "$new/var/lib/gts9p-super"
+if [ -d /x810/device/super-kept ]; then
+  (cd /x810/device/super-kept && sha256sum --quiet -c SHA256SUMS)
+  cp -r /x810/device/super-kept "$new/var/lib/gts9p-super"
+  chown -R 0:0 "$new/var/lib/gts9p-super"; chmod 700 "$new/var/lib/gts9p-super"
+fi
 cp "$new"/usr/lib/modules/*/android/{boot,init_boot,vendor_boot,dtbo,vbmeta}.img /out/bundle/
 chmod 644 /out/bundle/*.img
 EOF

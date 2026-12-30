@@ -1,0 +1,143 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# gts9p-swap in a virtual machine, with the real kernel and the programs of
+# the built root file system.  Not tried here: the storage controller's
+# engine (the block layer stands in for it) and systemd's order of things.
+#
+#   test-swap IMAGE_GZ ROOTFS_TREE WORKDIR
+#
+# Run in the x86_64 kernel builder (qemu-system-aarch64, e2fsprogs, sfdisk).
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+image=$(readlink -f "$1"); tree=$(readlink -f "$2"); mkdir -p "$3"; cd "$3"
+rm -rf root; mkdir root
+for p in filesystem glibc bash coreutils gawk grep sed util-linux util-linux-libs cryptsetup device-mapper keyutils \
+	kmod systemd systemd-libs openssl json-c popt zlib zstd xz lz4 gcc-libs libgcc libstdc++ readline ncurses gmp mpfr acl \
+	attr libcap libcap-ng libxcrypt audit pam krb5 e2fsprogs python expat libffi bzip2 pcre2 argon2 libseccomp findutils brotli file; do
+	for d in "$tree"/var/lib/pacman/local/"$p"-[0-9]*/files; do
+		[ -e "$d" ] || continue
+		sed -n '/^%FILES%$/,/^$/{/^%/d;/^$/d;/\/$/d;/^usr\/share\//d;/__pycache__/d;/\/test\//d;/\.a$/d;p}' "$d"
+	done
+done | sort -u | tar -C "$tree" --ignore-failed-read -T - -cf - 2>/dev/null | tar -C root --no-same-owner -xf - || :
+for l in bin:usr/bin sbin:usr/bin lib:usr/lib lib64:usr/lib; do [ -e "root/${l%:*}" ] || ln -s "${l#*:}" "root/${l%:*}"; done
+mkdir -p root/{dev,proc,sys,run,tmp,mnt,etc,var/lib,usr/libexec}
+[ -e root/usr/bin/bash ] && [ -e root/usr/bin/swapon ] && [ -e root/usr/bin/keyctl ] || { echo "the tree lacks programs" >&2; exit 1; }
+install -m755 "$here/gts9p-swap" root/usr/bin/gts9p-swap
+install -m755 "$here/gts9p-super-keep" root/usr/libexec/gts9p-super-keep
+rm -f root/usr/bin/systemctl
+cat > root/usr/bin/systemctl <<'S'
+#!/bin/bash
+# Stands in for systemd: the swap in memory only.
+case "$*" in
+	"stop systemd-zram-setup@zram0.service dev-zram0.swap") swapoff /dev/zram0 && echo 1 > /sys/block/zram0/reset ;;
+	"start dev-zram0.swap") echo zstd > /sys/block/zram0/comp_algorithm; echo 700M > /sys/block/zram0/disksize
+		mkswap -q /dev/zram0 > /dev/null && swapon -p 100 /dev/zram0 ;;
+	*) echo "systemctl: unexpected: $*"; exit 1 ;;
+esac
+S
+cat > root/vm-init <<'S'
+#!/bin/bash
+export PATH=/usr/bin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null; mount -t tmpfs run /run
+exec > /dev/console 2>&1
+mkdir -p /run/lock /run/cryptsetup /dev/disk/by-partlabel; ln -s /dev/vdb1 /dev/disk/by-partlabel/super
+ok() { echo "TEST ok: $1"; }
+bad() { echo "TEST FAILED: $1"; }
+check() { local what=$1; shift; if "$@"; then ok "$what"; else bad "$what"; fi; }
+not() { ! "$@"; }
+chmod 755 /usr/bin/systemctl
+count() { awk -v k="$1" '$1 == k { print $2 }' /proc/vmstat; }
+sum() { sha256sum < /dev/vdb1; }
+in_use() { grep -q '^/dev/dm-' /proc/swaps && ! grep -q zram /proc/swaps; }
+zram_only() { grep -q zram /proc/swaps && ! grep -q '^/dev/dm-' /proc/swaps; }
+# Checks that compare sums prove nothing if the tools do not run.
+for tool in bash sha256sum find dd head tr awk grep swapon swapoff mkswap cryptsetup dmsetup keyctl blkdiscard blockdev python3; do
+	lib=$(ldd "$(command -v $tool)" 2>&1) || :
+	case "$lib" in *"not found"*|"") echo "TEST FAILED: $tool does not run here: $lib"; echo "TEST end"; echo o > /proc/sysrq-trigger; sleep 20 ;; esac
+done
+[ "$(sum | wc -c)" -gt 64 ] || bad "no sum of the partition"
+check "multi-generation LRU is on ($(cat /sys/kernel/mm/lru_gen/enabled))" [ "$(($(cat /sys/kernel/mm/lru_gen/enabled)))" -ge 1 ]
+check "zswap is off at the start" [ "$(cat /sys/module/zswap/parameters/enabled)" = N ]
+systemctl start dev-zram0.swap
+before=$(sum)
+gts9p-swap start
+check "an unmarked partition is left alone" [ "$(sum)" = "$before" ]
+check "and the swap in memory stays" zram_only
+check "claim without the partition's name refuses" not gts9p-swap claim
+check "claim without the kept copy refuses" not gts9p-swap claim super
+k=/var/lib/gts9p-super
+mount -t tmpfs -o size=1m kept /var/lib; mkdir -p $k; (cd $k
+	for f in vendor/etc/SoundBoosterParam.txt vendor/bin/spdaemon vendor/firmware/a740_sqe.fw vendor/firmware/qca6490/bdwlang.elf \
+		vendor/etc/sensors/sns_reg_config system/a system_ext/b; do mkdir -p "${f%/*}"; echo "$f" > "$f"; done
+	sha256sum $(find . -type f -printf '%P\n') > /run/S; mv /run/S SHA256SUMS)
+echo changed >> $k/vendor/bin/spdaemon
+check "claim with a damaged copy refuses" not gts9p-swap claim super
+check "nothing was erased by any of these" [ "$(sum)" = "$before" ]
+echo vendor/bin/spdaemon > $k/vendor/bin/spdaemon
+[ "$(python3 -I /usr/libexec/gts9p-super-keep verify $k 2>&1 | grep -c 'as they were')" = 1 ] || bad "the repaired copy does not verify"
+mount /dev/vdb1 /mnt 2>/dev/null && { check "claim of a mounted partition refuses" not gts9p-swap claim super; umount /mnt; }
+check "claim" gts9p-swap claim super
+check "claim gave the space back to the storage" [ "$(tail -c +1048577 /dev/vdb1 | head -c 4M | tr -d "\\0" | wc -c)" = 0 ]
+finish() { echo "TEST end"; echo o > /proc/sysrq-trigger; sleep 20; }
+path=$(sed -n 's/.*swaptest=\([a-z]*\).*/\1/p' /proc/cmdline)
+[ "$path" = processors ] || export GTS9P_SWAP_ENGINE=force
+pressure() {	# more than memory and zswap hold, half of it compressible
+	mount -t tmpfs -o size=3g,huge=never fill /mnt
+	local i a b wb=$(count zswpwb)
+	for i in $(seq 15); do
+		{ head -c 50M /dev/urandom; yes "PLAINTEXT-MARK-$i" | head -c 50M; } > /mnt/$i || { bad "writing under pressure"; return; }
+		sha256sum < /mnt/$i > /run/sum.$i
+	done
+	gts9p-swap status
+	b=0; for i in $(seq 15); do [ "$(sha256sum < /mnt/$i)" = "$(cat /run/sum.$i)" ] || b=1; done
+	check "$1: 1500 MiB in $(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo) MiB of memory come back as written" [ $b = 0 ]
+	check "$1: zswap took pages ($(count zswpout))" [ "$(count zswpout)" -gt 0 ]
+	check "$1: zswap wrote cold ones to the partition ($(($(count zswpwb) - wb)))" [ "$(count zswpwb)" -gt "$wb" ]
+	sync; echo 3 > /proc/sys/vm/drop_caches
+	check "$1: no plain text on the partition" not grep -qa PLAINTEXT-MARK /dev/vdb1
+	umount /mnt
+}
+gts9p-swap start
+check "in use, and the swap in memory gone" in_use
+in_use || finish
+target=inlinecrypt; [ "$path" = engine ] || target=crypt
+check "the mapping is $target" sh -c "dmsetup table gts9p-swap | grep -q ' $target '"
+check "no key is left on the keyring" not keyctl search @s logon gts9p:swap
+check "a second start changes nothing" gts9p-swap start
+check "claim while in use changes nothing" sh -c 'gts9p-swap claim super | grep -q already'
+pressure "$path"
+gts9p-swap stop
+check "after stop the swap in memory is back" zram_only
+echo Y > /run/x; mount --bind /run/x /usr/bin/mkswap
+gts9p-swap start
+check "if mkswap fails the swap in memory stays" zram_only
+check "and no mapping is left" [ ! -e /dev/mapper/gts9p-swap ]
+finish
+S
+chmod 755 root/vm-init root/usr/bin/systemctl
+zcat "$image" > Image
+rm -f root.img super.img super.part
+mke2fs -q -t ext4 -d root root.img 1200M
+mkdir -p old; head -c 5M /dev/urandom > old/android
+mke2fs -q -t ext4 -d old super.part 2500M
+truncate -s 2502M super.img
+printf 'label: gpt\nstart=256, size=640000, name=super\n' | sfdisk -q --sector-size 4096 super.img
+dd if=super.part of=super.img bs=1M seek=1 conv=notrunc,sparse status=none; rm super.part
+# The two ways of encrypting, each in a machine of its own, side by side.
+one() {
+	cp --sparse=always root.img "root-$1.img"; cp --sparse=always super.img "super-$1.img"
+	timeout 600 qemu-system-aarch64 -M virt -cpu max -smp 4 -m 1000 -nographic -no-reboot -kernel Image \
+		-append "console=ttyAMA0 root=/dev/vda rw init=/vm-init panic=1 quiet swaptest=$1" \
+		-drive if=none,file="root-$1.img",format=raw,id=d0 -device virtio-blk-pci,drive=d0 \
+		-drive if=none,file="super-$1.img",format=raw,id=d1,discard=unmap \
+		-device virtio-blk-pci,drive=d1,logical_block_size=4096,physical_block_size=4096 < /dev/null > "log-$1" 2>&1 || :
+	rm "root-$1.img" "super-$1.img"
+}
+one processors & one engine & wait
+failed=0
+for log in log-processors log-engine; do
+	echo "== $log"
+	grep -a -E '^(TEST|gts9p-swap:|gts9p-super-keep:|zswap:|zswp|Zswap)|Oops|BUG:|Call trace|Out of memory' $log || :
+	grep -aq 'TEST end' $log && ! grep -aqE 'TEST FAILED|Oops|BUG:|Call trace|Out of memory' $log || failed=1
+done
+[ $failed = 0 ] && echo "swap test passed"

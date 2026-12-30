@@ -131,7 +131,23 @@ through a virtio touchscreen by `test-ui`. Look at the pictures it leaves in
 `WORKDIR/ui/`. The panel, its brightness and its touch layer are the tablet's
 alone.
 
+## The swap in a virtual machine
+
+    X810_BUILDER=$PWD/work/kbuilder tools/rootless-builder.sh \
+        /x810/packages/gts9p-device/test-swap /kwork74/rNN/out/Image.gz /x810/work/new /kwork74/swaptest
+
+runs `gts9p-swap` with the real kernel in two machines side by side, one
+for each way of encrypting: what it refuses, more data than memory and
+back, no plain text on the partition, and the swap in memory kept when a
+step fails. About five minutes. The storage controller's engine and
+systemd's order of things are the tablet's alone.
+
 ## Installation ZIP for TWRP
+
+If `device/super-kept/` is there (made on the tablet by `gts9p-super-keep
+make`, fetched as root, private), the image gets it as
+`/var/lib/gts9p-super`: a tablet whose `super` is swap needs it for the
+first start.
 
     [ANDROID_PERCENT=50] tools/make-install-zip.sh USER [~/.ssh/id_ed25519.pub]
 

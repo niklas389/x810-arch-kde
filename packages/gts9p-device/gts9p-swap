@@ -1,0 +1,149 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Swap on the partition `super`, behind zswap:
+#
+#   memory -> zswap (compressed, in memory) -> super (encrypted)
+#
+# zswap keeps what was used last and writes the coldest pages out.  The
+# partition gets a new random key at every start: what was swapped out can
+# not be read after the tablet has been switched off, and there is nothing
+# to resume from (no hibernation).
+#
+#   gts9p-swap status      what is in use (needs no root)
+#   gts9p-swap start       what gts9p-swap.service does at every start
+#   gts9p-swap stop        back to compressed swap in memory (zram)
+#   gts9p-swap claim super ERASES the partition and marks it as swap
+#
+# `super` holds Android's vendor files until the owner gives it up, and an
+# installation reads its firmware there.  So `start` uses the partition only
+# if it begins with the mark that `claim` writes, and otherwise leaves it and
+# the swap in memory as they are.  `claim` wants the kept copy of those files
+# first (gts9p-super-keep).
+#
+# If anything fails, the swap in memory stays: it is switched off last.
+set -u
+part=${GTS9P_SWAP_PART:-/dev/disk/by-partlabel/super}
+kept=${GTS9P_SUPER_KEPT:-/var/lib/gts9p-super}
+name=gts9p-swap
+mark='gts9p swap, format 1'
+offset=2048		# where the swap begins, in 512-byte sectors (1 MiB)
+zswap=/sys/module/zswap/parameters
+pool=30			# at most so much of the memory for compressed pages, %
+
+say() { echo "gts9p-swap: $*"; }
+die() { say "$*" >&2; exit 1; }
+
+marked() { [ "$(head -c ${#mark} "$1" 2>/dev/null | tr -d '\0')" = "$mark" ]; }
+
+# Nothing may hold the partition: no file system, no mapping, no swap.
+unused() {
+	local d
+	d=$(basename "$(readlink -f "$1")")
+	[ -z "$(ls "/sys/class/block/$d/holders" 2>/dev/null)" ] &&
+		! grep -q "^$(readlink -f "$1") " /proc/mounts /proc/swaps
+}
+
+# The storage controller's own encryption if there is one, as for the root;
+# else the processors'.
+map() {
+	local dev=$1 size queue mask key rc
+	size=$(($(blockdev --getsz "$dev") - offset))
+	size=$((size - size % 8))
+	[ "$size" -gt 8 ] || return 1
+	queue=/sys/class/block/$(basename "$(readlink -f "$dev")")
+	[ -d "$queue/queue" ] || queue=$queue/..
+	# (GTS9P_SWAP_ENGINE=force: test-swap, where the block layer stands in.)
+	# 512: the size of the pieces it has to encrypt in.
+	mask=$(cat "$queue/queue/crypto/modes/AES-256-XTS" 2>/dev/null)
+	if { [ $((${mask:-0} & 512)) != 0 ] || [ "${GTS9P_SWAP_ENGINE:-}" = force ]; } && dmsetup targets | grep -q '^inlinecrypt '; then
+		if key=$(head -c 64 /dev/urandom | keyctl padd logon gts9p:swap @s); then
+			echo "0 $size inlinecrypt aes-xts-plain64 :64:logon:gts9p:swap 0 $dev $offset 2 keytype:raw allow_discards" |
+				dmsetup create $name
+			rc=$?
+			keyctl unlink "$key" @s > /dev/null
+			[ $rc != 0 ] || { say "encrypted by the storage controller"; return 0; }
+		fi
+		say "the storage controller's encryption could not be used; the processors do it" >&2
+	fi
+	cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 512 --key-file /dev/urandom \
+		--offset $offset --allow-discards "$dev" $name && say "encrypted by the processors"
+}
+
+unmap() { dmsetup remove --retry $name 2>/dev/null; }
+
+start() {
+	[ "$(id -u)" = 0 ] || die "root is needed"
+	[ -b "$part" ] || { say "there is no partition for it; the swap stays in memory"; return 0; }
+	marked "$part" || { say "the partition is not marked as swap; it is left alone"; return 0; }
+	! swapon --show=NAME --noheadings | grep -qx "$(readlink -f /dev/mapper/$name)" || { say "already in use"; return 0; }
+	[ -w $zswap/enabled ] || die "the kernel has no zswap; the swap stays in memory"
+	unmap
+	# The key passes through a keyring of this run's own, gone when it ends.
+	if [ -z "${GTS9P_SWAP_SESSION:-}" ]; then
+		GTS9P_SWAP_SESSION=1 exec keyctl session - "$0" start
+	fi
+	unused "$part" || die "something uses the partition; the swap stays in memory"
+	map "$part" || die "the partition could not be mapped; the swap stays in memory"
+	# udev makes the node; without it (test-swap) dmsetup has to.
+	for _ in 1 2 3 4 5 6 7 8 9 10; do [ -b /dev/mapper/$name ] && break; sleep 0.2; done
+	[ -b /dev/mapper/$name ] || dmsetup mknodes $name
+	mkswap --quiet --label gts9p-swap /dev/mapper/$name > /dev/null || { unmap; die "mkswap failed; the swap stays in memory"; }
+	# zswap first, so that no page goes to the partition uncompressed.
+	if ! { echo zstd > $zswap/compressor && echo $pool > $zswap/max_pool_percent &&
+		echo Y > $zswap/shrinker_enabled && echo Y > $zswap/enabled; }; then
+		unmap
+		die "zswap could not be set up; the swap stays in memory"
+	fi
+	if ! swapon --discard=once --priority 10 /dev/mapper/$name; then
+		echo N > $zswap/enabled
+		unmap
+		die "swapon failed; the swap stays in memory"
+	fi
+	# Last: with zram in front, zswap would never see a page.
+	if grep -q '^/dev/zram0 ' /proc/swaps; then
+		systemctl stop systemd-zram-setup@zram0.service dev-zram0.swap ||
+			say "the swap in memory (zram) could not be switched off"
+	fi
+	say "in use"
+}
+
+stop() {
+	[ "$(id -u)" = 0 ] || die "root is needed"
+	[ -e /dev/mapper/$name ] || { say "not in use"; return 0; }
+	systemctl start dev-zram0.swap || say "the swap in memory (zram) did not start"
+	swapoff /dev/mapper/$name || die "swapoff failed; the partition stays in use"
+	echo N > $zswap/enabled
+	unmap
+}
+
+claim() {
+	local d
+	[ "$(id -u)" = 0 ] || die "root is needed"
+	[ "${1:-}" = super ] || die "to erase the partition, name it: gts9p-swap claim super"
+	[ -b "$part" ] || die "there is no such partition"
+	! marked "$part" || { say "already marked"; return 0; }
+	/usr/libexec/gts9p-super-keep verify "$kept" || die "there is no complete copy of what an installation needs from it: nothing was erased"
+	unused "$part" || die "something uses the partition: nothing was erased"
+	d=$(readlink -f "$part")
+	[ -e "/sys/class/block/${d##*/}/partition" ] || die "not a partition"
+	blkdiscard -f "$d" || say "could not be discarded; its beginning is overwritten all the same"
+	dd if=/dev/zero of="$d" bs=1M count=1 oflag=direct conv=fsync status=none &&
+		{ printf '%s' "$mark"; head -c $((4096 - ${#mark})) /dev/zero; } |
+		dd of="$d" bs=4096 count=1 iflag=fullblock oflag=direct conv=fsync,notrunc status=none || die "it could not be written"
+	marked "$part" || die "the mark is not there after writing it"
+	say "the partition is swap from the next start on, or now with: systemctl start gts9p-swap"
+}
+
+status() {
+	cat /proc/swaps
+	echo "zswap: enabled $(cat $zswap/enabled 2>/dev/null || echo "not in the kernel"), $(cat $zswap/compressor 2>/dev/null), at most $(cat $zswap/max_pool_percent 2>/dev/null) % of the memory"
+	awk '/^(Zswap|Zswapped|SwapTotal|SwapFree):/ { printf "%s %d MiB\n", $1, $2 / 1024 }
+	' /proc/meminfo
+	awk '$1 == "zswpout" || $1 == "zswpin" || $1 == "zswpwb" || $1 == "pswpout" || $1 == "pswpin" { print $1, $2 }' /proc/vmstat
+}
+
+case "${1:-}" in
+	start|stop|status) "$1" ;;
+	claim) claim "${2:-}" ;;
+	*) sed -n '3,25s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac
