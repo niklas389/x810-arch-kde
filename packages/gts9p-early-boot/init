@@ -56,7 +56,11 @@
 # secure element's slot for tests (14): the whole of the PIN's way, with a
 # PIN that protects nothing.  Slot 15 holds the value of the root's PIN and
 # is the root's alone: a test volume whose token names it is not asked for
-# by PIN, so that no test writes that slot or spends its tries.  With early-unlock-test.answers the lines of that file
+# by PIN, so that no test writes that slot or spends its tries.  And while
+# the root has a PIN, no test volume gets one or is asked for by one: the
+# secure element keeps one record for the states of all its slots, and a
+# PIN set in slot 14 would leave slot 15 without its state.  With
+# early-unlock-test.answers the lines of that file
 # answer in the keyboard's place, for runs that nobody sits at; the root is
 # never asked for that way.
 #
@@ -65,12 +69,20 @@
 # tool of tools/weaver-probe is run from here once the root is mounted: its
 # read-only configuration query, and with the files key and value in that
 # directory one read of slot 14, the tests' slot (not 15: a read with a
-# test key would count as a wrong try of the root's PIN).  The directory is renamed to
+# test key would count as a wrong try of the root's PIN; and no read at all
+# while the root has a PIN).  The directory is renamed to
 # early-weaver-test.ran before anything is sent, so one request is one run,
 # and the tool's output is left in it as the file log.  The trusted app's
 # signed files are read from the tablet's own firmware partition, mounted
 # read-only for that time; the two kernel modules come from this ramdisk
 # (gts9p-element says what stays loaded and why).
+#
+# A prompt that nobody touches for five minutes (gts9p.idle= on the kernel
+# command line: other seconds, 0 for never) switches the tablet off, after
+# saying so: the panel is an OLED, and the battery is not for waiting.  The
+# time does not count while the secure element makes the next PIN wait, for
+# that wait runs down only while the tablet is on.  See switch_off for what
+# each prompt leaves behind.  The self-test's prompts never switch off.
 #
 # On failure it says why on the screen and the kernel log, then exits: init
 # exiting panics the kernel, and panic=10 on the command line reboots.
@@ -107,14 +119,19 @@ root=
 fstype=ext4
 crypt=PARTLABEL=linuxroot
 inline=auto
+idle_seconds=300
 for arg in $(cat /proc/cmdline); do
 	case "$arg" in
 		root=*) root=${arg#root=} ;;
 		rootfstype=*) fstype=${arg#rootfstype=} ;;
 		gts9p.cryptroot=*) crypt=${arg#gts9p.cryptroot=} ;;
 		gts9p.inline=*) inline=${arg#gts9p.inline=} ;;
+		gts9p.idle=*) idle_seconds=${arg#gts9p.idle=} ;;
 	esac
 done
+# Anything else than a number of seconds below 3000 (unl0kr takes 3600 at
+# most) is the default.
+case "$idle_seconds" in [0-9]|[1-9][0-9]|[1-9][0-9][0-9]|[12][0-9][0-9][0-9]) ;; *) idle_seconds=300 ;; esac
 [ -n "$root" ] || fail "no root= on the kernel command line"
 
 # The block device a specification names, or nothing.
@@ -133,13 +150,15 @@ find_device() {
 }
 
 # The bootloader leaves the panel at its brightest, which suits its logo and
-# not a keyboard.  The system sets its own brightness later.
+# not a keyboard that may stay up for minutes.  7 % of this panel's 420 cd/m2
+# are about 30 for white, and the keyboard's grey text has a third of that.
+# The system sets its own brightness later.
 dim_panel() {
 	local light max
 	for light in /sys/class/backlight/*; do
 		[ -w "$light/brightness" ] || continue
 		max=$(cat "$light/max_brightness") || continue
-		echo $((max * 15 / 100)) > "$light/brightness" 2>/dev/null ||
+		echo $((max * 7 / 100)) > "$light/brightness" 2>/dev/null ||
 			log "the brightness of ${light##*/} could not be set"
 	done
 }
@@ -173,16 +192,84 @@ pass=
 ask_seconds=	# not empty: the keyboard is given up after that many seconds
 ask_answers=	# the self-test's only: a file whose lines answer in the keyboard's place
 ask_line=0
+ask_conf=/tmp/unl0kr-ask.conf	# this prompt's own settings, over /etc/unl0kr.conf
+ask_pad=yes	# empty: the number pad failed at this start
+idle_status=3	# the keyboard's exit status when nobody touched it
+
+# One run of the on-screen keyboard: the answer in $pass, the status its own.
+# KIND pin: it starts with the number pad.  IDLE: seconds without a touch or
+# a key after which it ends with $idle_status; 0: it does not.
+#   keyboard MESSAGE KIND IDLE
+keyboard() {
+	{
+		printf '[general]\ntimeout=%s\ntimeout_status=%s\n' "$3" "$idle_status"
+		[ "$2" != pin ] || printf '[keyboard]\nnumpad=true\n'
+	} > "$ask_conf"
+	if [ -n "$ask_seconds" ]; then
+		pass=$(timeout "$ask_seconds" unl0kr -n -C "$ask_conf" -m "$1" 2>/dev/kmsg)
+	else
+		pass=$(unl0kr -n -C "$ask_conf" -m "$1" 2>/dev/kmsg)
+	fi
+}
+
+#   ask MESSAGE [pin]
+# With "pin" on the number pad, which has a button to the full keyboard.  If
+# the number pad does not start or does not end as it should, the full
+# keyboard takes its place, for the rest of this start.
 ask() {
+	local kind=${2:-} idle counts rc
 	if [ -n "$ask_answers" ]; then
 		ask_line=$((ask_line + 1))
 		pass=$(sed -n "${ask_line}p" "$ask_answers")
 		log "self-test: answer $ask_line from the file to: $1"
-	elif [ -n "$ask_seconds" ]; then
-		pass=$(timeout "$ask_seconds" unl0kr -n -m "$1" 2>/dev/kmsg)
-	else
-		pass=$(unl0kr -n -m "$1" 2>/dev/kmsg)
+		return
 	fi
+	[ -n "$ask_pad" ] || kind=
+	idle=$idle_seconds
+	[ -z "$ask_seconds" ] || idle=0
+	while :; do
+		# A round that begins while the element still counts a wait down
+		# is not held against anybody; the first one after it is.
+		counts=yes
+		! element_waits || counts=
+		keyboard "$1" "$kind" "$idle"
+		rc=$?
+		[ $rc != 0 ] && [ -z "$pass" ] || return 0
+		if [ $rc = "$idle_status" ]; then
+			[ -z "$counts" ] || switch_off
+		elif [ -n "$kind" ]; then
+			log "the number pad ended with status $rc; the full keyboard takes its place"
+			kind=
+			ask_pad=
+		else
+			# It is asked for again: not many times a second, which
+			# would push the reason out of the kernel log.
+			log "the keyboard ended with status $rc"
+			pause 1
+			return 0
+		fi
+	done
+}
+
+# Nobody answers.  Every prompt stands before the first change that its answer
+# would bring, so there is nothing to undo:
+# - what opens the root (PIN, passphrase, recovery key, also for an encryption
+#   that was interrupted): nothing is mounted, and the header is as it was;
+# - a new passphrase for encrypting: nothing is encrypted yet, the root is
+#   mounted read-only, and the request stays for the next start;
+# - a new PIN: the one from before still holds, the root is mounted
+#   read-only, and the request was taken back, with "did not come to its end"
+#   as its result.  The root is open at that point, with nobody there.
+# The session with the secure element is closed.
+switch_off() {
+	show ""
+	show "No input for $(span "$idle_seconds"). Switching off."
+	element_stop
+	pause 5
+	sync
+	poweroff -f
+	pause 10
+	log "the tablet did not switch off; asking again"
 }
 
 # The storage controller's engine.  A LUKS2 volume that it can serve is
@@ -249,6 +336,16 @@ inline_fits() {
 # The mapping, with the key that cryptsetup left in the keyring as
 # gts9p:NAME.  Of cryptsetup's options it knows --allow-discards and
 # --readonly.
+# The volume's key goes off the keyring again; the mapping has its own hold
+# on it.
+#   inline_forget NAME
+inline_forget() {
+	local id
+	id=$(keyctl search @u logon "gts9p:$1" 2>/dev/null) && keyctl unlink "$id" @u > /dev/null 2>&1
+	! keyctl search @u logon "gts9p:$1" > /dev/null 2>&1 ||
+		log "the key of $1 is still on the keyring"
+}
+
 inline_map() {
 	local device=$1 name=$2 size option features=keytype:raw count=1 readonly= id rc
 	shift 2
@@ -269,9 +366,7 @@ inline_map() {
 				rc=$?
 			fi ;;
 	esac
-	id=$(keyctl search @u logon "gts9p:$name" 2>/dev/null) && keyctl unlink "$id" @u > /dev/null 2>&1
-	! keyctl search @u logon "gts9p:$name" > /dev/null 2>&1 ||
-		log "the key of $name is still on the keyring"
+	inline_forget "$name"
 	return $rc
 }
 
@@ -296,6 +391,8 @@ luks_open() {
 		# 2 is cryptsetup's word for a key that is not the volume's.
 		[ $rc != 2 ] || return 1
 		if [ $rc != 0 ]; then
+			# Whatever it got as far as: no key stays on the keyring.
+			inline_forget "$name"
 			inline_why="cryptsetup could not hand the key to the kernel (status $rc)"
 		elif inline_map "$device" "$name" "$@"; then
 			opened_through="the storage controller's engine"
@@ -592,6 +689,31 @@ element_ready() {
 	done
 }
 
+# Whether the element is still counting a wait down.  The tool's lines say so,
+# not a clock: the wait is over when "ready" has come.  If the tool has ended,
+# nothing counts.
+element_waits() {
+	local word number
+	while [ "$element_state" = waiting ] && read -t 0 <&4; do
+		if ! read -t 1 -r word number <&4; then
+			! element_runs || return 0
+			word=ended
+		fi
+		case "$word" in
+			ready)
+				element_state=ready
+				pin_wait=0 ;;
+			wait)
+				pin_wait=$number ;;
+			*)
+				log "the Weaver tool said, during a prompt: $word $number"
+				pin_wait=0
+				break ;;
+		esac
+	done
+	[ "$element_state" = waiting ] && [ "$pin_wait" != 0 ]
+}
+
 # One key to the element.  0: its value is in $pin_dir/secret.  1: refused;
 # $pin_note says so.  2: the element is not to be had any more.
 pin_try() {
@@ -675,8 +797,31 @@ forget() {
 # 0, that many times at most.  $unlocked_by then says what did: passphrase
 # or pin.
 # $pin_for: the secure element's slot that a PIN of the volume being opened
-# may live in.  15 is the root's; the self-test sets 14 for its volume.
+# may live in.  15 is the root's; the self-test sets 14 for its volume, or
+# none while the root has a PIN.
 pin_for=15
+
+# Whether the root, as opened at this start ($opened), has a PIN.  The
+# secure element then holds the root's value in slot 15, and nothing else
+# is written to or tried in the element: a seed for another slot sends
+# every other slot's state as unset, and the write after it stores that
+# (tools/weaver-probe), which would leave the root's PIN opening nothing.
+root_has_pin() {
+	[ -n "$opened" ] || return 1
+	cryptsetup luksDump "$opened" 2>/dev/null | grep -q '^ *[0-9][0-9]*: gts9p-weaver$'
+}
+
+# Whether DEVICE has a recovery key: the token that systemd-cryptenroll
+# leaves, and the key slot it names.  The token alone opens nothing.
+#   recovery_there DEVICE
+recovery_there() {
+	local dump slot
+	dump=$(cryptsetup luksDump "$1" 2>/dev/null) || return 1
+	slot=$(printf '%s\n' "$dump" | sed -n '/^Tokens:/,/^Digests:/p' |
+		sed -n '/: systemd-recovery$/,/Keyslot:/s/^[[:space:]]*Keyslot: *\([0-9][0-9]*\)$/\1/p' | head -n 1)
+	[ -n "$slot" ] || return 1
+	printf '%s\n' "$dump" | sed -n '/^Keyslots:/,/^Tokens:/p' | grep -q "^  $slot: luks2\$"
+}
 resumed=
 unlock() {
 	local device=$1 name=$2 tries=$3 asked=0 prompt message typed key refused= pin=
@@ -704,7 +849,7 @@ unlock() {
 	fi
 	while [ "$tries" = 0 ] || [ $asked -lt "$tries" ]; do
 		asked=$((asked + 1))
-		ask "$message"
+		ask "$message" ${pin:+pin}
 		message="That did not open it. $prompt"
 		typed=$pass
 		pass=
@@ -786,11 +931,20 @@ unlock() {
 				show "Encrypting this tablet was interrupted and goes on now."
 				show "Do not switch it off."
 				show ""
+				enc_seen=$(grep -c '' "$encrypt_log" 2>/dev/null)
 				printf %s "$pass" | gts9p-encrypt-root resume "$device" > /dev/tty0 2>> "$encrypt_log"
-				case $? in
+				enc_rc=$?
+				# What it said goes to the kernel log too: the screen is gone
+				# with the next start.
+				tail -n +$((${enc_seen:-0} + 1)) "$encrypt_log" 2>/dev/null | grep '^gts9p-encrypt-root:' |
+					while IFS= read -r enc_line; do log "$enc_line"; done
+				case $enc_rc in
 					0) resumed=yes ;;
 					3) continue ;;
-					*) fail "the encryption of $device could not be finished; see docs/ENCRYPTION-PLAN.md" ;;
+					*)
+						# Also a header whose record of an encryption is not
+						# cryptsetup's own: somebody else may have written it.
+						fail "the encryption of $device could not be finished; see docs/ENCRYPTION-PLAN.md" ;;
 				esac
 			fi
 			if open_volume "$device" "$name" "$@"; then
@@ -819,12 +973,44 @@ weak_pin() {
 	return 1
 }
 
+# A day and a month, two digits each.
+date_dm() {
+	case "$1" in 0[1-9]|[12][0-9]|3[01]) ;; *) return 1 ;; esac
+	case "$2" in 0[1-9]|1[0-2]) ;; *) return 1 ;; esac
+}
+
+# A PIN that reads as a date: six digits as day, month and a year of two
+# digits in one of the three usual orders, eight with a year of 19.. or
+# 20...  Dates are what is tried first after the patterns, and there are
+# few of them: every one of six digits falls within a year of waits.
+date_pin() {
+	local a b c
+	case ${#1} in
+		6)
+			a=${1%????}; b=${1#??}; b=${b%??}; c=${1#????}
+			date_dm "$a" "$b" || date_dm "$b" "$a" || date_dm "$c" "$b" ;;
+		8)
+			case "$1" in
+				19??????|20??????)
+					b=${1#????}
+					! date_dm "${b#??}" "${b%??}" || return 0 ;;
+			esac
+			case "$1" in
+				????19??|????20??)
+					a=${1%??????}; b=${1#??}; b=${b%????}
+					date_dm "$a" "$b" || date_dm "$b" "$a" ;;
+				*) return 1 ;;
+			esac ;;
+		*) return 1 ;;
+	esac
+}
+
 # A new PIN, typed twice alike, in $pass.  Fails on an empty answer.
 ask_new_pin() {
 	local first again="(leave empty for not now)"
-	local message="Choose a PIN for $asked_for: 6 digits or more $again"
+	local message="Choose a PIN for $asked_for: 6 digits or more, better 8 $again"
 	while :; do
-		ask "$message"
+		ask "$message" pin
 		[ -n "$pass" ] || return 1
 		case "$pass" in
 			*[!0-9]*)
@@ -839,8 +1025,12 @@ ask_new_pin() {
 			message="That one is among the first guesses. Choose another PIN $again"
 			continue
 		fi
+		if date_pin "$pass"; then
+			message="That one reads as a date, an early guess. Choose another PIN $again"
+			continue
+		fi
 		first=$pass
-		ask "Enter the same PIN once more"
+		ask "Enter the same PIN once more" pin
 		[ "$pass" = "$first" ] && return 0
 		message="The two were not the same. Choose a PIN $again"
 	done
@@ -880,7 +1070,7 @@ pin_old_kill() {
 pin_result=
 pin_auth=
 set_pin() {
-	local device=$1 slot=$2 salt key keyslot firmware rc old_id= old_keyslot=
+	local device=$1 slot=$2 salt key keyslot firmware rc tool told old_id= old_keyslot=
 	pin_auth=$pass
 	pass=
 	if ! [ -x /usr/bin/gts9p-weaver-probe ] || ! [ -x /usr/bin/gts9p-element ] ||
@@ -900,8 +1090,11 @@ set_pin() {
 		pin_result="not set: the volume is still being encrypted"
 		return 1
 	fi
-	if [ "$3" = recovery ] && ! cryptsetup luksDump "$device" 2>/dev/null |
-			grep -q '^ *[0-9][0-9]*: systemd-recovery$'; then
+	if [ "$slot" != 15 ] && root_has_pin; then
+		pin_result="not set: the root has a PIN, and the secure element would lose it to another one"
+		return 1
+	fi
+	if [ "$3" = recovery ] && ! recovery_there "$device"; then
 		pin_result="not set: this tablet has no recovery key yet (systemd-cryptenroll --recovery-key)"
 		return 1
 	fi
@@ -961,8 +1154,24 @@ set_pin() {
 	: > "$pin_dir/set.log"
 	if firmware=$(gts9p-element up 2>/dev/kmsg); then
 		if gts9p-element rail-on 2>/dev/kmsg; then
-			WEAVER_HWVAULT_DIR=$firmware timeout -s KILL 120 gts9p-weaver-probe seed-write-read \
-				"$slot" "$pin_dir/new-key" "$pin_dir/new-secret" > "$pin_dir/set.log" 2>&1
+			# After wrong PINs the element has a wait pending, anew in each
+			# session.  The tool serves it before it writes (a value written
+			# into a wait might not be read back, and the PIN from before
+			# would be gone for nothing), for an hour at most.
+			WEAVER_WAIT_SECONDS=3600 WEAVER_HWVAULT_DIR=$firmware timeout -s KILL 3900 \
+				gts9p-weaver-probe seed-write-read \
+				"$slot" "$pin_dir/new-key" "$pin_dir/new-secret" > "$pin_dir/set.log" 2>&1 &
+			tool=$!
+			told=
+			while kill -0 "$tool" 2>/dev/null; do
+				if [ -z "$told" ]; then
+					told=$(sed -n 's/^WAIT: after [0-9]* s the wait is \([1-9][0-9]*\)$/\1/p' "$pin_dir/set.log" | head -n 1)
+					[ -z "$told" ] ||
+						show "After wrong PINs the secure element makes us wait first: $(span $(((told + 999) / 1000))). Keep the tablet on."
+				fi
+				sleep 1
+			done
+			wait "$tool"
 			rc=$?
 			gts9p-element rail-off 2>/dev/kmsg
 		fi
@@ -978,6 +1187,8 @@ set_pin() {
 			cryptsetup token remove --token-id "$old_id" "$device" 2>/dev/kmsg
 			pin_old_kill "$device" "$old_keyslot"
 			pin_result="not set: the secure element did not take it (status $rc); the PIN from before is gone too"
+		elif [ $rc = 6 ]; then
+			pin_result="not set: the secure element's wait after wrong PINs was not over within an hour; nothing was changed"
 		else
 			pin_result="not set: the secure element did not take it (status $rc)"
 		fi
@@ -1181,6 +1392,10 @@ else
 		selftest_tries=$(head -c 2 "${selftest%.luks}.tries" 2>/dev/null | tr -d '\n')
 		case "$selftest_tries" in [1-9]|1[0-2]) ;; *) selftest_tries=3 ;; esac
 		pin_for=14
+		if root_has_pin; then
+			pin_for=none
+			log "self-test: the root has a PIN: the test volume gets none and is not asked for by one"
+		fi
 		if unlock "$loop" gts9p-selftest "$selftest_tries" --readonly; then
 			log "self-test: opened by a $unlocked_by"
 			opened_by=$unlocked_by
@@ -1243,7 +1458,11 @@ weaver_test() {
 	firmware=$(gts9p-element up 2>> "$weaver_log") || return
 	weaver_run "$firmware" config
 	if [ -f "$1/key" ] && [ -f "$1/value" ]; then
-		weaver_run "$firmware" read 14 "$1/key" "$1/value"
+		if root_has_pin; then
+			echo "== the root has a PIN: no read" >> "$weaver_log"
+		else
+			weaver_run "$firmware" read 14 "$1/key" "$1/value"
+		fi
 	fi
 	gts9p-element down 2>> "$weaver_log"
 }

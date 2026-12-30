@@ -1,0 +1,223 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Touch the real on-screen keyboard in test-vm's machine and photograph it.
+
+    test-ui FLOW QMP_SOCKET LOG PICTURES
+
+Started by test-vm (scenario ui) next to qemu.  Touches go to the machine's
+virtio touchscreen, so they take the tablet's way: kernel, udev, libinput,
+unl0kr.  The pictures are the framebuffer's memory, 2800x1752 like the
+tablet's; they cannot show the panel, its brightness or its touch layer.
+Where the keys are follows from unl0kr's layout and unl0kr.conf (height=38).
+
+Flows
+    pin        a PIN on the number pad, with a look at the full keyboard
+    recovery   the full keyboard from the number pad, the recovery key
+    idle       a passphrase prompt: touches keep it, then nobody is there
+"""
+import json
+import os
+import socket
+import struct
+import sys
+import time
+import zlib
+
+WIDTH, HEIGHT = 2800, 1752
+SCREEN = 0xf0000000    # test-vm's screen_dtb
+KEY = 'cbdefghi-jklnrtuv-' * 3 + 'cbdefghi-jklnrtuv'    # test-vm's
+
+# The number pad: a square of 55 % of the height, in the middle at the bottom.
+PAD = HEIGHT * 55 // 100
+PAD_KEYS = ['123', '456', '789', '<0>']
+# The full keyboard: 38 % of the height, five rows; (key, width) in each.
+FULL = HEIGHT * 38 // 100
+FULL_ROWS = [[(c, 2) for c in '1234567890'],
+             [(c, 2) for c in 'qwertyuiop'],
+             [(c, 2) for c in 'asdfghjkl'],
+             [('shift', 3)] + [(c, 2) for c in 'zxcvbnm'] + [('<', 3)],
+             [('123', 3), ('left', 2), (' ', 7), ('right', 2), ('.', 2), ('>', 3)]]
+# In the row of the entry box: the button that switches, and the eye where that
+# button is not.  In the corners: the keyboard's button, and the power button.
+SWITCH_X, EYE_X = 2100, 2175
+HIDE, POWER = (50, 50), (2750, 50)
+
+
+def write_png(path, pixels):
+    """Pixels as the framebuffer has them: blue, green, red, nothing."""
+    rgb = bytearray(WIDTH * HEIGHT * 3)
+    for to, start in enumerate((2, 1, 0)):
+        rgb[to::3] = pixels[start::4]
+    rows = b''.join(b'\0' + rgb[at:at + WIDTH * 3] for at in range(0, len(rgb), WIDTH * 3))
+
+    def chunk(name, data):
+        return struct.pack('>I', len(data)) + name + data + struct.pack('>I', zlib.crc32(name + data))
+
+    with open(path, 'wb') as f:
+        f.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', WIDTH, HEIGHT, 8, 2, 0, 0, 0))
+                + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+
+
+class Machine:
+    def __init__(self, path, log, pictures):
+        self.log, self.pictures = log, pictures
+        for _ in range(100):
+            try:
+                self.socket = socket.socket(socket.AF_UNIX)
+                self.socket.connect(path)
+                break
+            except OSError:
+                time.sleep(0.2)
+        else:
+            sys.exit('test-ui: no machine')
+        self.stream = self.socket.makefile('rw')
+        self.stream.readline()
+        self.command('qmp_capabilities')
+
+    def command(self, name, **arguments):
+        self.stream.write(json.dumps({'execute': name, 'arguments': arguments}) + '\n')
+        self.stream.flush()
+        while True:
+            line = self.stream.readline()
+            if not line:
+                sys.exit('test-ui: the machine is gone')
+            answer = json.loads(line)
+            if 'error' in answer:
+                sys.exit('test-ui: %s: %s' % (name, answer['error']))
+            if 'return' in answer:
+                return
+
+    def said(self, text, seconds=120, times=1):
+        """Wait until the log holds the text."""
+        end = time.time() + seconds
+        while time.time() < end:
+            with open(self.log, errors='replace') as f:
+                if f.read().count(text) >= times:
+                    return
+            time.sleep(0.2)
+        self.picture('missing')
+        sys.exit('test-ui: not said in %d seconds: %s' % (seconds, text))
+
+    def picture(self, name):
+        memory = os.path.abspath('screen.raw')
+        self.command('pmemsave', val=SCREEN, size=WIDTH * HEIGHT * 4, filename=memory)
+        with open(memory, 'rb') as f:
+            write_png(os.path.join(self.pictures, name + '.png'), f.read())
+
+    def down(self, x, y):
+        def place(axis, value, size):
+            return {'type': 'mtt', 'data': {'type': 'data', 'slot': 0, 'tracking-id': 0, 'axis': axis,
+                                            'value': value * 0x7fff // size}}
+        self.command('input-send-event', events=[
+            {'type': 'mtt', 'data': {'type': 'begin', 'slot': 0, 'tracking-id': 0, 'axis': 'x', 'value': 0}},
+            {'type': 'btn', 'data': {'button': 'touch', 'down': True}},
+            place('x', x, WIDTH), place('y', y, HEIGHT)])
+
+    def up(self):
+        self.command('input-send-event', events=[
+            {'type': 'mtt', 'data': {'type': 'end', 'slot': 0, 'tracking-id': -1, 'axis': 'x', 'value': 0}},
+            {'type': 'btn', 'data': {'button': 'touch', 'down': False}}])
+
+    def tap(self, x, y):
+        self.down(x, y)
+        time.sleep(0.25)
+        self.up()
+        time.sleep(0.25)
+
+
+def pad(key):
+    for row, keys in enumerate(PAD_KEYS):
+        if key in keys:
+            return ((WIDTH - PAD) // 2 + PAD * (2 * keys.index(key) + 1) // 6,
+                    HEIGHT - PAD + PAD * (2 * row + 1) // 8)
+    raise KeyError(key)
+
+
+def full(key):
+    for row, keys in enumerate(FULL_ROWS):
+        units, at = sum(width for _, width in keys), 0
+        for name, width in keys:
+            if name == key:
+                return WIDTH * (2 * at + width) // (2 * units), HEIGHT - FULL + FULL * (2 * row + 1) // 10
+            at += width
+    raise KeyError(key)
+
+
+def box_row(height):
+    """The middle of the entry box above a keyboard of that height."""
+    return HEIGHT - height - FULL // 10 - 35
+
+
+def prompt(m, times=1):
+    """The keyboard is up: unl0kr says nothing, so it is given time."""
+    m.said('asking for its passphrase', times=times)
+    time.sleep(12)
+
+
+def pin(m):
+    prompt(m)
+    m.picture('1-pin')
+    for digit in '2718':
+        m.tap(*pad(digit))
+    m.picture('2-pin-digits')
+    m.down(*pad('5'))
+    time.sleep(0.5)
+    m.picture('3-pin-pressed')
+    m.up()
+    time.sleep(0.3)
+    m.tap(*pad('<'))
+    m.tap(SWITCH_X, box_row(PAD))
+    time.sleep(1)
+    m.picture('4-full-keyboard')
+    m.tap(*full('c'))
+    m.tap(*full('<'))
+    m.tap(SWITCH_X, box_row(FULL))
+    time.sleep(1)
+    m.picture('5-pin-back')
+    m.tap(*HIDE)
+    time.sleep(1)
+    m.picture('5b-pad-hidden')
+    m.tap(*HIDE)
+    time.sleep(1)
+    for digit in '28':
+        m.tap(*pad(digit))
+    m.tap(*pad('>'))
+    m.said('is open, by a pin')
+
+
+def recovery(m):
+    prompt(m)
+    m.tap(SWITCH_X, box_row(PAD))
+    time.sleep(1)
+    for letter in KEY.replace('-', ''):
+        m.tap(*full(letter))
+    m.picture('6-recovery-typed')
+    m.tap(*POWER)
+    time.sleep(1)
+    m.picture('6b-shutdown-asked')
+    m.tap(1490, 910)    # No
+    time.sleep(1)
+    m.tap(*full('>'))
+    time.sleep(0.5)
+    m.picture('7-checking')
+    m.said('is open, by a passphrase')
+
+
+def idle(m):
+    prompt(m)
+    m.picture('8-passphrase')
+    m.tap(EYE_X, box_row(FULL))
+    # Slower than the time after which it gives up, all in all.
+    for letter in 'slowly':
+        m.tap(*full(letter))
+        time.sleep(4)
+    m.picture('9-passphrase-shown')
+    m.said('Switching off', seconds=30)
+    time.sleep(1)
+    m.picture('10-switching-off')
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 5:
+        sys.exit(__doc__)
+    {'pin': pin, 'recovery': recovery, 'idle': idle}[sys.argv[1]](Machine(*sys.argv[2:]))

@@ -1,0 +1,144 @@
+unl0kr: exit with a status at the idle timeout
+
+The built-in timeout ([general] timeout, seconds without input) powers the
+device off from inside unl0kr.  With [general] timeout_status=N it blanks the
+screen and exits with status N in place of that, so that the caller can say
+what happens and close what it has open.  Every key counts as input, also one
+that types nothing.
+
+diff --git a/man/unl0kr.conf.5.scd b/man/unl0kr.conf.5.scd
+index 481f176..3eb9bea 100644
+--- a/man/unl0kr.conf.5.scd
++++ b/man/unl0kr.conf.5.scd
+@@ -36,6 +36,10 @@ for and, if found, merged in the following order:
+ 	The time in seconds before unl0kr will consider the entry a failure 
+ 	and shutdown. Setting timeout to 0 disables this feature. Default: 0.
+ 
++*timeout_status* = <0-255>
++	If not 0, unl0kr does not shut the device down at the timeout: it prints
++	nothing and exits with this status, for the caller to decide. Default: 0.
++
+ ## Keyboard
+ *autohide* = <true|false>
+ 	Whether to automatically hide the keyboard when a hardware keyboard 
+diff --git a/shared/indev.c b/shared/indev.c
+index aaad3f5..c504351 100644
+--- a/shared/indev.c
++++ b/shared/indev.c
+@@ -388,6 +388,9 @@ static void on_input_event() {
+         case LIBINPUT_EVENT_KEYBOARD_KEY: {
+             struct libinput_event_keyboard *kb_event = libinput_event_get_keyboard_event(event);
+ 
++            /* Any key is a sign of life, also one that types nothing (volume) */
++            lv_display_trigger_activity(NULL);
++
+             struct indev_ext *data = lv_indev_get_user_data(ext->keypad);
+             uint32_t key = libinput_event_keyboard_get_key(kb_event);
+             bool pressed = libinput_event_keyboard_get_key_state(kb_event) == LIBINPUT_KEY_STATE_PRESSED;
+diff --git a/unl0kr/config.c b/unl0kr/config.c
+index e5e827b..763c9b6 100644
+--- a/unl0kr/config.c
++++ b/unl0kr/config.c
+@@ -55,6 +55,12 @@ static int parsing_handler(void* user_data, const char* section, const char* key
+             /* Use a max ceiling of 60 minutes (3600 secs) */
+             opts->general.timeout = (uint16_t)LV_MIN(strtoul(value, (char **)NULL, 10), 3600);
+             return 1;
++        } else if (strcmp(key, "timeout_status") == 0) {
++            unsigned long status = strtoul(value, (char **)NULL, 10);
++            if (status <= 255) {
++                opts->general.timeout_status = (uint8_t)status;
++                return 1;
++            }
+         }
+     } else if (strcmp(section, "keyboard") == 0) {
+         if (strcmp(key, "autohide") == 0) {
+@@ -172,6 +178,7 @@ void ul_config_init_opts(ul_config_opts *opts) {
+     opts->general.animations = false;
+     opts->general.backend = 0;
+     opts->general.timeout = 0;
++    opts->general.timeout_status = 0;
+     opts->keyboard.autohide = true;
+     opts->keyboard.layout_id = SQ2LV_LAYOUT_US;
+     opts->keyboard.popovers = true;
+diff --git a/unl0kr/config.h b/unl0kr/config.h
+index 929d1dc..8ae57fb 100644
+--- a/unl0kr/config.h
++++ b/unl0kr/config.h
+@@ -27,6 +27,8 @@ typedef struct {
+     bbx_backends_backend_id_t backend;
+     /* Timeout (in seconds) - once elapsed, the device will shutdown. 0 (default) to disable */
+     uint16_t timeout;
++    /* If not 0, exit with this status at the timeout instead of shutting the device down */
++    uint8_t timeout_status;
+ } ul_config_opts_general;
+ 
+ /**
+diff --git a/unl0kr/main.c b/unl0kr/main.c
+index dce2832..ed8b266 100644
+--- a/unl0kr/main.c
++++ b/unl0kr/main.c
+@@ -220,11 +220,21 @@ static void textarea_ready_cb(lv_event_t *event);
+  */
+ static void print_password_and_exit(lv_obj_t *textarea);
+ 
++/**
++ * Draw over everything, so that an unobscured password does not stay in a display buffer.
++ */
++static void blank_screen(void);
++
+ /**
+  * Shuts down the device.
+  */
+ static void shutdown(void);
+ 
++/**
++ * Nobody has touched anything for the configured time: exit with the configured status or shut down.
++ */
++static void handle_timeout(void);
++
+ /**
+  * Handle termination signals sent to the process.
+  *
+@@ -417,6 +427,13 @@ static void print_password_and_exit(lv_obj_t *textarea) {
+     /* Print the password to STDOUT */
+     printf(cli_opts.newline? "%s\n" : "%s", lv_textarea_get_text(textarea));
+ 
++    blank_screen();
++
++    /* Trigger SIGTERM to exit */
++    sigaction_handler(SIGTERM);
++}
++
++static void blank_screen(void) {
+     /* Clear the screen so that when the password field was unobscured, it cannot
+      * leak via stale display buffers after we've exited */
+     lv_obj_t *rect = lv_obj_create(lv_screen_active());
+@@ -425,9 +442,17 @@ static void print_password_and_exit(lv_obj_t *textarea) {
+     lv_obj_set_style_bg_opa(rect, LV_OPA_COVER, LV_PART_MAIN);
+     lv_obj_set_style_bg_color(rect , lv_color_hex(get_theme(is_alternate_theme)->window.bg_color), LV_PART_MAIN);
+     lv_refr_now(lv_display_get_default()); /* Force the screen to be drawn */
++}
+ 
+-    /* Trigger SIGTERM to exit */
+-    sigaction_handler(SIGTERM);
++static void handle_timeout(void) {
++    if (conf_opts.general.timeout_status == 0) {
++        shutdown();
++        return;
++    }
++
++    blank_screen();
++    bbx_terminal_reset_current_terminal();
++    exit(conf_opts.general.timeout_status);
+ }
+ 
+ static void shutdown(void) {
+@@ -684,7 +709,7 @@ int main(int argc, char *argv[]) {
+         if (timeout != 0) {
+             uint32_t time_idle = lv_display_get_inactive_time(NULL);
+             if (time_idle >= timeout)
+-                shutdown();
++                handle_timeout();
+ 
+             uint32_t time_till_shutdown = timeout - time_idle;
+             if (time_till_shutdown < time_till_next)

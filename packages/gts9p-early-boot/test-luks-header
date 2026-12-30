@@ -1,0 +1,70 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Rewrite the record of an encryption under way in a LUKS2 header, as
+somebody without any key could: for test-vm, which then looks whether
+gts9p-encrypt-root leaves such a volume alone.
+
+  test-luks-header FILE no-digest   the record loses its digest
+  test-luks-header FILE old-kind    and the header asks for the old kind
+                                    of record (online-reencrypt)
+
+Both copies of the header are written, with a higher sequence number and
+their checksums, as cryptsetup does it.
+"""
+import hashlib
+import json
+import struct
+import sys
+
+HEAD = 4096
+
+
+def read(f, at):
+    f.seek(at)
+    head = bytearray(f.read(HEAD))
+    size = struct.unpack_from(">Q", head, 8)[0]
+    area = f.read(size - HEAD)
+    return head, size, area
+
+
+def write(f, at, head, text, size, sequence, magic):
+    area = text + bytes(size - HEAD - len(text))
+    head = bytearray(head)
+    head[0:6] = magic
+    struct.pack_into(">Q", head, 16, sequence)
+    struct.pack_into(">Q", head, 256, at)
+    head[448:512] = bytes(64)
+    head[448:480] = hashlib.sha256(bytes(head) + area).digest()
+    f.seek(at)
+    f.write(head + area)
+
+
+def main():
+    name, how = sys.argv[1:3]
+    with open(name, "r+b") as f:
+        head, size, area = read(f, 0)
+        if head[0:6] != b"LUKS\xba\xbe" or struct.unpack_from(">H", head, 6)[0] != 2:
+            sys.exit("not a LUKS2 header")
+        data = json.loads(area.rstrip(b"\0"))
+        slots = [k for k, v in data["keyslots"].items() if v["type"] == "reencrypt"]
+        if len(slots) != 1:
+            sys.exit("no record of an encryption under way")
+        for key in list(data["digests"]):
+            digest = data["digests"][key]
+            if slots[0] in digest["keyslots"]:
+                digest["keyslots"].remove(slots[0])
+                if not digest["keyslots"] and not digest["segments"]:
+                    del data["digests"][key]
+        if how == "old-kind":
+            data["config"]["requirements"]["mandatory"] = ["online-reencrypt"]
+        elif how != "no-digest":
+            sys.exit("no-digest or old-kind")
+        text = json.dumps(data, separators=(",", ":")).encode()
+        if len(text) >= size - HEAD:
+            sys.exit("the header has no room for that")
+        sequence = struct.unpack_from(">Q", head, 16)[0] + 1
+        write(f, 0, head, text, size, sequence, b"LUKS\xba\xbe")
+        write(f, size, head, text, size, sequence, b"SKUL\xba\xbe")
+
+
+main()

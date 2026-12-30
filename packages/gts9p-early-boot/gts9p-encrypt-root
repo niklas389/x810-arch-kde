@@ -21,9 +21,12 @@
 # smaller than the partition and the file system can grow by the other 16.
 #
 # Exit status
-#   0  DEVICE is a finished LUKS2 volume
+#   0  DEVICE is a finished LUKS2 volume (resume: also one whose data is all
+#      encrypted while the record of the encryption could not be removed)
 #   1  DEVICE is not a LUKS volume: nothing was encrypted
-#   2  the encryption has begun and is not finished; "resume" continues it
+#   2  the encryption has begun and is not finished; "resume" continues it.
+#      resume: it could not go on, or the header's record of the encryption
+#      is not one that cryptsetup protected, and nothing was changed
 #   3  resume: the passphrase is not the volume's
 set -u
 PATH=/bin:/usr/bin
@@ -42,30 +45,92 @@ device=$2
 # All of standard input, to hand it to more than one cryptsetup.
 pass=$(cat)
 
+# Whether the header's record of an encryption under way is one that
+# cryptsetup itself protected.  Such a record carries a digest that only
+# somebody with the volume's key can make, and every way on checks it, but
+# for one: "cryptsetup repair" gives a record without a digest, or one of
+# the old kind (online-reencrypt without -v2), a new digest and asks nobody
+# when its input is a pipe.  Whoever can write the header could so have the
+# owner's own passphrase decrypt the partition in place (CVE-2021-4122; tried
+# with cryptsetup 2.8.9 on files, 2026-12-30).  So repair may see only a
+# record that has its digest; whether that is the right one, repair then
+# checks itself.  And nothing is ever decrypted here, whatever the header
+# says.
+# Reads "luksDump --dump-json-metadata".  The lines are matched with their
+# indentation: what a token or a label holds is deeper or in one line, and
+# cannot pass for a part of the header.  Anything unknown is refused.
+record_section() {
+	printf '%s\n' "$1" | sed -n "/^  \"$2\": *{\$/,/^  }/p"
+}
+record_protected() {
+	local json slot need
+	json=$(cat)
+	need=$(record_section "$json" config | sed -n '/^    "requirements": *{$/,/^    }/p' | tr -d ' \n')
+	[ "${need%,}" = '"requirements":{"mandatory":["online-reencrypt-v2"]}' ] || return 1
+	# One key slot of the kind that holds the record, and its number.
+	slot=$(record_section "$json" keyslots | sed -n \
+		-e '/^    "[0-9]*": *{$/{s/[^0-9]//g;h;}' -e '/^      "type": *"reencrypt",*$/{g;p;}')
+	case "$slot" in ''|*[!0-9]*) return 1 ;; esac
+	record_section "$json" keyslots | grep -q '^      "mode": *"decrypt"' && return 1
+	record_section "$json" digests | sed -n '/^      "keyslots": *\[$/,/^      \]/p' |
+		grep -q "^        \"$slot\",*\$"
+}
+
+# Whether all of the data is encrypted and only the record is left: a stop
+# between cryptsetup's last step and the record's removal.  cryptsetup 2.8.9
+# cannot finish from there ("Failed to set device segments for next
+# reencryption hotzone").  The segments without a flag are the data as it
+# lies there; then it is one, encrypted, to the end of the device.
+record_left_over() {
+	local segments
+	segments=$(record_section "$1" segments)
+	record_section "$1" keyslots | grep -q '^      "mode": *"encrypt"' || return 1
+	[ $(($(printf '%s\n' "$segments" | grep -c '^    "[0-9]*": *{$') -
+		$(printf '%s\n' "$segments" | grep -c '^      "flags": *\[$'))) = 1 ] || return 1
+	segments=$(printf '%s\n' "$segments" | sed -n '/^    "0": *{$/,/^    }/p')
+	printf '%s\n' "$segments" | grep -q '^      "type": *"crypt"' &&
+		printf '%s\n' "$segments" | grep -q '^      "size": *"dynamic"' &&
+		! printf '%s\n' "$segments" | grep -q '^      "flags"'
+}
+
 case "$action" in
 resume)
 	cryptsetup isLuks "$device" || { note "$device is not a LUKS volume"; exit 1; }
-	# After a stop in the middle of a step cryptsetup first puts that step
-	# right ("repair"), which also needs the passphrase.
+	said=$(mktemp) || exit 2
+	trap 'rm -f "$said"' EXIT
 	try=1
 	while :; do
-		printf %s "$pass" | cryptsetup reencrypt --resume-only --batch-mode --key-file=- \
-			--progress-frequency 10 "$device"
+		record=$(cryptsetup luksDump --dump-json-metadata "$device")
+		if ! printf '%s\n' "$record" | record_protected; then
+			note "the header's record of the encryption is not protected: it may not be ours; nothing was changed"
+			exit 2
+		fi
+		printf %s "$pass" | LC_ALL=C cryptsetup reencrypt --resume-only --batch-mode --key-file=- \
+			--progress-frequency 10 "$device" 2> "$said"
 		rc=$?
-		case $rc in
-			0) note "the encryption of $device is finished"; exit 0 ;;
-			2) note "that passphrase is not the one of $device"; exit 3 ;;
-		esac
-		[ $try = 1 ] || break
-		try=2
-		note "putting the interrupted step right"
-		printf %s "$pass" | cryptsetup repair --batch-mode --key-file=- "$device"
-		rc=$?
-		case $rc in
-			0) ;;
-			2) note "that passphrase is not the one of $device"; exit 3 ;;
-			*) break ;;
-		esac
+		cat "$said" >&2
+		[ $rc != 0 ] || { note "the encryption of $device is finished"; exit 0; }
+		# A stop in the middle of a step, a power cut above all: cryptsetup
+		# wants that step put right first.  It does that once, or not at all.
+		if [ $try = 1 ] && grep -q '^Device requires reencryption recovery' "$said"; then
+			try=2
+			note "putting the interrupted step right"
+			printf %s "$pass" | LC_ALL=C cryptsetup repair --batch-mode --key-file=- "$device" 2> "$said"
+			rc=$?
+			cat "$said" >&2
+			[ $rc != 0 ] || continue
+		fi
+		# Status 2 is a wrong passphrase, and also a record whose digest is wrong.
+		if grep -q '^Reencryption metadata is invalid' "$said"; then
+			note "the header's record of the encryption is not the one cryptsetup wrote; nothing was changed"
+			exit 2
+		fi
+		[ $rc != 2 ] || { note "that passphrase is not the one of $device"; exit 3; }
+		if grep -q '^Failed to set device segments' "$said" && record_left_over "$record"; then
+			note "all of $device is encrypted; only the record of it could not be removed"
+			exit 0
+		fi
+		break
 	done
 	note "cryptsetup could not go on with $device (status $rc)"
 	exit 2 ;;

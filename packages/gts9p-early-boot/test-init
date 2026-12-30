@@ -3,16 +3,19 @@
 # The parts of init that can be tried without a tablet: its functions
 # recovery_form and battery_ok, and what the boot PIN's way needs besides the
 # programs (a token's fields, the kinds of PIN refused, a key's bytes,
-# times in words) and which volumes go to the storage controller's engine,
-# cut out of the script itself.
+# times in words), which volumes go to the storage controller's engine, and
+# what becomes of a prompt (the number pad and its stand-in, nobody there, a
+# wait of the secure element), cut out of the script itself.
 #   busybox sh test-init INIT
 set -u
 init=${1:?INIT}
 bad=0
 t=$(mktemp -d)
 trap 'rm -r "$t"' EXIT
-for name in recovery_form battery_ok pin_fields weak_pin hex_bytes span ticks pause first_free inline_segment; do
-	sed -n "/^$name() {\$/,/^}\$/p" "$init" > "$t/$name"
+for name in recovery_form battery_ok pin_fields weak_pin date_dm date_pin hex_bytes span ticks pause first_free inline_segment \
+		ask keyboard element_waits switch_off; do
+	# without the kernel log, which a build cannot write to
+	sed -n "/^$name() {\$/,/^}\$/p" "$init" | sed 's|/dev/kmsg|/dev/null|' > "$t/$name"
 	[ -s "$t/$name" ] || { echo "init has no function $name" >&2; exit 1; }
 	. "$t/$name"
 done
@@ -103,6 +106,16 @@ weak() {
 	weak_pin "$1"
 	same "weak_pin $1" $? "$2"
 }
+# Dates: day, month and year in the usual orders, with two or four digits
+# of year.  1 is "not a date".
+dated() {
+	date_pin "$1"
+	same "date_pin $1" $? "$2"
+}
+dated 241285 0; dated 122485 0; dated 851224 0; dated 010100 0
+dated 24121985 0; dated 12241985 0; dated 19851224 0; dated 20011231 0
+dated 271828 1; dated 314159 1; dated 135790 1; dated 998877 1; dated 503299 1
+dated 27182818 1; dated 99887766 1; dated 19851345 1; dated 3141592 1; dated 24128 1
 weak 000000 0
 weak 77777777 0
 weak 123456 0
@@ -175,5 +188,114 @@ same "engine: status for a volume that fits" $? 0
 dump 4096 aes-xts-plain64 512 "$whole" 16777216 | inline_segment > /dev/null
 same "engine: status for one that does not" $? 1
 
-[ $bad = 0 ] && echo "test-init: recovery key forms, the battery rule, the PIN's small parts and the engine's volumes are as described"
+# The prompts.  keyboard, with a stand-in for unl0kr: what it is called with.
+log() { echo "log: $*" >> "$t/said"; }
+show() { echo "show: $*" >> "$t/said"; }
+said() { cat "$t/said" 2>/dev/null | tr '\n' '|'; rm -f "$t/said"; }
+ask_conf=$t/ask.conf
+idle_status=3
+ask_seconds=
+ask_answers=
+unl0kr() {
+	echo "$*" >> "$t/said"
+	tr '\n' ' ' < "$3" >> "$t/said"
+	printf %s 271828
+	return 5
+}
+keyboard "The message" pin 300
+same "keyboard: status" $? 5
+same "keyboard: answer" "$pass" 271828
+same "keyboard, number pad" "$(said)" \
+	"-n -C $t/ask.conf -m The message|[general] timeout=300 timeout_status=3 [keyboard] numpad=true "
+keyboard "The message" "" 0
+same "keyboard, full" "$(said)" "-n -C $t/ask.conf -m The message|[general] timeout=0 timeout_status=3 "
+
+# ask, with a stand-in for keyboard: each line of $t/runs is one run's status
+# and answer.  A round after a wait of the element is the first one to count.
+keyboard() {
+	local rc answer
+	echo "keyboard: $1, ${2:-full}, $3" >> "$t/said"
+	read -r rc answer < "$t/runs"
+	sed -i 1d "$t/runs"
+	pass=$answer
+	return "$rc"
+}
+switch_off() { echo "off" >> "$t/said"; }
+pause() { echo "pause $1" >> "$t/said"; }
+waits=0
+element_waits() {
+	[ $waits -gt 0 ] || return 1
+	waits=$((waits - 1))
+}
+idle_seconds=300
+ask_pad=yes
+#   asked WHAT EXPECTED_ANSWER EXPECTED_STEPS KIND RUN...
+asked() {
+	local what=$1 answer=$2 steps=$3 kind=$4
+	shift 4
+	printf '%s\n' "$@" > "$t/runs"
+	pass=before
+	ask M $kind
+	same "ask, $what: answer" "$pass" "$answer"
+	same "ask, $what: steps" "$(said)" "$steps"
+}
+asked "a PIN" 271828 "keyboard: M, pin, 300|" pin "0 271828"
+asked "a passphrase" "a b" "keyboard: M, full, 300|" "" "0 a b"
+asked "an empty answer" "" "keyboard: M, pin, 300|" pin "0"
+asked "nobody there" 1 "keyboard: M, pin, 300|off|keyboard: M, pin, 300|" pin "3" "0 1"
+waits=3
+asked "nobody there during a wait" 1 \
+	"keyboard: M, pin, 300|keyboard: M, pin, 300|keyboard: M, pin, 300|keyboard: M, pin, 300|off|keyboard: M, pin, 300|" \
+	pin 3 3 3 3 "0 1"
+asked "an answer, then a bad end" 271828 "keyboard: M, pin, 300|" pin "1 271828"
+asked "the full keyboard fails" "" "keyboard: M, full, 300|log: the keyboard ended with status 1|pause 1|" "" "1"
+asked "the number pad fails" 271828 \
+	"keyboard: M, pin, 300|log: the number pad ended with status 139; the full keyboard takes its place|keyboard: M, full, 300|" \
+	pin "139" "0 271828"
+asked "a PIN after that" 271828 "keyboard: M, full, 300|" pin "0 271828"
+ask_pad=yes
+ask_seconds=90
+asked "the self-test, given up" "" "keyboard: M, pin, 0|" pin "0"
+ask_seconds=
+
+# element_waits, on the lines of a Weaver tool that has said them already.
+. "$t/element_waits"
+mkfifo "$t/tool"
+exec 4<> "$t/tool"
+element_runs() { true; }
+#   waits WHAT STATE WAIT EXPECTED_STATUS EXPECTED_STATE LINE...
+waits() {
+	local what=$1 status=$4 state=$5
+	element_state=$2 pin_wait=$3
+	shift 5
+	[ $# = 0 ] || printf '%s\n' "$@" >&4
+	element_waits
+	same "element_waits, $what: status" $? "$status"
+	same "element_waits, $what: state" "$element_state $pin_wait" "$state"
+}
+waits "no session" "" 0 1 " 0"
+waits "ready" ready 0 1 "ready 0"
+waits "a wait, nothing new" waiting 54 0 "waiting 54"
+waits "a wait that runs down" waiting 54 0 "waiting 44" "wait 49" "wait 44"
+waits "a wait that is over" waiting 54 1 "ready 0" "wait 4" ready
+waits "a wrong key without a wait" waiting 0 1 "waiting 0"
+waits "the tool gave up" waiting 54 1 "waiting 0" "error wait"
+same "element_waits: what it logs" "$(said)" "log: the Weaver tool said, during a prompt: error wait|"
+exec 4<&-
+exec 5<> "$t/tool" 4< "$t/tool" 5>&-	# read from, and nobody writes to it
+waits "a read that fails while the tool runs" waiting 54 0 "waiting 54"
+element_runs() { false; }
+waits "the tool has ended" waiting 54 1 "waiting 0"
+exec 4<&-
+said > /dev/null
+
+# switch_off: first the notice, then the element's session, then off.
+. "$t/switch_off"
+element_stop() { echo "element_stop" >> "$t/said"; }
+sync() { echo "sync" >> "$t/said"; }
+poweroff() { echo "poweroff $*" >> "$t/said"; }
+switch_off
+same "switch_off" "$(said)" "show: |show: No input for 5 minutes. Switching off.|element_stop|pause 5|sync|poweroff -f|pause 10|log: the tablet did not switch off; asking again|"
+
+[ $bad = 0 ] && echo "test-init: recovery key forms, the battery rule, the PIN's small parts, the engine's volumes and the prompts are as described"
 exit $bad

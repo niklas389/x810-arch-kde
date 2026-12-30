@@ -111,9 +111,12 @@ set put back through recovery) against a stand-in for adb.
 The tablet's kernel and both ramdisks under `qemu-system-aarch64` (in the
 kernel builder: `pacman -S qemu-system-aarch64 cpio`), with made-up disks: a
 plain root, an encrypted one, a recovery key typed another way, encrypting
-in place, an encryption that was begun and goes on, a file system that the
-check refuses, the clock in 1970, and the boot PIN: opened by it, wrong ones and a wait, set,
-changed, refused by the element, the self-test's volume with a PIN, prompts that
+in place, an encryption that was begun and goes on, one that was cut in the
+middle of a step (cryptsetup is killed until that happens), one whose record in
+the header was rewritten without a key (`test-luks-header`; it must be left
+alone), a file system that the check refuses, the clock in 1970, and the boot PIN: opened by it, wrong ones and a wait, set,
+changed, set while the element has a wait pending, refused by the element, the
+self-test's volume with a PIN and beside a root that has one, prompts that
 nobody answers (`gts9p.idle=` sets the seconds; the tablet has 300), also while
 the element makes the next PIN wait, and a number pad that fails. For the secure element there are stand-ins
 that speak the Weaver tool's lines, so `init` is tried there and the tool

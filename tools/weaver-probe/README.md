@@ -29,7 +29,10 @@ has accepted that write (2026-12-29); nothing we may send removes the record.
 
 Slot 14 is for tests. Slot 15 is the boot PIN's (owner, 2026-12-30): the
 same read and write, with the key made from the PIN and the secret that
-opens the encrypted root.
+opens the encrypted root. The seed sends the states of all 16 slots, every
+one but its own as zero, and the write after it stores them: a value set in
+one slot leaves the other without its state. So nothing is written to slot
+14 either while slot 15 holds the PIN's value (`CLAUDE.md`).
 
 That is its whole allowlist (`CLAUDE.md`, "Weaver"). `weaver_send()` refuses
 everything else, `check-weaver-commands` refuses to let anything else be
@@ -40,10 +43,14 @@ one and is not touched.
 Modes: none (config and wait), `select`, `throttle` (the wait only),
 `write SLOT KEYFILE VALUEFILE`, `read SLOT KEYFILE [VALUEFILE]` (then the
 wait), `write-read ...`, `update` (wait, update, wait),
-`seed-write-read SLOT KEYFILE VALUEFILE` (state 1 for the slot; the write
+`seed-write-read SLOT KEYFILE VALUEFILE` (a pending wait is served first,
+in the same session and as `wait` serves it, and nothing more is sent if it
+is not over in time: exit code 6; then state 1 for the slot; the write
 only if the seed was answered with status 0 and without a message to the
 element; the read only if the write was answered with status 0; exit code 3,
-4 or 5 says where it stopped or that the value differs), `wait` (one session
+4 or 5 says where it stopped or that the value differs),
+`seed-read SLOT KEYFILE [VALUEFILE]` (state 1 for the slot, then the read:
+for tests of a slot whose state another slot's write has taken), `wait` (one session
 kept open, the wait asked for every 5 s until it is 0, at most 330 s or
 `WEAVER_WAIT_SECONDS` from the environment; the element's wait does not run
 down between sessions and starts over with each new one, so a wait has to be

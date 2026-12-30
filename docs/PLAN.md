@@ -181,33 +181,45 @@ start only, on the tablet.
       partition and file, and the way back shown on the new one before
       TWRP is given up.
 - [ ] Findings of the security review of 2026-12-30 (log), in its order:
-  - [ ] No test PIN on the tablet while the root's lives: the early
-        boot refuses the self-test's `set-pin` when the root has a PIN
-        token; `test-vm`'s element gets the one record for all slots.
-        Whether two slots can ever live side by side needs another seed
-        rule, which is the owner's to give.
-  - [ ] The resume of an interrupted encryption repairs the header's
-        records by itself (`cryptsetup repair`), which is the door that
-        cryptsetup closed in 2022: take it out, stop with words instead.
-  - [ ] A new PIN is written without asking for a pending wait first:
-        the Weaver tool asks and stops (no new command).
+  - [x] No test PIN on the tablet while the root's lives (early boot
+        -20, virtual machine): the self-test's volume gets no PIN and is
+        not asked for by one while the root has a PIN token, the element
+        test reads nothing then; `test-vm`'s element has the one record
+        for all slots. Whether two slots can ever live side by side
+        needs another seed rule, which is the owner's to give.
+  - [x] The resume of an interrupted encryption repaired the header's
+        records by itself (`cryptsetup repair`), the door that
+        cryptsetup closed in 2022. Since early boot -20 (virtual machine
+        and files) repair sees only a record that cryptsetup protected
+        with its digest, nothing is ever decrypted, and a real power cut
+        is still put right. Left over: two faults of cryptsetup's own
+        at the very end of an encryption (log, 2026-12-30).
+  - [x] A new PIN was written without asking for a pending wait first:
+        the Weaver tool serves the wait before it writes (no new
+        command; early boot -20, virtual machine with stand-ins; the
+        tool's part unseen until the tablet has such a wait).
   - [ ] Never tried: whether a right read of another slot clears slot
         15's count of failures. If it does, the wait can be gone round
         by somebody with their own boot image, and a six-digit PIN is
-        days, not years. The test needs the PIN taken off first and
-        both slots written: the owner's yes, and the seed rule above.
-  - [ ] The prompt: no power-off while a wait is pending; key popovers
-        off; dates refused as PINs; eight digits recommended.
+        days, not years. The owner's yes is there (2026-12-30); the
+        test runs with test values in both slots right after the owner
+        has taken the PIN off, and the owner sets a PIN again at the
+        next start. The tool has the mode for it (`seed-read`).
+  - [x] The prompt (early boot -20, virtual machine): no power-off while
+        a wait is pending; key popovers off; dates refused as PINs;
+        eight digits recommended.
   - [ ] A check at each start in the running system that `boot`,
         `init_boot`, `vendor_boot`, `dtbo` are the package's and that
         `recovery` and the header's epoch are as last seen (shows the
         simple kind of tampering, not the careful kind).
   - [ ] Switch off after some hours asleep or locked (a wake timer): the
         key is in memory while the tablet sleeps.
-  - [ ] Kernel: `KEXEC_FILE` without `KEXEC_SIG` lets root start an
+  - [x] Kernel: `KEXEC_FILE` without `KEXEC_SIG` lets root start an
         unsigned kernel past the lockdown (read in the source): both
-        kexec options off. `lockdown=confidentiality` and
-        `init_on_free=1` to be tried for what they break and cost.
+        kexec options and the crash-dump kernel are off in r63 (built,
+        virtual machine; not on the tablet yet).
+  - [ ] `lockdown=confidentiality` and `init_on_free=1` to be tried for
+        what they break and cost.
   - [ ] `pin-off` leaves the old value in the element: the next start
         could overwrite slot 15 with random bytes (CLAUDE.md says what
         slot 15 carries: the owner's word first).

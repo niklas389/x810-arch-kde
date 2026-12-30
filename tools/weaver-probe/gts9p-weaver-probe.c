@@ -726,14 +726,18 @@ usage (void)
            "         read SLOT KEYFILE [VALUEFILE] |\n"
            "         write-read SLOT KEYFILE VALUEFILE |\n"
            "         seed-write-read SLOT KEYFILE VALUEFILE |\n"
+           "         seed-read SLOT KEYFILE [VALUEFILE] |\n"
            "         wait | wait-read SLOT KEYFILE [VALUEFILE] |\n"
            "         serve SLOT OUTFILE]\n"
            "  SLOT is 14 or 15; the files hold 1 to 32 raw bytes;\n"
            "  read compares the value it gets with VALUEFILE;\n"
-           "  seed-write-read sets the slot's state to 1 first, goes on to the\n"
-           "  write only if that was answered with status 0 and without a\n"
-           "  message to the element, and to the read only if the write was\n"
-           "  answered with status 0;\n"
+           "  seed-write-read first serves a pending wait in its session (and\n"
+           "  sends nothing more if it is not over in time), then sets the\n"
+           "  slot's state to 1, goes on to the write only if that was\n"
+           "  answered with status 0 and without a message to the element,\n"
+           "  and to the read only if the write was answered with status 0;\n"
+           "  seed-read sets the slot's state to 1 and reads (for tests: a\n"
+           "  slot whose state another slot's write has taken);\n"
            "  wait keeps one session open and asks for the pending wait every\n"
            "  few seconds until it is 0 (the read-only query, nothing else);\n"
            "  wait-read then reads, and does not read if the wait is not 0;\n"
@@ -748,10 +752,14 @@ int
 main (int argc, char **argv)
 {
   const char *mode = argc > 1 ? argv[1] : "config";
-  gboolean do_seed = !strcmp (mode, "seed-write-read");
+  gboolean do_set = !strcmp (mode, "seed-write-read");
+  gboolean do_seed = do_set || !strcmp (mode, "seed-read");
   gboolean do_write = !strcmp (mode, "write") || !strcmp (mode, "write-read") ||
-                      do_seed;
-  gboolean do_wait = !strcmp (mode, "wait") || !strcmp (mode, "wait-read");
+                      do_set;
+  /* A new value is not written into a pending wait: the wait is served
+   * first, in this session, as wait-read serves it. */
+  gboolean do_wait = !strcmp (mode, "wait") || !strcmp (mode, "wait-read") ||
+                     do_set;
   gboolean do_read = !strcmp (mode, "read") || !strcmp (mode, "write-read") ||
                      !strcmp (mode, "wait-read") || do_seed;
   gboolean do_serve = !strcmp (mode, "serve");
@@ -895,8 +903,10 @@ main (int argc, char **argv)
         }
       if (!over)
         {
-          g_print ("STOP: the wait is not over%s\n", do_read ? "; no read" : "");
-          do_read = FALSE;
+          g_print ("STOP: the wait is not over%s\n",
+                   do_set ? "; no seed, no write, no read" :
+                   do_read ? "; no read" : "");
+          do_seed = do_write = do_read = FALSE;
           rc = 6;
         }
     }
@@ -916,7 +926,7 @@ main (int argc, char **argv)
       gboolean sent = ask (vault, WEAVER_WRITE, "WEAVER_WRITE", slot, key,
                            key_size, value, value_size, TRUE, 0, 0, 0, 0);
 
-      if (do_seed && (!sent || !last_has_status || last_status))
+      if (do_set && (!sent || !last_has_status || last_status))
         {
           g_print ("STOP: the write was not answered with status 0; "
                    "no read\n");
@@ -928,7 +938,7 @@ main (int argc, char **argv)
     {
       ask (vault, WEAVER_READ, "WEAVER_READ", slot, key, key_size,
            value, value_size, FALSE, 0, 0, 0, 0);
-      if (do_seed)
+      if (do_set)
         {
           g_print ("RESULT: the value read is %s\n",
                    last_value_equal ? "the value written" :

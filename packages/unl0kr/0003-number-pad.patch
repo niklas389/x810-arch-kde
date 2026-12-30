@@ -1,0 +1,167 @@
+unl0kr: a number pad
+
+[keyboard] numpad=true starts with a number pad (digits, delete, confirm) in
+place of the keyboard, for a PIN.  A button next to the entry box switches to
+the full keyboard and back; what has been typed stays.  Off by default, and
+then nothing is different.
+
+diff --git a/man/unl0kr.conf.5.scd b/man/unl0kr.conf.5.scd
+index 8231c7f..481f176 100644
+--- a/man/unl0kr.conf.5.scd
++++ b/man/unl0kr.conf.5.scd
+@@ -58,6 +58,10 @@ for and, if found, merged in the following order:
+ 	Height of the keyboard in percent of the screen's height.
+ 	Default: 40 in portrait, 55 in landscape.
+ 
++*numpad* = <true|false>
++	Start with a number pad in place of the keyboard, for a PIN. A button next
++	to the entry box switches to the keyboard and back. Default: false.
++
+ ## Textarea
+ *obscured* = <true|false>
+ 	Whether the password in the text entry box can be read. Selectable in 
+diff --git a/unl0kr/config.c b/unl0kr/config.c
+index 2de136a..e5e827b 100644
+--- a/unl0kr/config.c
++++ b/unl0kr/config.c
+@@ -81,6 +81,10 @@ static int parsing_handler(void* user_data, const char* section, const char* key
+                 opts->keyboard.height = (uint8_t)percent;
+                 return 1;
+             }
++        } else if (strcmp(key, "numpad") == 0) {
++            if (bbx_config_parse_bool(value, &(opts->keyboard.numpad))) {
++                return 1;
++            }
+         }
+     } else if (strcmp(section, "textarea") == 0) {
+         if (strcmp(key, "obscured") == 0) {
+@@ -177,6 +181,7 @@ void ul_config_init_opts(ul_config_opts *opts) {
+     opts->theme.default_id = BBX_THEMES_THEME_BREEZY_DARK;
+     opts->theme.alternate_id = BBX_THEMES_THEME_BREEZY_LIGHT;
+     opts->keyboard.height = 0;
++    opts->keyboard.numpad = false;
+     opts->input.keyboard = true;
+     opts->input.pointer = true;
+     opts->input.touchscreen = true;
+diff --git a/unl0kr/config.h b/unl0kr/config.h
+index c70798a..929d1dc 100644
+--- a/unl0kr/config.h
++++ b/unl0kr/config.h
+@@ -43,6 +43,8 @@ typedef struct {
+     bool haptic_feedback;
+     /* Height of the keyboard in percent of the screen's, 0 for the built-in share */
+     uint8_t height;
++    /* If true, start with a number pad and offer a button to switch to the keyboard and back */
++    bool numpad;
+ } ul_config_opts_keyboard;
+ 
+ /**
+diff --git a/unl0kr/main.c b/unl0kr/main.c
+index 6573972..dce2832 100644
+--- a/unl0kr/main.c
++++ b/unl0kr/main.c
+@@ -50,6 +50,29 @@ static int32_t content_height_without_kb;
+ static int32_t content_pad_bottom_with_kb;
+ static int32_t content_pad_bottom_without_kb;
+ 
++/* The number pad is one more map of the keyboard widget, in a mode that no layout uses */
++#define NUMPAD_MODE LV_KEYBOARD_MODE_USER_4
++
++static const char * const numpad_map[] = {
++    "1", "2", "3", "\n",
++    "4", "5", "6", "\n",
++    "7", "8", "9", "\n",
++    LV_SYMBOL_BACKSPACE, "0", LV_SYMBOL_OK, ""
++};
++
++#define NUMPAD_DIGIT (LV_BUTTONMATRIX_CTRL_NO_REPEAT | 1)
++static const lv_buttonmatrix_ctrl_t numpad_ctrl_map[] = {
++    NUMPAD_DIGIT, NUMPAD_DIGIT, NUMPAD_DIGIT,
++    NUMPAD_DIGIT, NUMPAD_DIGIT, NUMPAD_DIGIT,
++    NUMPAD_DIGIT, NUMPAD_DIGIT, NUMPAD_DIGIT,
++    SQ2LV_CTRL_NON_CHAR | 1, NUMPAD_DIGIT, SQ2LV_CTRL_NON_CHAR | 1
++};
++
++static bool is_numpad = false;
++static int32_t full_keyboard_height;
++static lv_obj_t *layout_dropdown;
++static lv_obj_t *numpad_toggle_btn_label;
++
+ /**
+  * Static prototypes
+  */
+@@ -118,6 +141,20 @@ static void toggle_keyboard_hidden(void);
+  */
+ static void set_keyboard_hidden(bool is_hidden);
+ 
++/**
++ * Handle LV_EVENT_CLICKED events from the button that switches between number pad and keyboard.
++ *
++ * @param event the event object
++ */
++static void toggle_numpad_btn_clicked_cb(lv_event_t *event);
++
++/**
++ * Show the number pad or the full keyboard. What has been typed stays.
++ *
++ * @param show_numpad true for the number pad, false for the full keyboard
++ */
++static void set_numpad(bool show_numpad);
++
+ /**
+  * Callback for the pad animation.
+  *
+@@ -285,6 +322,29 @@ static void set_keyboard_hidden(bool is_hidden) {
+     }
+ }
+ 
++static void toggle_numpad_btn_clicked_cb(lv_event_t *event) {
++    LV_UNUSED(event);
++    set_numpad(!is_numpad);
++}
++
++static void set_numpad(bool show_numpad) {
++    const int32_t hor_res = lv_display_get_horizontal_resolution(NULL);
++    const int32_t numpad_height = lv_display_get_vertical_resolution(NULL) * 55 / 100;
++    const int32_t height = show_numpad ? numpad_height : full_keyboard_height;
++
++    is_numpad = show_numpad;
++    lv_keyboard_set_mode(keyboard, show_numpad ? NUMPAD_MODE : LV_KEYBOARD_MODE_TEXT_LOWER);
++    lv_obj_set_size(keyboard, show_numpad ? LV_MIN(numpad_height, hor_res) : hor_res, height);
++    lv_obj_set_flag(layout_dropdown, LV_OBJ_FLAG_HIDDEN, show_numpad);
++    lv_label_set_text(numpad_toggle_btn_label, show_numpad ? "Full keyboard" : "Number pad");
++    lv_textarea_set_placeholder_text(lv_keyboard_get_textarea(keyboard), show_numpad ? "Enter PIN..." : "Enter password...");
++
++    content_height_with_kb = content_height_without_kb - height;
++    if (!is_keyboard_hidden) {
++        lv_obj_set_height(container, content_height_with_kb);
++    }
++}
++
+ static void pad_anim_cb(void *obj, int32_t value) {
+     lv_obj_set_style_pad_bottom(obj, value, LV_PART_MAIN);
+ }
+@@ -599,6 +659,23 @@ int main(int argc, char *argv[]) {
+     sq2lv_switch_layout(keyboard, conf_opts.keyboard.layout_id);
+     lv_dropdown_set_selected(header_widgets.layout_dropdown, conf_opts.keyboard.layout_id);
+ 
++    /* Number pad, and the button that switches to the full keyboard and back */
++    if (conf_opts.keyboard.numpad) {
++        full_keyboard_height = keyboard_height;
++        layout_dropdown = header_widgets.layout_dropdown;
++        lv_obj_set_flex_align(screen, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
++        lv_keyboard_set_map(keyboard, NUMPAD_MODE, (const char **)numpad_map, numpad_ctrl_map);
++
++        lv_obj_t *numpad_toggle_btn = lv_button_create(textarea_container);
++        lv_obj_set_height(numpad_toggle_btn, textarea_height);
++        lv_obj_set_style_margin_left(numpad_toggle_btn, textarea_height / 2, LV_PART_MAIN); /* off the reveal button */
++        numpad_toggle_btn_label = lv_label_create(numpad_toggle_btn);
++        lv_obj_center(numpad_toggle_btn_label);
++        lv_obj_add_event_cb(numpad_toggle_btn, toggle_numpad_btn_clicked_cb, LV_EVENT_CLICKED, NULL);
++
++        set_numpad(true);
++    }
++
+     /* Periodically run timer / task handler */
+     uint32_t timeout = conf_opts.general.timeout * 1000; /* ms */
+     while(1) {

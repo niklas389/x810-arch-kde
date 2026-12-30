@@ -9,8 +9,8 @@
 # openssl are (the x86_64 kernel builder: docs/BUILDING.md); nothing here
 # needs root or a tablet.  It tries init's own logic with the real kernel,
 # busybox, cryptsetup, argon2 and udev.  Not tried here, because the machine
-# has neither: the on-screen keyboard (a stand-in answers from a list), the
-# panel, the battery gauge (test-init has its rule) and the secure element.
+# has neither: the on-screen keyboard (a stand-in answers from a list; the
+# scenario ui has the real one), the panel, the battery gauge (test-init has its rule) and the secure element.
 # For the element there are stand-ins of gts9p-element and of the Weaver
 # tool, which keep one slot on a third disk and speak the tool's lines: what
 # init makes of them is tried, the tool and the element are not.
@@ -45,12 +45,24 @@
 #                        before is gone with it, the recovery key opens
 #   selftest   the self-test's volume on a plain root, answered from a
 #              file: a PIN set for it, opened by it at the next start
+#   idle       nobody answers: the tablet is switched off, at each kind of
+#              prompt, and the next start finds everything as it was
+#   idle-wait  nobody answers while the element makes the next PIN wait for
+#              longer than that: not switched off before the wait is over
+#   pad-fails  the number pad ends abnormally: the full keyboard in its place
 #   engine     which volumes go to dm-inlinecrypt (the storage controller's
 #              engine on the tablet) and which to dm-crypt: by layout, by
 #              what the storage can do, by the switch
 #   convert    a volume with 4096-byte sectors whose re-encryption to
 #              512-byte sectors was begun: finished at the start, then
 #              opened through dm-inlinecrypt, by both keys
+# Not among the default ones, for somebody has to look at what it makes:
+#   ui         the real keyboard on a screen of the tablet's size, touched and
+#              photographed by test-ui: see WORKDIR/ui/*.png (needs dtc)
+#
+# The screen of ui is a piece of the machine's memory that its device tree
+# declares as a framebuffer, as a bootloader would (simpledrm is built into the
+# kernel; drivers for qemu's displays are not).  test-ui reads it from there.
 #
 # The machine has no engine.  Its kernel command line says
 # gts9p.inline=software, so the volumes that would go to the engine on the
@@ -65,9 +77,10 @@
 set -euo pipefail
 image=$(realpath "${1:?IMAGE_GZ}"); package=$(realpath "${2:?EARLY_BOOT_PACKAGE}")
 work=${3:?WORKDIR}; shift 3
-scenarios=("$@"); [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain fallback luks recovery encrypt declined resume fsck-refuses clock \
+here=$(dirname "$(realpath "$0")")
+scenarios=("$@"); [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain fallback luks recovery encrypt declined resume resume-crash resume-forged fsck-refuses clock \
 	pin pin-wait pin-recovery pin-no-element pin-one-read pin-set pin-set-no-recovery pin-set-refused \
-	pin-set-garbled selftest engine convert)
+	pin-set-garbled pin-set-wait selftest idle idle-wait pad-fails engine convert)
 mkdir -p "$work"; work=$(cd "$work" && pwd)
 rm -rf "$work/base"; mkdir -p "$work/base"; cd "$work/base"
 
@@ -147,17 +160,36 @@ printf 'label: gpt\nstart=2048, size=98304, name=userdata\n' | sfdisk -q decoy.i
 dd if=decoy.part of=decoy.img bs=1M seek=1 conv=notrunc status=none
 
 # The stand-in for the on-screen keyboard: the next line of /vm-answers.
+# <empty>: nothing typed.  <idle>: nobody there, until the time that it was
+# given is over.  <hang>: nobody there, whatever time it was given.  <crash>.
 mkdir -p stub/usr/bin
 cat > stub/usr/bin/unl0kr <<'EOF'
 #!/bin/busybox sh
+conf=
+while [ $# -gt 0 ]; do
+	[ "$1" != -C ] || conf=$2
+	shift
+done
+value() { sed -n "s/^$1=//p" "$conf"; }
+kind="full keyboard"
+[ "$(value numpad)" != true ] || kind="number pad"
 n=$(cat /tmp/vm-asked 2>/dev/null || echo 0)
 n=$((n + 1))
 echo $n > /tmp/vm-asked
 answer=$(sed -n "${n}p" /vm-answers)
 echo "vm-unl0kr: asked $n times" > /dev/kmsg
+echo "vm-unl0kr: $kind, timeout $(value timeout)" > /dev/kmsg
 case "$answer" in
 	'') echo "vm-unl0kr: no answer left" > /dev/kmsg; sync; poweroff -f; sleep 60 ;;
 	'<empty>') ;;
+	'<idle>')
+		sleep "$(value timeout)"
+		echo "vm-unl0kr: nobody there" > /dev/kmsg
+		exit "$(value timeout_status)" ;;
+	'<hang>')
+		trap 'exit 0' TERM
+		while :; do sleep 1; done ;;
+	'<crash>') exit 139 ;;
 	*) printf %s "$answer" ;;
 esac
 EOF
@@ -166,7 +198,8 @@ chmod 755 stub/usr/bin/unl0kr
 # The stand-ins for the secure element.  Its one slot is the first sector of
 # the third disk: key and value as hexadecimal digits, the count of wrong
 # keys, the seconds of wait.  The third wrong key in a row brings a wait of
-# 4 seconds, which runs down only while "serve" runs.
+# 4 seconds (/vm-element-long-wait: 14), which runs down only while "serve"
+# runs.
 cat > stub/usr/bin/gts9p-element <<'EOF'
 #!/bin/busybox sh
 echo "vm-element: $1" > /dev/kmsg
@@ -214,6 +247,7 @@ serve)
 				exit 9
 			fi
 			wait=$((wait - 1))
+			[ "$wait" != 0 ] || echo "vm-element: the wait is over" > /dev/kmsg
 		done
 		save
 		echo ready
@@ -245,6 +279,7 @@ serve)
 		failures=$((failures + 1))
 		if [ $failures -ge 3 ]; then
 			wait=4
+			[ ! -e /vm-element-long-wait ] || wait=14
 			save
 			echo "throttled $failures $wait"
 		else
@@ -254,6 +289,14 @@ serve)
 	done ;;
 seed-write-read)
 	[ -f "$3" ] && [ -f "$4" ] || exit 2
+	# A pending wait is served before anything is written.
+	if [ "$wait" -gt 0 ]; then
+		echo "WAIT: one session for at most 3600 s"
+		echo "WAIT: after 0 s the wait is $((wait * 1000))"
+		sleep "$wait"
+		wait=0
+		echo "vm-element: the wait was served before the write" > /dev/kmsg
+	fi
 	echo "vm-element: a write" > /dev/kmsg
 	if [ -e /vm-element-refuses ]; then
 		echo "STOP: the seed was not answered with status 0 and no message to the element; no write, no read"
@@ -270,6 +313,9 @@ seed-write-read)
 		exit 5
 	fi
 	save
+	# One record holds the states of all slots, and the seed sent the
+	# other slot's as unset: what was there cannot be read any more.
+	dd if=/dev/zero of=$disk bs=512 seek=$((1 - at)) count=1 conv=notrunc,fsync 2>/dev/null
 	echo "WEAVER_WRITE: status-word=0x2788 payload=0 bytes"
 	echo "RESULT: the value read is the value written" ;;
 *)
@@ -315,7 +361,42 @@ disk() {
 	# $tree: a function that puts more into the root, if set
 	[ -z "${tree:-}" ] || "$tree" "$name-tree/var/lib/gts9p-arch"
 	rm -f "$name.part" "$name.img"
-	if [ "$kind" = begun ]; then
+	if [ "$kind" = crashed ]; then
+		# As after a power cut in the middle: cryptsetup is killed while it
+		# moves the data, until that leaves a step half done, which is what
+		# it wants "repair" for.
+		local try=0 pid said
+		while :; do
+			try=$((try + 1))
+			[ $try -le 40 ] || { echo "no interrupted step in 40 tries" >&2; exit 1; }
+			truncate -s $((part_mib - 32))M "$name.part"
+			mkfs.ext4 -q -F -b 4096 -L ARCH_X810 -d "$name-tree" "$name.part"
+			truncate -s ${part_mib}M "$name.part"
+			printf %s "$good" > key.crash
+			cryptsetup reencrypt --encrypt --type luks2 --reduce-device-size 32M \
+				--sector-size $luks_sector --batch-mode --key-file=key.crash --pbkdf argon2id --pbkdf-memory 32768 \
+				--pbkdf-parallel 1 --pbkdf-force-iterations 4 "$name.part" > /dev/null 2>&1 &
+			pid=$!
+			# Killed a moment after the header is there: the data is on
+			# the move then.
+			for _ in $(seq 100); do
+				! cryptsetup isLuks "$name.part" 2>/dev/null || break
+				sleep 0.05
+			done
+			sleep 0.$(printf %02d $((RANDOM % 25 + 1)))
+			kill -9 $pid 2>/dev/null || :
+			wait $pid 2>/dev/null || :
+			cp "$name.part" crash.copy
+			said=
+			! cryptsetup isLuks crash.copy 2>/dev/null ||
+				said=$(LC_ALL=C cryptsetup reencrypt --resume-only --force-offline-reencrypt --batch-mode \
+					--key-file=key.crash crash.copy 2>&1 || :)
+			case "$said" in "Device requires reencryption recovery"*) break ;; esac
+			rm -f "$name.part"
+		done
+		rm -f crash.copy key.crash
+		echo "   (an interrupted step at try $try)"
+	elif [ "$kind" = begun ] || [ "${kind#begun-}" != "$kind" ]; then
 		# As after a stop right at the beginning: the header is there and
 		# says what is to be done, no data has been touched.
 		truncate -s $((part_mib - 32))M "$name.part"
@@ -324,6 +405,8 @@ disk() {
 		printf %s "$good" | cryptsetup reencrypt --encrypt --init-only --type luks2 --reduce-device-size 32M \
 			--sector-size $luks_sector --batch-mode --key-file=- --pbkdf argon2id --pbkdf-memory 32768 \
 			--pbkdf-parallel 1 --pbkdf-force-iterations 4 "$name.part" > /dev/null
+		# The record rewritten by somebody without a key.
+		[ "$kind" = begun ] || "$here/test-luks-header" "$name.part" "${kind#begun-}"
 	elif [ "${kind#plain}" = "$kind" ]; then
 		truncate -s $((part_mib - 32))M "$name.part"
 		mkfs.ext4 -q -b 4096 -L ARCH_X810 -d "$name-tree" "$name.part"
@@ -377,6 +460,14 @@ disk() {
 	rm "$name.part"
 }
 
+#   selftest_volume DIRECTORY   (the self-test's volume)
+selftest_volume() {
+	truncate -s 24M "$1/early-unlock-test.luks"
+	printf %s 'test volume' | cryptsetup luksFormat --batch-mode --type luks2 --sector-size 512 --key-file=- \
+		--pbkdf argon2id --pbkdf-memory 32768 --pbkdf-parallel 1 --pbkdf-force-iterations 4 \
+		"$1/early-unlock-test.luks"
+}
+
 # The LUKS header of a disk's partition, as cryptsetup reads it.
 header() {
 	dd if="$1.img" of=header.part bs=1M skip=1 count=32 status=none
@@ -386,36 +477,91 @@ header() {
 
 #   boot NAME LOG ANSWER...     ($flags: files for the stand-ins, see there;
 #                               $rtc: where the machine's clock starts)
-#                               $inline: the value of gts9p.inline, if any)
+#                               $inline: the value of gts9p.inline, if any;
+#                               $idle: that of gts9p.idle, if any;
+#                               $ui: a flow of test-ui, with the real keyboard)
 flags=
+idle=
+ui=
 inline=software
 rtc=${X810_VM_RTC:-}
 #   part NAME: the partition of a disk, as NAME.part
 part() {
 	dd if="$1.img" of="$1.part" bs=1M skip=1 count=$part_mib status=none
 }
+#   screen_dtb: the machine's device tree with a screen, as screen.dtb.  The
+#   address and the size are test-ui's too; the millimetres are the panel's.
+screen_dtb() {
+	[ ! -e screen.dtb ] || return 0
+	qemu-system-aarch64 -M virt,dumpdtb=machine.dtb -cpu max -smp 4 -m 3072 -nographic > /dev/null 2>&1
+	{
+		dtc -q -I dtb -O dts machine.dtb
+		cat <<'EOF'
+/ {
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		screen: screen@f0000000 {
+			reg = <0 0xf0000000 0 0x12c0000>;
+			no-map;
+		};
+	};
+	chosen {
+		framebuffer: framebuffer@f0000000 {
+			compatible = "simple-framebuffer";
+			memory-region = <&screen>;
+			width = <2800>;
+			height = <1752>;
+			stride = <11200>;
+			format = "x8r8g8b8";
+			/* a node of its own the kernel would wait for as for a device */
+			panel = <&framebuffer>;
+			width-mm = <267>;
+			height-mm = <167>;
+		};
+	};
+};
+EOF
+	} | dtc -q -I dts -O dtb -o screen.dtb
+}
 boot() {
 	local name=$1 log=$2 flag
 	shift 2
-	rm -f stub/vm-no-element stub/vm-element-refuses stub/vm-element-garbles stub/vm-element-one-read
+	rm -f stub/vm-no-element stub/vm-element-refuses stub/vm-element-garbles stub/vm-element-one-read \
+		stub/vm-element-long-wait
 	for flag in $flags; do
 		: > "stub/$flag"
 	done
 	printf '%s\n' "$@" > stub/vm-answers
-	(cd stub && find . | LC_ALL=C sort | cpio -o -H newc --quiet) > stub.cpio
+	display=()
+	if [ -n "$ui" ]; then
+		rm -rf stub-ui; cp -r stub stub-ui; rm stub-ui/usr/bin/unl0kr
+		screen_dtb
+		display=(-dtb screen.dtb -device virtio-multitouch-pci -qmp "unix:$work/base/qmp,server=on,wait=off")
+		rm -f qmp "$log"
+		python3 -I "$here/test-ui" "$ui" qmp "$log" "$work/ui" & driver=$!
+	fi
+	(cd "stub${ui:+-ui}" && find . | LC_ALL=C sort | cpio -o -H newc --quiet) > stub.cpio
 	cat "$early/init-ramdisk.cpio" vendor.cpio stub.cpio > initrd
 	timeout 900 qemu-system-aarch64 -M virt -cpu max -smp 4 -m 3072 -nographic -no-reboot \
 		${rtc:+-rtc base=$rtc} \
 		-kernel Image -initrd initrd \
-		-append "console=ttyAMA0 ignore_loglevel root=LABEL=ARCH_X810 rootfstype=ext4 panic=1${inline:+ gts9p.inline=$inline}" \
+		-append "console=ttyAMA0 ignore_loglevel root=LABEL=ARCH_X810 rootfstype=ext4 panic=1${inline:+ gts9p.inline=$inline}${idle:+ gts9p.idle=$idle}" \
+		"${display[@]}" \
 		-drive if=none,file=decoy.img,format=raw,id=d0 -device virtio-blk-pci,drive=d0 \
 		-drive if=none,file="$name.img",format=raw,id=d1,discard=unmap \
 		-device virtio-blk-pci,drive=d1,logical_block_size=$sector,physical_block_size=$sector \
 		-drive if=none,file=element.img,format=raw,id=d2 -device virtio-blk-pci,drive=d2 \
 		< /dev/null > "$log" 2>&1 || echo "qemu ended with status $?" >> "$log"
+	[ -z "$ui" ] || wait "$driver" || { echo "  test-ui $ui did not come to its end"; failed=1; }
 }
 
 failed=0
+#   when LOG TEXT   (the kernel's time, in hundredths, of the last line that holds it)
+when() {
+	grep -F -- "$2" "$1" | tail -n 1 | sed -n 's/^\[ *\([0-9]*\)\.\([0-9][0-9]\).*/\1\2/p'
+}
 #   same WHAT GOT EXPECTED
 same() {
 	[ "$2" = "$3" ] && return
@@ -514,6 +660,31 @@ for scenario in "${scenarios[@]}"; do
 		expect "$work/resume-again.log" "/dev/vdb1 is open" \
 			"vm-system: started; id real; root /dev/mapper/root; request gone"
 		never "$work/resume-again.log" "was interrupted" "id decoy" ;;
+	resume-crash)
+		# A power cut in the middle of a step: put right, then finished.
+		disk resume-crash linuxroot crashed encrypt-root
+		boot resume-crash "$log" "not the passphrase" "$good"
+		expect "$log" "Encrypting this tablet was interrupted and goes on now" \
+			"gts9p-encrypt-root: putting the interrupted step right" \
+			"/dev/vdb1 is open" "vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$log" "id decoy" "is not protected" "vm-unl0kr: asked 3 times"
+		! header resume-crash | grep -q online-reencrypt || same "resume-crash: afterwards" "reencryption still pending" "finished" ;;
+	resume-forged)
+		# A record of an encryption that nobody with the key wrote: with
+		# the right passphrase too, nothing is repaired, encrypted or
+		# decrypted, and the header stays as it was.
+		for forged in no-digest old-kind; do
+			disk resume-forged linuxroot begun-$forged encrypt-root
+			before=$(dd if=resume-forged.img bs=1M skip=1 count=32 status=none | sha256sum)
+			boot resume-forged "$work/resume-forged-$forged.log" "$good"
+			expect "$work/resume-forged-$forged.log" "Encrypting this tablet was interrupted and goes on now" \
+				"the header's record of the encryption is not protected" \
+				"the encryption of /dev/vdb1 could not be finished"
+			never "$work/resume-forged-$forged.log" "vm-system" "is open" "putting the interrupted step right"
+			same "resume-forged, $forged: the header" \
+				"$(dd if=resume-forged.img bs=1M skip=1 count=32 status=none | sha256sum)" "$before"
+		done
+		cp "$work/resume-forged-old-kind.log" "$log" ;;
 	fsck-refuses)
 		disk fsck-refuses linuxroot plain-deleted-in-1970 encrypt-root deleted-early
 		boot fsck-refuses "$log" "$good" "$good"
@@ -633,12 +804,13 @@ for scenario in "${scenarios[@]}"; do
 	pin-set)
 		element
 		disk pin-set linuxroot luks-recovery set-boot-pin vm-ask-again
-		# refused as first guesses, too short, not digits, not alike; then set
-		boot pin-set "$log" "$key" 123456 777777 31415 3141x9 135790 135791 135790 135790
+		# refused as first guesses, too short, not digits, a date, not alike; then set
+		boot pin-set "$log" "$key" 123456 777777 31415 3141x9 241285 135790 135791 135790 135790
 		expect "$log" "/dev/vdb1 is open, by a passphrase" "boot PIN: asked for" \
-			"vm-unl0kr: asked 9 times" "vm-element: a write" "boot PIN: set" \
+			"vm-unl0kr: asked 10 times" "vm-element: a write" "boot PIN: set" \
 			"vm-system: started; id real; root /dev/mapper/root; request gone" "vm-system: PIN: set"
-		never "$log" "the request for a PIN is still there" "vm-element: a read" "vm-unl0kr: asked 10 times"
+		never "$log" "the request for a PIN is still there" "vm-element: a read" "vm-unl0kr: asked 11 times" \
+			"the wait was served"
 		same "pin-set: tokens" "$(header pin-set | grep -cE '^ +[0-9]+: (gts9p-weaver|systemd-recovery)$')" 2
 		same "pin-set: key slots" "$(header pin-set | grep -cE '^ +[0-9]+: luks2$')" 3
 		# The second start: opened by that PIN, and a new one set at once.
@@ -679,10 +851,7 @@ for scenario in "${scenarios[@]}"; do
 	selftest)
 		element
 		selftest_files() {
-			truncate -s 24M "$1/early-unlock-test.luks"
-			printf %s 'test volume' | cryptsetup luksFormat --batch-mode --type luks2 --sector-size 512 --key-file=- \
-				--pbkdf argon2id --pbkdf-memory 32768 --pbkdf-parallel 1 --pbkdf-force-iterations 4 \
-				"$1/early-unlock-test.luks"
+			selftest_volume "$1"
 			printf '%s\n' 'not it' 'test volume' 135790 135790 > "$1/early-unlock-test.answers"
 			printf '%s\n' 314159 135790 > "$1/vm-next-answers"
 		}
@@ -733,6 +902,25 @@ for scenario in "${scenarios[@]}"; do
 		never "$work/selftest-15.log" "vm-element: a read" "vm-element: a write" "vm-element: session opened" "opened by a pin"
 		same "selftest with the root's slot named: the element" "$(element_state)" "$before"
 		element
+		# The root has a PIN of its own: the test volume gets none and is
+		# not asked for by one, and the element is left to the root.  (Its
+		# one record holds every slot's state: a PIN set in slot 14 would
+		# take the root's, which the stand-in does as well.)
+		tree=selftest_files
+		disk selftest linuxroot luks-pin early-unlock-test.set-pin
+		tree=
+		before=$(element_state | grep -o 'key=[0-9a-f]* value=[0-9a-f]*')
+		boot selftest "$work/selftest-root-pin.log" "$pin"
+		expect "$work/selftest-root-pin.log" "/dev/vdb1 is open, by a pin" \
+			"self-test: the root has a PIN: the test volume gets none" "self-test: opened by a passphrase" \
+			"self-test: PIN: not set: the root has a PIN" "self-test: done" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$work/selftest-root-pin.log" "vm-element: slot 14" "vm-element: a write"
+		same "selftest beside the root's PIN: the root's slot" \
+			"$(element_state | grep -o 'key=[0-9a-f]* value=[0-9a-f]*')" "$before"
+		boot selftest "$work/selftest-root-pin-2.log" "$pin"
+		expect "$work/selftest-root-pin-2.log" "/dev/vdb1 is open, by a pin"
+		element
 		# A self-test that did not come to its end is not run again.
 		tree=selftest_files
 		disk selftest linuxroot plain early-unlock-test.running
@@ -754,6 +942,132 @@ for scenario in "${scenarios[@]}"; do
 		boot pin-set-garbled "$work/pin-set-garbled-2.log" "$pin" "$key"
 		expect "$work/pin-set-garbled-2.log" "vm-unl0kr: asked 2 times" "/dev/vdb1 is open, by a passphrase"
 		never "$work/pin-set-garbled-2.log" "has a PIN" "vm-element: a read" ;;
+	idle)
+		idle=3
+		off="No input for 3 seconds. Switching off."
+		# A wrong PIN, then nobody: off, with the element's session closed.
+		disk idle linuxroot luks-pin
+		boot idle "$log" 314159 "<idle>"
+		expect "$log" "vm-unl0kr: number pad, timeout 3" "$off" "vm-element: session closed" \
+			"vm-element: rail-off" "vm-element: down" "reboot: Power down"
+		never "$log" "vm-unl0kr: asked 3 times" "vm-unl0kr: full keyboard" "vm-system"
+		same "idle: the slot afterwards" "$(element_state | grep -o 'failures=[0-9]* wait=[0-9]*')" "failures=1 wait=0"
+		boot idle "$work/idle-2.log" "$pin"
+		expect "$work/idle-2.log" "/dev/vdb1 is open, by a pin" "vm-system: started"
+		never "$work/idle-2.log" "Switching off"
+		# A request for a new PIN, typed once, then nobody: the one from
+		# before still opens, and the request is not repeated.
+		disk idle linuxroot luks-pin set-boot-pin
+		boot idle "$work/idle-set.log" "$pin" 135790 "<idle>"
+		expect "$work/idle-set.log" "/dev/vdb1 is open, by a pin" "boot PIN: asked for" "$off" "reboot: Power down"
+		never "$work/idle-set.log" "vm-element: a write" "vm-system" "vm-unl0kr: full keyboard" "vm-unl0kr: asked 4 times"
+		same "idle, a new PIN: key slots" "$(header idle | grep -cE '^ +[0-9]+: luks2$')" 3
+		boot idle "$work/idle-set-2.log" "$pin"
+		expect "$work/idle-set-2.log" "/dev/vdb1 is open, by a pin" "vm-system: started" \
+			"vm-system: PIN: not set: the start that was to set it did not come to its end"
+		never "$work/idle-set-2.log" "the request for a PIN is still there" "boot PIN: asked for"
+		# A request to encrypt, a passphrase typed once, then nobody:
+		# nothing is encrypted, and the request stays.
+		disk idle linuxroot plain encrypt-root
+		boot idle "$work/idle-encrypt.log" "$good" "<idle>"
+		expect "$work/idle-encrypt.log" "vm-unl0kr: full keyboard, timeout 3" "$off" "reboot: Power down"
+		never "$work/idle-encrypt.log" "vm-system" "vm-unl0kr: number pad" "gts9p-encrypt-root: status"
+		part idle
+		! cryptsetup isLuks idle.part || same "idle, encrypting: the partition" "a LUKS volume" "as it was"
+		rm -f idle.part
+		boot idle "$work/idle-encrypt-2.log" "<empty>"
+		expect "$work/idle-encrypt-2.log" "vm-system: started; id real; root /dev/vdb1; request present"
+		# An encryption that was interrupted: it stays as begun.
+		disk idle linuxroot begun
+		boot idle "$work/idle-begun.log" "<idle>"
+		expect "$work/idle-begun.log" "$off" "reboot: Power down"
+		never "$work/idle-begun.log" "vm-system" "was interrupted"
+		header idle | grep -q online-reencrypt || same "idle, begun: afterwards" "no reencryption pending" "pending"
+		# The self-test's prompt is given up after its own 90 seconds, on
+		# the number pad as well, and the system starts.
+		element
+		idle_selftest() {
+			selftest_volume "$1"
+			echo 1 > "$1/early-unlock-test.tries"
+		}
+		tree=idle_selftest
+		disk idle linuxroot plain
+		tree=
+		boot idle "$work/idle-selftest.log" "<hang>"
+		expect "$work/idle-selftest.log" "vm-unl0kr: full keyboard, timeout 0" "self-test: not opened" \
+			"self-test: done" "vm-system: started; id real; root /dev/vdb1; request gone"
+		never "$work/idle-selftest.log" "Switching off" "vm-unl0kr: asked 2 times"
+		idle= ;;
+	pin-set-wait)
+		# A wait is pending from wrong PINs, the recovery key opens, and a
+		# new PIN is asked for: the wait is served before the write, and
+		# the PIN from before is not lost to it.
+		disk pin-set-wait linuxroot luks-pin set-boot-pin
+		element "$(pin_key "$pin" "$salt" 1 10 1)" "$(element_state | sed -n 's/.*value=\([0-9a-f]*\).*/\1/p')" 3 25
+		boot pin-set-wait "$log" "$key" 135790 135790
+		expect "$log" "/dev/vdb1 is open, by a passphrase" "boot PIN: asked for" \
+			"vm-element: the wait was served before the write" "vm-element: a write" "boot PIN: set" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone" "vm-system: PIN: set"
+		served=$(when "$log" "the wait was served before the write") written=$(when "$log" "vm-element: a write")
+		[ "$written" -ge "$served" ] || same "pin-set-wait: the write" "before the wait was served" "after it"
+		boot pin-set-wait "$work/pin-set-wait-2.log" 135790
+		expect "$work/pin-set-wait-2.log" "/dev/vdb1 is open, by a pin" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone" ;;
+	idle-wait)
+		# Three wrong PINs bring a wait of 14 seconds, the prompts give up
+		# after 3: none of them switches off while the wait runs, and the
+		# time counts from a prompt that began after it.
+		idle=3
+		flags=vm-element-long-wait
+		disk idle-wait linuxroot luks-pin
+		boot idle-wait "$log" 314159 161803 141421 "<idle>" "<idle>" "<idle>" "<idle>" "<idle>" "<idle>" "<idle>" "<idle>"
+		expect "$log" "vm-element: the wait is over" "No input for 3 seconds. Switching off." "reboot: Power down"
+		never "$log" "vm-unl0kr: no answer left" "vm-element: session closed during a wait" "vm-system"
+		same "idle-wait: sessions" "$(count "$log" "vm-element: session opened")" 1
+		over=$(when "$log" "vm-element: the wait is over") off=$(when "$log" "Switching off")
+		[ $((off - over)) -ge 300 ] || same "idle-wait: from the wait's end to switching off" "$((off - over)) hundredths" "300 or more"
+		same "idle-wait: the slot afterwards" "$(element_state | grep -o 'failures=[0-9]* wait=[0-9]*')" "failures=3 wait=0"
+		# The same wait from before this start, nobody there at first, then
+		# the right PIN: typed during the wait, taken after it.
+		element "$(pin_key "$pin" "$salt" 1 10 1)" "$(element_state | sed -n 's/.*value=\([0-9a-f]*\).*/\1/p')" 3 14
+		boot idle-wait "$work/idle-wait-2.log" "<idle>" "<idle>" "$pin"
+		expect "$work/idle-wait-2.log" "has a PIN; the secure element answers (slot 15, wait 14 s)" \
+			"/dev/vdb1 is open, by a pin" "vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$work/idle-wait-2.log" "Switching off"
+		same "idle-wait, second start: sessions" "$(count "$work/idle-wait-2.log" "vm-element: session opened")" 1
+		flags= idle= ;;
+	pad-fails)
+		disk pad-fails linuxroot luks-pin
+		boot pad-fails "$log" "<crash>" 314159 "$pin"
+		expect "$log" "the number pad ended with status 139; the full keyboard takes its place" \
+			"vm-unl0kr: asked 3 times" "/dev/vdb1 is open, by a pin" \
+			"vm-system: started; id real; root /dev/mapper/root; request gone"
+		never "$log" "Switching off" "vm-unl0kr: asked 4 times"
+		same "pad-fails: number pads" "$(count "$log" "vm-unl0kr: number pad, timeout 300")" 1
+		same "pad-fails: full keyboards" "$(count "$log" "vm-unl0kr: full keyboard, timeout 300")" 2
+		# The full keyboard fails too: it is asked again, as ever.
+		boot pad-fails "$work/pad-fails-2.log" "<crash>" "<crash>" "$pin"
+		expect "$work/pad-fails-2.log" "the keyboard ended with status 139" "/dev/vdb1 is open, by a pin" "vm-system: started" ;;
+	ui)
+		mkdir -p "$work/ui"
+		disk ui linuxroot luks-pin
+		idle=60
+		ui=pin
+		boot ui "$log"
+		expect "$log" "/dev/vdb1 is open, by a pin" "vm-system: started; id real; root /dev/mapper/root"
+		never "$log" "the number pad ended" "Switching off"
+		ui=recovery
+		boot ui "$work/ui-recovery.log"
+		expect "$work/ui-recovery.log" "/dev/vdb1 is open, by a passphrase" "vm-system: started; id real; root /dev/mapper/root"
+		never "$work/ui-recovery.log" "vm-element: a read" "the number pad ended"
+		disk ui linuxroot luks
+		idle=12
+		ui=idle
+		boot ui "$work/ui-idle.log"
+		expect "$work/ui-idle.log" "No input for 12 seconds. Switching off." "reboot: Power down"
+		never "$work/ui-idle.log" "vm-system" "the keyboard ended"
+		ui= idle=
+		echo "  look at $work/ui/*.png" ;;
 	engine)
 		# The layout of before: 4096-byte sectors.
 		luks_sector=4096
