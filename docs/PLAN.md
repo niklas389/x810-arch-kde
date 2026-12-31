@@ -25,7 +25,8 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 - [ ] Stuttering while scrolling: patch 0208 (`msm.cmd_flip_at_te`) gives KWin the
       right time of a refresh; late frames in Steam 7.0 to 5.2 %. The rest is lost
       between KWin's handover and the trigger. Next: a margin of 3 ms with the
-      patch on, then the owner's judgement, then both by default.
+      patch on, then the owner's judgement, then both by default. After
+      that, if needed: commits on a real-time thread, as in Samsung's kernel.
 - [ ] Look at a logout and a start with `gts9p-device` -30: no status text of the
       start any more.
 - [ ] Power key at the login screen while the display is off.
