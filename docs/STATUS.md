@@ -9,7 +9,7 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 | Part | State |
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
-| Kernel | `linux-gts9p` 7.4.0-57 (build r68), mainline 7.4 with the patch series. Installed 2026-12-31, **not started yet**; -56 ran before it |
+| Kernel | `linux-gts9p` 7.4.0-57 (build r68), mainline 7.4 with the patch series. Installed and started 2026-12-31; sound and a monitor not tried with it yet |
 | Device packages | `gts9p-device` 1.0.982-33, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1 |
 | Galaxy Companion | `galaxy-companion-kde` 0.4.7, `galaxy-companion-gts9p` 1.1.0.166-28 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
@@ -44,7 +44,7 @@ installation has the same packages.
 | Start | 1.7 s kernel, 17.8 s to the desktop's login. Password at the first login, finger afterwards |
 | Encryption | Root opened by the PIN (about 1 s after the last digit) or the recovery key; the PIN set and changed at a start |
 | Wi-Fi, Bluetooth | Work. In sleep Wi-Fi is off, or stays connected if chosen |
-| Sleep | The processor reaches its deepest state; about 0.85 % battery per hour with Wi-Fi off |
+| Sleep | The processor reaches its deepest state; about 0.85 % battery per hour with Wi-Fi off, 8 % in a night of 9.5 hours |
 | Sound | Speakers with Samsung's tuning, microphones |
 | Cameras | All three, in Snapshot |
 | Fingerprint | Enrolment, lock screen, `sudo` |

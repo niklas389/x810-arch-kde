@@ -6,8 +6,8 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 
 ## Next
 
-- [ ] First start of `linux-gts9p` -57 with `gts9p-device` -33: startup check, kernel
-      log, then sound, sleep and wake, a monitor, Wi-Fi.
+- [ ] `linux-gts9p` -57: sound and a monitor. The start, the startup check, sleep and
+      wake and Wi-Fi were fine on 2026-12-31.
 - [ ] Look at the larger buttons in the power dialog at the start (`linux-gts9p`
       -54, installed).
 - [ ] See the security features at work on the tablet: notifications, password
@@ -20,7 +20,8 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 
 ## Power and display
 
-- [ ] Standby drain of 0.85 % per hour.
+- [ ] Standby drain of 0.85 % per hour. The processor side sleeps fully, so the
+      current flows elsewhere on the board; the same in three nights since 2026-12-24.
 - [ ] Idle power with the screen on. Next is a look at the 60 Hz mode below
       brightness 20 and above 400, then a refresh rate that follows a still
       picture, if the change can be made invisible.
