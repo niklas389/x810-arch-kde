@@ -9,8 +9,8 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 | Part | State |
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
-| Kernel | `linux-gts9p` 7.4.0-54 (build r65), mainline 7.4 with the patch series |
-| Device packages | `gts9p-device` 1.0.982-29, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1 |
+| Kernel | `linux-gts9p` 7.4.0-55 (build r66), mainline 7.4 with the patch series |
+| Device packages | `gts9p-device` 1.0.982-30, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1 |
 | Galaxy Companion | `galaxy-companion-kde` 0.4.7, `galaxy-companion-gts9p` 1.1.0.166-28 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
 | Other firmware | One UI 9 (`X810XXS6FZL2`); `vbmeta` with verification disabled |
@@ -58,8 +58,8 @@ installation has the same packages.
 ## Known problems
 
 - **Scrolling** by finger stutters in some programs, Steam and Firefox among
-  them. Turning off KWin's drawing ahead (triple buffering) makes it better, not
-  good. A change to the display driver's timing is written, not yet tested.
+  them. A fix to the display driver's timing (`msm.cmd_flip_at_te`, off by default)
+  removes part of it; the rest is being worked on.
 - **Idle power.** With the screen on, a still picture draws about 2.7 W at
   120 Hz. The 60 Hz mode (a switch in Galaxy Companion) saves 0.6 to 0.8 W; the
   screen may flash slightly when it changes over.
