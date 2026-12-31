@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ASoC: qcom: q6apm: stop the graphs for system sleep
+
+The graph of a PCM stream is started when the stream is prepared and
+stopped when it is prepared again or closed; the graph of a backend port
+is stopped the same way. So graphs run on in the DSP whatever the state
+of the stream is, and nothing stops them for system sleep. The DSP does
+not sleep with a running graph.
+
+On a Galaxy Tab S9+, with the card suspended by its machine driver, the
+SoC did not reach CX power collapse in any sleep that began with a stream
+open: playing, stopped by an underrun or only prepared.
+
+Stop the graphs of the open streams and the started ports when the
+components are suspended. SNDRV_PCM_INFO_RESUME goes: a stream cannot be
+taken up where it was, it has to be prepared again, which sets its graph
+up from the start. Compressed streams are left as they are.
+---
+ sound/soc/qcom/qdsp6/q6apm-dai.c        | 47 +++++++++++++++++++++++--
+ sound/soc/qcom/qdsp6/q6apm-lpass-dais.c | 21 +++++++++++
+ 2 files changed, 66 insertions(+), 2 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6apm-dai.c b/sound/soc/qcom/qdsp6/q6apm-dai.c
+index 9c5c89507326dbd55eb24cd28e10760f7a4733be..7eed7760f3ba553f4a992de23874f18d896f8617 100644
+--- a/sound/soc/qcom/qdsp6/q6apm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -7,6 +7,7 @@
+ #include <linux/err.h>
+ #include <linux/firmware/qcom/qcom_scm.h>
+ #include <linux/init.h>
++#include <linux/list.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+@@ -95,6 +96,7 @@ struct q6apm_dai_rtd {
+ 	enum stream_state state;
+ 	struct q6apm_graph *graph;
+ 	spinlock_t lock;
++	struct list_head node;
+ 	bool notify_on_drain;
+ };
+ 
+@@ -105,6 +107,8 @@ struct q6apm_dai_data {
+ 	bool has_reserved_mem;
+ 	size_t reserved_buf_size;
+ 	struct mutex scm_lock; /* protects scm_regions and num_scm_regions */
++	struct mutex streams_lock; /* protects streams */
++	struct list_head streams; /* the open PCM streams */
+ 	struct q6apm_scm_region scm_regions[Q6APM_MAX_SCM_REGIONS];
+ 	int num_scm_regions;
+ };
+@@ -199,7 +203,7 @@ static void q6apm_dai_reserved_mem_release(void *data)
+ static const struct snd_pcm_hardware q6apm_dai_hardware_capture = {
+ 	.info =                 (SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_BLOCK_TRANSFER |
+ 				 SNDRV_PCM_INFO_MMAP_VALID | SNDRV_PCM_INFO_INTERLEAVED |
+-				 SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME |
++				 SNDRV_PCM_INFO_PAUSE |
+ 				 SNDRV_PCM_INFO_NO_REWINDS | SNDRV_PCM_INFO_SYNC_APPLPTR |
+ 				 SNDRV_PCM_INFO_BATCH),
+ 	.formats =              (SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE),
+@@ -219,7 +223,7 @@ static const struct snd_pcm_hardware q6apm_dai_hardware_capture = {
+ static const struct snd_pcm_hardware q6apm_dai_hardware_playback = {
+ 	.info =                 (SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_BLOCK_TRANSFER |
+ 				 SNDRV_PCM_INFO_MMAP_VALID | SNDRV_PCM_INFO_INTERLEAVED |
+-				 SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME |
++				 SNDRV_PCM_INFO_PAUSE |
+ 				 SNDRV_PCM_INFO_NO_REWINDS | SNDRV_PCM_INFO_SYNC_APPLPTR |
+ 				 SNDRV_PCM_INFO_BATCH),
+ 	.formats =              (SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE),
+@@ -610,6 +614,9 @@ static int q6apm_dai_open(struct snd_soc_component *component,
+ 		prtd->pos_buffer = (struct sh_mem_pull_push_mode_position_buffer *)(pos_buffer);
+ 	}
+ 
++	scoped_guard(mutex, &pdata->streams_lock)
++		list_add(&prtd->node, &pdata->streams);
++
+ 	return 0;
+ err:
+ 	kfree(prtd);
+@@ -622,6 +629,10 @@ static int q6apm_dai_close(struct snd_soc_component *component,
+ {
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	struct q6apm_dai_data *pdata = snd_soc_component_get_drvdata(component);
++
++	scoped_guard(mutex, &pdata->streams_lock)
++		list_del(&prtd->node);
+ 
+ 	if (prtd->state) {
+ 		/* only stop graph that is started */
+@@ -1221,8 +1232,38 @@ static const struct snd_compress_ops q6apm_dai_compress_ops = {
+ 	.copy		= q6apm_compr_copy,
+ };
+ 
++/*
++ * The graph of a stream is started when the stream is prepared and stopped
++ * when it is prepared again or closed, so it runs on in the DSP whatever
++ * state the stream is in, also after an underrun.  The DSP does not sleep
++ * with a running graph.  Stop them for system sleep: after the resume every
++ * stream has to be prepared before it can be started, which sets its graph
++ * up again.
++ */
++static int q6apm_dai_suspend(struct snd_soc_component *component)
++{
++	struct q6apm_dai_data *pdata = snd_soc_component_get_drvdata(component);
++	struct q6apm_dai_rtd *prtd;
++	int ret;
++
++	guard(mutex)(&pdata->streams_lock);
++
++	list_for_each_entry(prtd, &pdata->streams, node) {
++		if (prtd->state == Q6APM_STREAM_IDLE)
++			continue;
++
++		ret = q6apm_graph_stop(prtd->graph);
++		if (ret)
++			dev_err(component->dev, "Failed to stop a graph for sleep: %d\n", ret);
++		prtd->state = Q6APM_STREAM_STOPPED;
++	}
++
++	return 0;
++}
++
+ static const struct snd_soc_component_driver q6apm_fe_dai_component = {
+ 	.name		= DRV_NAME,
++	.suspend	= q6apm_dai_suspend,
+ 	.open		= q6apm_dai_open,
+ 	.close		= q6apm_dai_close,
+ 	.prepare	= q6apm_dai_prepare,
+@@ -1252,6 +1293,8 @@ static int q6apm_dai_probe(struct platform_device *pdev)
+ 
+ 	pdata->dev = dev;
+ 	mutex_init(&pdata->scm_lock);
++	mutex_init(&pdata->streams_lock);
++	INIT_LIST_HEAD(&pdata->streams);
+ 
+ 	rc = of_parse_phandle_with_fixed_args(node, "iommus", 1, 0, &args);
+ 	if (rc < 0)
+diff --git a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+index fb9a0d7c5c1cd230a08cf27db538e9e8c4878a54..4e7595d4a7b6078c0d1d7a08b9b5463009bd1939 100644
+--- a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
++++ b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+@@ -446,8 +446,29 @@ static const struct snd_soc_dai_ops q6tdm_ops = {
+ 	.trigger	= q6apm_lpass_dai_trigger,
+ };
+ 
++/* See q6apm_dai_suspend(): a port stays started after its stream stopped. */
++static int q6apm_lpass_dai_suspend(struct snd_soc_component *component)
++{
++	struct q6apm_lpass_dai_data *dai_data = dev_get_drvdata(component->dev);
++	int i, ret;
++
++	for (i = 0; i < APM_PORT_MAX; i++) {
++		if (!dai_data->is_port_started[i])
++			continue;
++
++		ret = q6apm_graph_stop(dai_data->graph[i]);
++		if (ret < 0)
++			dev_err(component->dev, "Failed to stop APM port %d for sleep: %d\n",
++				i, ret);
++		dai_data->is_port_started[i] = false;
++	}
++
++	return 0;
++}
++
+ static const struct snd_soc_component_driver q6apm_lpass_dai_component = {
+ 	.name = "q6apm-be-dai-component",
++	.suspend = q6apm_lpass_dai_suspend,
+ 	.of_xlate_dai_name = q6dsp_audio_ports_of_xlate_dai_name,
+ 	.be_pcm_base = AUDIOREACH_BE_PCM_BASE,
+ 	.use_dai_pcm_id = true,

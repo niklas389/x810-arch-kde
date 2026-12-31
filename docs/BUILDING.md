@@ -53,12 +53,12 @@ x86-64 builder.
 
     # kernel, device tree and modules
     X810_BUILDER=$PWD/work/kbuilder tools/rootless-builder.sh bash -c \
-      'X810_MODULE_SIGNING_KEY=/x810/work/keys/x810-module-signing.pem /x810/tools/build-kernel-series.sh /kwork74/NAME'
+      'X810_MODULE_SIGNING_KEY=KEY.pem /x810/tools/build-kernel-series.sh /kwork74/NAME'
     # boot images, into work/kernel-series
     tools/bundle-kernel.sh work/kbuilder/kwork74/NAME/out
 
-- **Keep the module signing key** (`work/keys/x810-module-signing.pem`) secret,
-  and keep the same one: modules built earlier load only with it. Without
+- `KEY.pem` is your module signing key, as a path inside the builder. Keep it
+  secret, and keep the same one: modules built earlier load only with it. Without
   `X810_MODULE_SIGNING_KEY`, the build makes a new key in its work directory.
 - `bundle-kernel.sh` takes the initial ramdisk and the Bluetooth firmware from
   the last image build (`work/new`), so it needs one.
@@ -103,10 +103,10 @@ and upstream's installer into `device/install/`, which git ignores.
 - With `RELEASE=1` it asks for the password, stores only its hash, allows SSH
   with keys only, and makes the ZIP that gives Linux the whole storage.
 - Without it, Android and Linux share the storage (`ANDROID_PERCENT=50`), and
-  the initial password is written to `device/install/CREDENTIALS.txt`.
-- If `device/super-kept/` exists, the image gets it as `/var/lib/gts9p-super`. A
-  tablet whose `super` partition is already swap needs it for the first start.
-  It is made on the tablet with `gts9p-super-keep make`, and is private.
+  the initial password is written to a file next to the ZIP.
+- A tablet whose `super` partition is already swap needs a copy of its files for
+  the first start. `gts9p-super-keep make` makes it on the tablet; the script puts
+  it into the image as `/var/lib/gts9p-super`. It is private.
 
 How the installation went is in [REMOVE-ANDROID.md](REMOVE-ANDROID.md). Read
 [SAFETY.md](SAFETY.md) first.
@@ -117,7 +117,7 @@ How the installation went is in [REMOVE-ANDROID.md](REMOVE-ANDROID.md). Read
 
 makes a signed package repository. Copy it to the tablet's `/var/lib/x810-repo`;
 the command `x810-repo` from `x810-keyring` sets it up in `pacman.conf`, before
-Arch's own repositories. Its signing key stays in `work/keys/packages`. Do not
+Arch's own repositories. Keep its signing key private. Do not
 publish the repository: some packages contain firmware or Steam.
 
 Installing `linux-gts9p` writes the boot partitions that differ, after checking

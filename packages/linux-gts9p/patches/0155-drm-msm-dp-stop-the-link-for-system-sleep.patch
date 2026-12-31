@@ -1,0 +1,234 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm/dp: stop the link for system sleep
+
+Plug events of a USB-C monitor come from the port manager's kthread, which
+is not frozen for system sleep.  A monitor reports back when its picture
+stops, and again when it goes to standby during a longer sleep.  The
+handlers then initialise the PHY and read the sink over AUX while the
+suspend takes their clocks and power domains away.
+
+Once the outputs are off, release PHY and controller as if the monitor had
+been unplugged, and only take note of plug events until the resume.  Then
+bring the link back before the outputs are restored.
+
+On a Galaxy Tab S9+ without this, the monitor stayed dark after each of
+three sleeps of 60 s, long enough for it to go to standby, and one more
+such sleep reset the tablet.
+---
+ drivers/gpu/drm/msm/dp/dp_display.c | 88 +++++++++++++++++++++++++++++
+ drivers/gpu/drm/msm/msm_drv.h       | 10 ++++
+ drivers/gpu/drm/msm/msm_kms.c       | 16 +++++-
+ 3 files changed, 113 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index 8647709fdff212151d4986eb1d750ece4b47b8f4..4abcb616ca5ba97d7e3cdc97767bf2485427b44e 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -107,6 +107,10 @@ struct msm_dp_display_private {
+ 	struct mutex plugged_lock;
+ 	bool plugged;
+ 
++	/* system sleep, see msm_dp_display_sleep(); under plugged_lock */
++	bool sleeping;
++	bool replug;
++
+ 	struct drm_device *drm_dev;
+ 
+ 	struct drm_dp_aux *aux;
+@@ -482,6 +486,11 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
+ 
+ 	guard(mutex)(&dp->plugged_lock);
+ 
++	if (dp->sleeping) {
++		dp->replug = true;
++		return 0;
++	}
++
+ 	ret = pm_runtime_resume_and_get(&pdev->dev);
+ 	if (ret) {
+ 		DRM_ERROR("failed to pm_runtime_resume\n");
+@@ -523,6 +532,7 @@ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
+ 
+ 	guard(mutex)(&dp->plugged_lock);
+ 
++	dp->replug = false;
+ 	dp->panel->video_test = false;
+ 
+ 	msm_dp_aux_enable_xfers(dp->aux, false);
+@@ -567,6 +577,69 @@ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
+ 	return 0;
+ }
+ 
++/**
++ * msm_dp_display_sleep - stop the link for system sleep
++ * @msm_dp_display: DP display, its output already disabled
++ *
++ * A sink reports back when it loses the picture, and again when it goes to
++ * standby in a longer sleep.  Over Type-C that comes from a kthread which is
++ * not frozen: it would bring PHY and AUX up again while their clocks and power
++ * domains are taken away.  Leave the state of an unplugged display, but keep
++ * the modes, and only take note of plug events until msm_dp_display_wake().
++ */
++void msm_dp_display_sleep(struct msm_dp *msm_dp_display)
++{
++	struct msm_dp_display_private *dp;
++
++	if (msm_dp_display->is_edp)
++		return;
++
++	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
++
++	guard(mutex)(&dp->plugged_lock);
++
++	dp->sleeping = true;
++	dp->replug = dp->plugged;
++
++	msm_dp_aux_enable_xfers(dp->aux, false);
++
++	/* phy_exit() resets the PHY through the controller: it has to be on */
++	if (dp->phy_initialized &&
++	    !pm_runtime_resume_and_get(&msm_dp_display->pdev->dev)) {
++		msm_dp_display_host_phy_exit(dp);
++		pm_runtime_put_sync(&msm_dp_display->pdev->dev);
++	}
++
++	if (dp->plugged) {
++		dp->plugged = false;
++		pm_runtime_put_sync(&msm_dp_display->pdev->dev);
++	}
++}
++
++/**
++ * msm_dp_display_wake - bring the link back after system sleep
++ * @msm_dp_display: DP display, its output still disabled
++ */
++void msm_dp_display_wake(struct msm_dp *msm_dp_display)
++{
++	struct msm_dp_display_private *dp;
++	bool replug;
++
++	if (msm_dp_display->is_edp)
++		return;
++
++	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
++
++	scoped_guard(mutex, &dp->plugged_lock) {
++		replug = dp->sleeping && dp->replug;
++		dp->sleeping = false;
++		dp->replug = false;
++	}
++
++	if (replug)
++		msm_dp_hpd_plug_handle(dp);
++}
++
+ static int msm_dp_irq_hpd_handle(struct msm_dp_display_private *dp)
+ {
+ 	u32 sink_request;
+@@ -574,6 +647,9 @@ static int msm_dp_irq_hpd_handle(struct msm_dp_display_private *dp)
+ 
+ 	guard(mutex)(&dp->plugged_lock);
+ 
++	if (dp->sleeping)
++		return 0;
++
+ 	/* irq_hpd can happen at either connected or disconnected state */
+ 	drm_dbg_dp(dp->drm_dev, "Before, type=%d, sink_count=%d\n",
+ 			dp->msm_dp_display.connector_type,
+@@ -976,6 +1052,9 @@ enum drm_connector_status msm_dp_bridge_detect(struct drm_bridge *bridge,
+ 	priv = container_of(dp, struct msm_dp_display_private, msm_dp_display);
+ 
+ 	guard(mutex)(&priv->plugged_lock);
++	if (priv->sleeping)
++		return priv->replug ? connector_status_connected : status;
++
+ 	ret = pm_runtime_resume_and_get(&dp->pdev->dev);
+ 	if (ret) {
+ 		DRM_ERROR("failed to pm_runtime_resume\n");
+@@ -1716,6 +1795,15 @@ void msm_dp_bridge_hpd_notify(struct drm_bridge *bridge,
+ 	struct msm_dp_display_private *dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
+ 	u32 hpd_link_status = 0;
+ 
++	/* system sleep: the handlers only take note, leave the hardware alone */
++	if (READ_ONCE(dp->sleeping)) {
++		if (status == connector_status_connected)
++			msm_dp_hpd_plug_handle(dp);
++		else
++			msm_dp_hpd_unplug_handle(dp);
++		return;
++	}
++
+ 	if (pm_runtime_resume_and_get(&msm_dp_display->pdev->dev)) {
+ 		DRM_ERROR("failed to pm_runtime_resume\n");
+ 		return;
+diff --git a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+index fcbd0ea0b3495ba130699c1a337061bd51a4d272..47c6bab360fedf4762331811b77a68b2f66ff562 100644
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -351,6 +351,8 @@ static inline const char *msm_dsi_get_te_source(struct msm_dsi *msm_dsi)
+ struct msm_dp;
+ #ifdef CONFIG_DRM_MSM_DP
+ int __init msm_dp_register(void);
++void msm_dp_display_sleep(struct msm_dp *dp_display);
++void msm_dp_display_wake(struct msm_dp *dp_display);
+ void __exit msm_dp_unregister(void);
+ int msm_dp_modeset_init(struct msm_dp *dp_display, struct drm_device *dev,
+ 			 struct drm_encoder *encoder, bool yuv_supported);
+@@ -364,6 +366,14 @@ static inline int __init msm_dp_register(void)
+ {
+ 	return -EINVAL;
+ }
++static inline void msm_dp_display_sleep(struct msm_dp *dp_display)
++{
++}
++
++static inline void msm_dp_display_wake(struct msm_dp *dp_display)
++{
++}
++
+ static inline void __exit msm_dp_unregister(void)
+ {
+ }
+diff --git a/drivers/gpu/drm/msm/msm_kms.c b/drivers/gpu/drm/msm/msm_kms.c
+index 0f0117998f368ea8dacf193f5ab117ce4739ebe8..702e21f69b1cc40b3f76e1aa4071e61a304a351a 100644
+--- a/drivers/gpu/drm/msm/msm_kms.c
++++ b/drivers/gpu/drm/msm/msm_kms.c
+@@ -502,21 +502,35 @@ int msm_kms_pm_prepare(struct device *dev)
+ {
+ 	struct msm_drm_private *priv = dev_get_drvdata(dev);
+ 	struct drm_device *ddev = priv ? priv->dev : NULL;
++	int i, ret;
+ 
+ 	if (!priv || !priv->kms)
+ 		return 0;
+ 
+-	return drm_mode_config_helper_suspend(ddev);
++	ret = drm_mode_config_helper_suspend(ddev);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < ARRAY_SIZE(priv->kms->dp); i++)
++		if (priv->kms->dp[i])
++			msm_dp_display_sleep(priv->kms->dp[i]);
++
++	return 0;
+ }
+ 
+ void msm_kms_pm_complete(struct device *dev)
+ {
+ 	struct msm_drm_private *priv = dev_get_drvdata(dev);
+ 	struct drm_device *ddev = priv ? priv->dev : NULL;
++	int i;
+ 
+ 	if (!priv || !priv->kms)
+ 		return;
+ 
++	for (i = 0; i < ARRAY_SIZE(priv->kms->dp); i++)
++		if (priv->kms->dp[i])
++			msm_dp_display_wake(priv->kms->dp[i]);
++
+ 	drm_mode_config_helper_resume(ddev);
+ }
+ 

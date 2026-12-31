@@ -1,9 +1,11 @@
-# Fingerprint on Arch (SM-X810, One UI 9) — HwVault rules
+# Rules for the secure element's trusted app (HwVault)
 
-Enrolment, verify, the lock screen and `sudo` work on the tablet with One UI 9
-firmware (docs/STATUS.md). This file keeps the rules for the HwVault trusted app;
-the finished steps are in docs/log/2026-12-24-fingerprint-checklist.md. The file
-keeps its name because code and checks refer to it.
+The fingerprint reader works on this tablet: enrolment, lock screen and `sudo`
+([STATUS.md](STATUS.md)). It needs Samsung's trusted app `hwvault`, which also has
+commands that destroy data or lock the secure element for good. This page says
+which commands may be sent. It is a rule, not a task list; the file keeps its old
+name because code and checks refer to it. How the reader was brought up is in
+[the log](log/2026-12-24-fingerprint-checklist.md).
 
 **Hard rule:** do not flash or access the tablet without the owner's explicit
 confirmation. All on-tablet steps are owner-run and start read-only.
@@ -80,19 +82,17 @@ above is also forbidden):**
 | legacy `SECNVM_PROVISION/UPDATE_FW(_MANIFEST)/REMOVE_APPS` | `0x272D 0x272C 0x2734 0x272E` | provision / FW / remove |
 | legacy `SIGN_REQUEST_FOR_SECNVM_PUT/DELETE`, `FACTORY_RESET` | `0x2716 0x2717 0x2724` | signed writes / reset |
 
-Full command map and reasoning: the findings doc (next).
+The full command map is in private notes, not in this repository.
 
-## The fix in one paragraph
+## How the reader works without `/dev/k250a`
 
-One UI 9 moved the K250A secure-element I²C bus into TrustZone, so `/dev/k250a`
-is gone and upstream's libfprint flow (Linux shuttling signed blobs to the SE on
-every `fprintd` open) cannot work. The One UI 9 `hwvault` TA drives and powers
-the K250A itself and exposes read-only commands that replace the two SE
-round-trips. The fix routes those two operations through the TA instead of
-`/dev/k250a`; everything downstream (enrol/verify, templates) is unchanged, and
-**no kernel driver or regulator change is needed**. Full evidence, command IDs,
-TLV layouts and the destructive-command blocklist:
-`device/fingerprint-research/ONEUI9-HWVAULT-FINDINGS.md`.
+One UI 9 moved the bus of the secure element (K250A) into TrustZone, so Linux
+cannot reach the chip directly any more, and the port's `libfprint`, which passed
+signed messages to it, stopped working. The `hwvault` app of the same firmware
+powers and drives the chip itself, and has read-only commands that replace the
+two exchanges `libfprint` needs. `packages/gts9p-fingerprint` sends those.
+Enrolment, comparison and templates are unchanged, and no kernel driver for the
+chip is needed.
 
-Never emit a write/provision/lock/delete/factory-reset/firmware-update command
-(blocklist in the findings doc). Read-only path only.
+Only this read-only path is used. Commands that write, provision, lock, delete,
+reset or update firmware are never sent.

@@ -76,7 +76,8 @@ one; `test-guard` also tries what it takes a line and an answer for.
 Build: `UPSTREAM=... QTEE=... ./build.sh`, with the tree of a
 `gts9p-fingerprint` package build (see the script).
 
-Run, on the tablet, as root, with the owner's yes each time:
+Run, on the tablet, as root. The rules in `CLAUDE.md` say when: a test that
+writes or reads a slot runs only while the root has no boot PIN.
 
 - the fingerprint start must have run (the trusted app is loaded);
   for stage 5 only, `WEAVER_HWVAULT_DIR=<the tablet's firmware directory>`

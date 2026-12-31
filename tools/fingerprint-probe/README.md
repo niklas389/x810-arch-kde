@@ -2,8 +2,8 @@
 
 `el721-kv2-probe.c` is the first, **read-only** on-tablet check for the One UI 9
 fingerprint path. It confirms the HwVault TA can reach and power the K250A from
-inside TrustZone, so libfprint no longer needs `/dev/k250a`. Background and the
-full command map: `device/fingerprint-research/ONEUI9-HWVAULT-FINDINGS.md` (private) and `docs/FINGERPRINT-TODO.md`.
+inside TrustZone, so libfprint no longer needs `/dev/k250a`. The rules and
+the allowlist are in `docs/FINGERPRINT-TODO.md`.
 
 ## What it does — and does not
 

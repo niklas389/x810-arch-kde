@@ -17,7 +17,7 @@ storage that opens with a PIN.
 
 | Area | State |
 |---|---|
-| Display | 120 Hz, touch, automatic brightness, graphics acceleration (Adreno 740) |
+| Display | 120 Hz, smooth scrolling, touch, automatic brightness, graphics acceleration (Adreno 740) |
 | S Pen | Pressure, button, hover |
 | Wi-Fi and Bluetooth | Work, also after sleep |
 | Sound | Speakers with Samsung's tuning, microphones |
@@ -29,8 +29,8 @@ storage that opens with a PIN.
 | Sleep | Works; the battery loses about 0.85 % per hour |
 | Applications | Arch Linux ARM's packages, Steam for ARM64, Obsidian |
 
-Known problems include scrolling that stutters in some programs and a higher
-power draw than Android's. The full list is in [docs/STATUS.md](docs/STATUS.md).
+Known problems include a higher power draw than Android's, also in sleep. The
+full list is in [docs/STATUS.md](docs/STATUS.md).
 
 ## Galaxy Companion
 
@@ -79,16 +79,19 @@ the tablet itself at the first start.
 |---|---|
 | Kernel | Mainline Linux 7.4 with a [patch series](packages/linux-gts9p/patches/README.md), built by `packages/linux-gts9p` |
 | Early boot | Own start-up environment that opens the encrypted storage: `packages/gts9p-early-boot` |
-| Device support | Sound, sensors, cameras, fingerprint and power: the `packages/gts9p-*` packages |
+| Device support | Sound, sensors, cameras, fingerprint and power: the `packages/gts9p-*` [packages](packages/README.md) |
 | Desktop | Arch Linux ARM with Plasma 6.8 on Wayland |
 | Image | `rootfs/` lists the packages, builds the system image and checks it |
-| Tools | `tools/` holds the build, backup and recovery scripts |
+| Tools | [`tools/`](tools/README.md) holds the build, backup and recovery scripts |
+
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) shows how these parts work together.
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
 | [STATUS](docs/STATUS.md) | What works, known problems, what is installed |
+| [ARCHITECTURE](docs/ARCHITECTURE.md) | How the parts fit together, from the power key to the desktop |
 | [PLAN](docs/PLAN.md) | Open tasks and decisions |
 | [SAFETY](docs/SAFETY.md) | What must never be flashed, and what to save first |
 | [BUILDING](docs/BUILDING.md) | Building packages, kernel and image |
@@ -100,6 +103,9 @@ Background, for work on the internals:
 
 | Document | Contents |
 |---|---|
+| [Kernel patches](packages/linux-gts9p/patches/README.md) | What each group of patches is for |
+| [Packages](packages/README.md) | What each package is and where it comes from |
+| [Tools](tools/README.md) | What each script does |
 | [ENCRYPTION-PLAN](docs/ENCRYPTION-PLAN.md) | Design of the encryption |
 | [ENCRYPTION-PIN-ANALYSIS](docs/ENCRYPTION-PIN-ANALYSIS.md) | Why the PIN goes through the secure element |
 | [ENCRYPTION-PIN-BUILD](docs/ENCRYPTION-PIN-BUILD.md) | The secure element's interface for the PIN |

@@ -1,0 +1,577 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm, drm/panel: samsung-ana38407: take over a panel that
+ is still on
+
+The bootloader leaves the panel on. So far its reset line was pulled low
+before the display hardware was reset, and the panel started from scratch
+0.6 s later: a dark gap.
+
+Keep the reset line released instead and announce the pause: request the
+ultra low power state on all lanes after the last frame (as Samsung's driver
+does before it switches the PHY off), keep the lanes low until the PHY has
+been set up again, and leave the state in the regular way.
+
+The panel driver then asks the panel for its state. If it is awake and
+showing its memory, skip the reset and the switch-on sequence, like
+Samsung's driver, and only take over the brightness and send the DSC
+parameters. Otherwise, or with take_over=0, set it up from scratch.
+---
+ drivers/gpu/drm/msm/dsi/dsi.h                 |   1 +
+ drivers/gpu/drm/msm/dsi/dsi_host.c            |   6 +
+ drivers/gpu/drm/msm/dsi/phy/dsi_phy.c         |   6 +
+ drivers/gpu/drm/msm/dsi/phy/dsi_phy.h         |   1 +
+ drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c     |  25 +++
+ drivers/gpu/drm/msm/msm_kms.h                 |   9 +
+ drivers/gpu/drm/msm/msm_mdss.c                |  76 ++++++-
+ .../gpu/drm/panel/panel-samsung-ana38407.c    | 201 ++++++++++++++----
+ 8 files changed, 275 insertions(+), 50 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dsi/dsi.h b/drivers/gpu/drm/msm/dsi/dsi.h
+index 93c028a122f3a59b1632da76472e0a3e781c6ae8..f2da01e87b656e59f71352018c26f32c1891c673 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi.h
++++ b/drivers/gpu/drm/msm/dsi/dsi.h
+@@ -150,6 +150,7 @@ void msm_dsi_phy_pll_save_state(struct msm_dsi_phy *phy);
+ int msm_dsi_phy_pll_restore_state(struct msm_dsi_phy *phy);
+ void msm_dsi_phy_snapshot(struct msm_disp_state *disp_state, struct msm_dsi_phy *phy);
+ bool msm_dsi_phy_set_continuous_clock(struct msm_dsi_phy *phy, bool enable);
++void msm_dsi_phy_ulps_exit(struct msm_dsi_phy *phy);
+ 
+ #endif /* __DSI_CONNECTOR_H__ */
+ 
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+index 5a6fb1a5a8909af5b52de17f0032c98b18d95bf2..1df8fafd3bd44c36144562de58b5bdb831c5613d 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -2535,6 +2535,12 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
+ 	dsi_sw_reset(msm_host);
+ 	dsi_ctrl_enable(msm_host, phy_shared_timings, phy);
+ 
++	/* a panel that kept the bootloader's picture: wake the link up */
++	if (msm_mdss_boot_link_parked()) {
++		msm_dsi_phy_ulps_exit(phy);
++		msm_mdss_boot_link_resumed();
++	}
++
+ 	msm_host->power_on = true;
+ 	mutex_unlock(&msm_host->dev_mutex);
+ 
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
+index 300b4a37e5984d286c3610adfeeaed17ad080f8e..cc921f3d9140095c457cf312f5ec0d08b2d9b087 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
+@@ -937,6 +937,12 @@ bool msm_dsi_phy_set_continuous_clock(struct msm_dsi_phy *phy, bool enable)
+ 	return phy->cfg->ops.set_continuous_clock(phy, enable);
+ }
+ 
++void msm_dsi_phy_ulps_exit(struct msm_dsi_phy *phy)
++{
++	if (phy && phy->cfg->ops.ulps_exit)
++		phy->cfg->ops.ulps_exit(phy);
++}
++
+ void msm_dsi_phy_pll_save_state(struct msm_dsi_phy *phy)
+ {
+ 	if (phy->cfg->ops.save_pll_state) {
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
+index 77ae08dcff4b48604f6b91aa2dce4bd311fab4bc..2dee771f90ce78a0b0dc421779300dd1a2afaa2e 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
+@@ -21,6 +21,7 @@ struct msm_dsi_phy_ops {
+ 	void (*save_pll_state)(struct msm_dsi_phy *phy);
+ 	int (*restore_pll_state)(struct msm_dsi_phy *phy);
+ 	bool (*set_continuous_clock)(struct msm_dsi_phy *phy, bool enable);
++	void (*ulps_exit)(struct msm_dsi_phy *phy);
+ 	int (*parse_dt_properties)(struct msm_dsi_phy *phy);
+ };
+ 
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+index ce86dbf618893021164dbe99792620a3f311dd30..dc357d10a68bb29c8fa1ecf8c457d1964934bbc6 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -10,9 +10,13 @@
+ #include <linux/iopoll.h>
+ 
+ #include "dsi_phy.h"
++#include "msm_kms.h"
+ #include "dsi.xml.h"
+ #include "dsi_phy_7nm.xml.h"
+ 
++/* lane bits of LANE_CTRL1-3: four data lanes and the clock */
++#define DSI_7NM_LANES	0x1f
++
+ /*
+  * DSI PLL 7nm - clock diagram (eg: DSI0): TODO: updated CPHY diagram
+  *
+@@ -1136,6 +1140,10 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
+ 	       base + REG_DSI_7nm_PHY_CMN_GLBL_RESCODE_OFFSET_BOT_CTRL);
+ 	writel(0x55, base + REG_DSI_7nm_PHY_CMN_GLBL_LPTX_STR_CTRL);
+ 
++	/* The panel sleeps through this: the lanes stay low, not in stop state */
++	if (msm_mdss_boot_link_parked())
++		writel(DSI_7NM_LANES, base + REG_DSI_7nm_PHY_CMN_LANE_CTRL1);
++
+ 	/* Remove power down from all blocks */
+ 	writel(0x7f, base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+ 
+@@ -1192,6 +1200,22 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
+ 	return 0;
+ }
+ 
++/* out of ULPS, in the order of Samsung's dsi_phy_hw_v4_0_ulps_exit() */
++static void dsi_7nm_ulps_exit(struct msm_dsi_phy *phy)
++{
++	void __iomem *base = phy->base;
++
++	writel(DSI_7NM_LANES, base + REG_DSI_7nm_PHY_CMN_LANE_CTRL2);
++	usleep_range(1000, 1010);
++	writel(0, base + REG_DSI_7nm_PHY_CMN_LANE_CTRL1);
++	writel(0, base + REG_DSI_7nm_PHY_CMN_LANE_CTRL2);
++
++	/* force the lanes into stop state, some may not be in it */
++	writel(DSI_7NM_LANES, base + REG_DSI_7nm_PHY_CMN_LANE_CTRL3);
++	writel(0, base + REG_DSI_7nm_PHY_CMN_LANE_CTRL3);
++	usleep_range(100, 110);
++}
++
+ static bool dsi_7nm_set_continuous_clock(struct msm_dsi_phy *phy, bool enable)
+ {
+ 	void __iomem *base = phy->base;
+@@ -1484,6 +1508,7 @@ const struct msm_dsi_phy_cfg dsi_phy_4nm_8550_cfgs = {
+ 		.save_pll_state = dsi_7nm_pll_save_state,
+ 		.restore_pll_state = dsi_7nm_pll_restore_state,
+ 		.set_continuous_clock = dsi_7nm_set_continuous_clock,
++		.ulps_exit = dsi_7nm_ulps_exit,
+ 	},
+ 	.min_pll_rate = 600000000UL,
+ #ifdef CONFIG_64BIT
+diff --git a/drivers/gpu/drm/msm/msm_kms.h b/drivers/gpu/drm/msm/msm_kms.h
+index 701c0bdbc8ad241275ab457a10d057bb21720935..7539b42758339143a1935df1c08694b543c46b02 100644
+--- a/drivers/gpu/drm/msm/msm_kms.h
++++ b/drivers/gpu/drm/msm/msm_kms.h
+@@ -257,4 +257,13 @@ struct msm_boot_picture {
+ 
+ const struct msm_boot_picture *msm_mdss_boot_picture(void);
+ 
++/* The DSI link has been in ULPS since the bootloader's last frame. */
++#if IS_ENABLED(CONFIG_DRM_MSM_MDSS)
++bool msm_mdss_boot_link_parked(void);
++void msm_mdss_boot_link_resumed(void);
++#else
++static inline bool msm_mdss_boot_link_parked(void) { return false; }
++static inline void msm_mdss_boot_link_resumed(void) { }
++#endif
++
+ #endif /* __MSM_KMS_H__ */
+diff --git a/drivers/gpu/drm/msm/msm_mdss.c b/drivers/gpu/drm/msm/msm_mdss.c
+index 0e0ced7808eaa2a757f50c92cd5f217a51340fc2..4efdec0f1064792a756747430862056d377f84cb 100644
+--- a/drivers/gpu/drm/msm/msm_mdss.c
++++ b/drivers/gpu/drm/msm/msm_mdss.c
+@@ -8,6 +8,7 @@
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/interconnect.h>
++#include <linux/iopoll.h>
+ #include <linux/irq.h>
+ #include <linux/irqchip.h>
+ #include <linux/irqdesc.h>
+@@ -414,14 +415,22 @@ static void msm_mdss_find_boot_picture(struct device *dev, void __iomem *dpu,
+ 	}
+ }
+ 
+-static void msm_mdss_stop_autorefresh(struct device *dev, void __iomem *intf, int id)
++static bool msm_mdss_stop_autorefresh(struct device *dev, void __iomem *intf, int id)
+ {
+ 	u32 refresh = readl(intf + BOOT_INTF_TEAR_AUTOREFRESH);
+ 	u32 frames, line, last_frames, last_line;
+ 	int n;
+ 
+ 	if (!(refresh & BIT(31)))
+-		return;
++		return false;
++
++	/* nothing may have touched its clocks, power or memory until here */
++	last_frames = readl(intf + BOOT_INTF_FRAME_COUNT);
++	msleep(34);
++	frames = readl(intf + BOOT_INTF_FRAME_COUNT);
++	dev_info(dev, "boot picture: intf%d %s, %u frames in 34 ms\n", id,
++		 frames != last_frames ? "is running" : "was FROZEN",
++		 frames - last_frames);
+ 
+ 	/* as dpu_hw_intf_disable_autorefresh() */
+ 	writel(readl(intf + BOOT_INTF_TEAR_SYNC_CONFIG_VSYNC) & ~BIT(20),
+@@ -443,6 +452,62 @@ static void msm_mdss_stop_autorefresh(struct device *dev, void __iomem *intf, in
+ 	}
+ 	dev_info(dev, "boot picture: intf%d %s at frame %u, line %u\n", id,
+ 		 n < 10 ? "stopped" : "did NOT stop", frames, line);
++	return n < 10;
++}
++
++/* DSI PHY of the 7 nm family and later, from the start of its registers */
++#define BOOT_PHY_LANE_CTRL1		0x0a4
++#define BOOT_PHY_LANE_STATUS0		0x148	/* 0: the lane is in ULPS */
++#define BOOT_PHY_LANE_STATUS1		0x14c	/* 1: the lane is in stop state */
++#define BOOT_PHY_LANES			0x1f	/* four data lanes and the clock */
++
++static bool boot_link_parked;
++
++bool msm_mdss_boot_link_parked(void)
++{
++	return boot_link_parked;
++}
++
++void msm_mdss_boot_link_resumed(void)
++{
++	boot_link_parked = false;
++}
++
++/*
++ * Tell a command mode panel that the link goes quiet, as Samsung's driver does
++ * before it switches the PHY off: in the ultra low power state all lanes are
++ * low, which is also how the reset leaves them.  The panel goes on showing the
++ * picture in its own memory; dsi_host.c wakes the link up again.
++ */
++static bool msm_mdss_park_boot_link(struct device *dev)
++{
++	struct device_node *np __free(device_node) =
++		of_get_compatible_child(dev->of_node, "qcom,sm8550-dsi-phy-4nm");
++	void __iomem *phy;
++	u32 stop, status;
++	int ret;
++
++	phy = np ? of_iomap(np, 0) : NULL;
++	if (!phy)
++		return false;
++
++	ret = readl_poll_timeout(phy + BOOT_PHY_LANE_STATUS1, stop,
++				 (stop & BOOT_PHY_LANES) == BOOT_PHY_LANES,
++				 10, 1000);
++	if (ret) {
++		dev_info(dev, "boot picture: link not idle, %#x\n", stop);
++		goto out;
++	}
++
++	writel(BOOT_PHY_LANES, phy + BOOT_PHY_LANE_CTRL1);
++	usleep_range(100, 110);
++	status = readl(phy + BOOT_PHY_LANE_STATUS0);
++	boot_link_parked = !(status & BOOT_PHY_LANES);
++	dev_info(dev, "boot picture: link %s, %#x\n",
++		 boot_link_parked ? "parked" : "NOT parked", status);
++out:
++	iounmap(phy);
++	return boot_link_parked;
+ }
+ 
+ /*
+@@ -463,6 +528,7 @@ static void msm_mdss_stop_boot_picture(struct msm_mdss *msm_mdss)
+ 	struct device *dev = msm_mdss->dev;
+ 	struct reserved_mem *rmem;
+ 	void __iomem *dpu;
++	bool stopped;
+ 
+ 	struct device_node *np __free(device_node) =
+ 		of_get_compatible_child(dev->of_node, "qcom,sm8550-dpu");
+@@ -480,9 +546,13 @@ static void msm_mdss_stop_boot_picture(struct msm_mdss *msm_mdss)
+ 	if (!boot_picture.addr)
+ 		msm_mdss_find_boot_picture(dev, dpu, rmem);
+ 
+-	msm_mdss_stop_autorefresh(dev, dpu + BOOT_DPU_INTF(1), 1);
++	stopped = msm_mdss_stop_autorefresh(dev, dpu + BOOT_DPU_INTF(1), 1);
+ 	msm_mdss_stop_autorefresh(dev, dpu + BOOT_DPU_INTF(2), 2);
+ 
++	/* the panel's driver finds the reset line released and the panel on */
++	if (stopped && msm_mdss_park_boot_link(dev))
++		goto out;
++
+ 	for_each_available_child_of_node_scoped(dev->of_node, child) {
+ 		struct device_node *panel __free(device_node) =
+ 			of_get_child_by_name(child, "panel");
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index 55c15b9ff82d6618af990fce71cdce2c0419b227..7c64d2734dc5201197a078a4c6f6eca0b227e708 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -30,6 +30,8 @@
+ #include <linux/regulator/consumer.h>
+ #include <linux/workqueue.h>
+ 
++#include <video/mipi_display.h>
++
+ #include <drm/display/drm_dsc.h>
+ #include <drm/display/drm_dsc_helper.h>
+ #include <drm/drm_mipi_dsi.h>
+@@ -211,6 +213,8 @@ struct ana38407 {
+ 	u16 user_brightness;
+ 	bool prepared;
+ 	bool enabled;
++	/* still on from the bootloader, see ana38407_take_over() */
++	bool boot_on;
+ 	bool fod_mode;
+ 	bool fod_circle;
+ 	/* One change of the fingerprint mode at a time; taken before @lock. */
+@@ -679,44 +683,18 @@ static void ana38407_fod_watchdog_work(struct work_struct *work)
+  * Level keys 0xF0/0xF1 0x5A 0x5A unlock; 0xA5 0xA5 relock.  The 0xC0/0xB0/0xC1
+  * triples are indirect DDIC register accesses (Samsung "gpara").
+  */
+-static int ana38407_on(struct ana38407 *ctx)
++static bool take_over = true;
++module_param(take_over, bool, 0444);
++MODULE_PARM_DESC(take_over,
++		 "Keep a panel that is still on from the bootloader, without reset and set-up (default: on)");
++
++static void ana38407_read_ids(struct ana38407 *ctx,
++			      struct mipi_dsi_multi_context *dsi_ctx)
+ {
+-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+-	struct drm_dsc_picture_parameter_set pps;
+ 	u8 module_info[11] = {};
+ 	u8 id[3] = {};
+ 	ssize_t module_info_len;
+ 
+-	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+-
+-	/*
+-	 * Rev C/D order (POWER_ON_PRE_SETTING): VBP and the display-on-delay
+-	 * register writes come BEFORE sleep-out.  The panel id (0x80 0x00 0x04,
+-	 * read by the bootloader as lcd_id=0x800004) is revision D.
+-	 */
+-
+-	/* VBP_SETTING_FOR_SDC_IP */
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0x5a, 0x5a);
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc1, 0x0a);
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x03);
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc0, 0x0f, 0x00, 0x00, 0x00, 0x09, 0xfd, 0x81);
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0xa5, 0xa5);
+-
+-	/* DISPLAY_ON_DELAY_SETTING */
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0x5a, 0x5a);
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc1, 0x23);
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x03);
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc0, 0x0f, 0x00, 0x00, 0x00, 0x01, 0x04, 0x81);
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0xa5, 0xa5);
+-
+-	/* sleep out */
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x11);
+-	mipi_dsi_msleep(&dsi_ctx, 120);
+-
+ 	/*
+ 	 * Confirm the DDIC answers on the DSI link.  Kept here, right after
+ 	 * sleep-out, because that is where it reliably responds; prepare()
+@@ -734,10 +712,10 @@ static int ana38407_on(struct ana38407 *ctx)
+ 	 * RX_MODULE_INFO is DCS A1, 11 bytes under the level-0 key; Android exposes
+ 	 * bytes 4..10 followed by 0..3 as 22 lowercase hexadecimal characters.
+ 	 */
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
+ 	module_info_len = mipi_dsi_dcs_read(ctx->dsi, 0xa1, module_info,
+ 					    sizeof(module_info));
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
+ 	if (module_info_len == (ssize_t)sizeof(module_info)) {
+ 		snprintf(ctx->cell_id, sizeof(ctx->cell_id),
+ 			 "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x",
+@@ -751,6 +729,117 @@ static int ana38407_on(struct ana38407 *ctx)
+ 		dev_warn(&ctx->dsi->dev,
+ 			 "failed to read panel cell id: %zd\n", module_info_len);
+ 	}
++}
++
++static void ana38407_dsc_on(struct ana38407 *ctx,
++			    struct mipi_dsi_multi_context *dsi_ctx)
++{
++	struct drm_dsc_picture_parameter_set pps;
++
++	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
++	mipi_dsi_compression_mode_multi(dsi_ctx, true);
++	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
++	mipi_dsi_picture_parameter_set_multi(dsi_ctx, &pps);
++	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
++}
++
++/*
++ * The bootloader left the panel on, with its picture in the panel's memory, and
++ * the display driver has parked the link in between (drm/msm: msm_mdss.c).  No
++ * reset and no switch-on sequence then, like Samsung's driver, or the picture
++ * goes: read what the driver needs to know, take over the brightness.
++ */
++static int ana38407_take_over(struct ana38407 *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	u8 level[2] = {}, power = 0, signal = 0, diag = 0, errors = 0;
++	u16 brightness;
++	ssize_t ret;
++	int i;
++
++	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++
++	/* the first answer after the pause may be lost */
++	for (i = 0; i < 3; i++) {
++		ret = mipi_dsi_dcs_read(ctx->dsi, MIPI_DCS_GET_POWER_MODE, &power, 1);
++		dev_info(&ctx->dsi->dev, "from the bootloader: power mode %#x (%zd)\n",
++			 power, ret);
++	}
++	mipi_dsi_dcs_read(ctx->dsi, MIPI_DCS_GET_ERROR_COUNT_ON_DSI, &errors, 1);
++	mipi_dsi_dcs_read(ctx->dsi, MIPI_DCS_GET_SIGNAL_MODE, &signal, 1);
++	mipi_dsi_dcs_read(ctx->dsi, MIPI_DCS_GET_DIAGNOSTIC_RESULT, &diag, 1);
++
++	ana38407_read_ids(ctx, &dsi_ctx);
++	if (memcmp(ctx->id, ctx->desc->expected_id, sizeof(ctx->id)))
++		return -EIO;
++
++	/* once more, now that the ids show that reading works */
++	ret = mipi_dsi_dcs_read(ctx->dsi, MIPI_DCS_GET_POWER_MODE, &power, 1);
++	dev_info(&ctx->dsi->dev,
++		 "from the bootloader: power mode %#x (%zd): sleep %s, display %s, signal %#x, diagnostic %#x, link errors %#x\n",
++		 power, ret, power & BIT(4) ? "out" : "in",
++		 power & BIT(2) ? "on" : "off", signal, diag, errors);
++	if (ret != 1)
++		return -EIO;
++
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	mipi_dsi_dcs_read(ctx->dsi, MIPI_DCS_GET_DISPLAY_BRIGHTNESS, level,
++			  sizeof(level));
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++	brightness = level[0] << 8 | level[1];
++	dev_info(&ctx->dsi->dev, "from the bootloader: brightness %u\n", brightness);
++
++	if (!take_over || !(power & BIT(4)) || !(power & BIT(2)))
++		return -ENODATA;
++
++	if (brightness && brightness <= ANA38407_MAX_BRIGHTNESS) {
++		ctx->user_brightness = brightness;
++		ctx->panel.backlight->props.brightness = brightness;
++	}
++
++	/* the frames that follow are compressed with these parameters */
++	ana38407_dsc_on(ctx, &dsi_ctx);
++
++	dev_info(&ctx->dsi->dev, "taken over from the bootloader: %d\n",
++		 dsi_ctx.accum_err);
++	return dsi_ctx.accum_err;
++}
++
++static int ana38407_on(struct ana38407 *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++
++	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++
++	/*
++	 * Rev C/D order (POWER_ON_PRE_SETTING): VBP and the display-on-delay
++	 * register writes come BEFORE sleep-out.  The panel id (0x80 0x00 0x04,
++	 * read by the bootloader as lcd_id=0x800004) is revision D.
++	 */
++
++	/* VBP_SETTING_FOR_SDC_IP */
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc1, 0x0a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x03);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc0, 0x0f, 0x00, 0x00, 0x00, 0x09, 0xfd, 0x81);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0xa5, 0xa5);
++
++	/* DISPLAY_ON_DELAY_SETTING */
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc1, 0x23);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x03);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc0, 0x0f, 0x00, 0x00, 0x00, 0x01, 0x04, 0x81);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0xa5, 0xa5);
++
++	/* sleep out */
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x11);
++	mipi_dsi_msleep(&dsi_ctx, 120);
++
++	ana38407_read_ids(ctx, &dsi_ctx);
+ 
+ 	/* MX_IP_ENABLE */
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+@@ -797,11 +886,7 @@ static int ana38407_on(struct ana38407 *ctx)
+ 	 * command-mode DSC panels do it; a hand-rolled DCS 0x0A long write is the
+ 	 * wrong packet type).
+ 	 */
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+-	mipi_dsi_compression_mode_multi(&dsi_ctx, true);
+-	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
+-	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
+-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++	ana38407_dsc_on(ctx, &dsi_ctx);
+ 
+ 	/* DIA_SETTING (digital image adjust on) */
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x91, 0x02);
+@@ -902,15 +987,21 @@ static int ana38407_enable(struct drm_panel *panel)
+ 		goto out_unlock;
+ 
+ 	ctx->enabled = true;
+-	ctx->display_on_frames = 0;
+-	ctx->display_on_pending = true;
+-	schedule_delayed_work(&ctx->display_on_work,
+-			      msecs_to_jiffies(ANA38407_DISPLAY_ON_MS));
++	if (!ctx->boot_on) {
++		ctx->display_on_frames = 0;
++		ctx->display_on_pending = true;
++		schedule_delayed_work(&ctx->display_on_work,
++				      msecs_to_jiffies(ANA38407_DISPLAY_ON_MS));
++	}
+ 
+-	/* the DDIC comes out of sleep at its 120 Hz default */
+-	if (ctx->refresh != 120 &&
++	/*
++	 * the DDIC comes out of sleep at its 120 Hz default; the bootloader may
++	 * have left it at another rate
++	 */
++	if ((ctx->refresh != 120 || ctx->boot_on) &&
+ 	    ana38407_write_refresh_locked(ctx, ctx->refresh))
+ 		dev_warn(&ctx->dsi->dev, "cannot restore %u Hz\n", ctx->refresh);
++	ctx->boot_on = false;
+ 
+ out_unlock:
+ 	mutex_unlock(&ctx->lock);
+@@ -973,6 +1064,16 @@ static int ana38407_prepare(struct drm_panel *panel)
+ 	if (ret)
+ 		goto out_unlock;
+ 
++	if (ctx->boot_on) {
++		ret = ana38407_take_over(ctx);
++		if (!ret) {
++			ctx->prepared = true;
++			goto out_unlock;
++		}
++		dev_info(&ctx->dsi->dev, "panel not taken over, set up anew: %d\n", ret);
++		ctx->boot_on = false;
++	}
++
+ 	ana38407_reset(ctx);
+ 
+ 	ret = ana38407_on(ctx);
+@@ -1009,6 +1110,7 @@ static int ana38407_unprepare(struct drm_panel *panel)
+ 	ctx->enabled = false;
+ 	ctx->display_on_pending = false;
+ 	ctx->prepared = false;
++	ctx->boot_on = false;
+ 	ctx->ns = false;	/* the DDIC starts again in its 120 Hz drive */
+ 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+ 	regulator_bulk_disable(ARRAY_SIZE(ana38407_supplies), ctx->supplies);
+@@ -1978,10 +2080,15 @@ static int ana38407_probe(struct mipi_dsi_device *dsi)
+ 	if (ret < 0)
+ 		return dev_err_probe(dev, ret, "failed to get panel regulators\n");
+ 
+-	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	/* in reset, unless the display driver kept the bootloader's picture */
++	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
+ 	if (IS_ERR(ctx->reset_gpio))
+ 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
+ 				     "failed to get reset gpio\n");
++	ctx->boot_on = gpiod_get_value_cansleep(ctx->reset_gpio) > 0;
++	ret = gpiod_direction_output(ctx->reset_gpio, 1);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to release the reset\n");
+ 
+ 	ctx->desc = of_device_get_match_data(dev);
+ 	if (!ctx->desc)

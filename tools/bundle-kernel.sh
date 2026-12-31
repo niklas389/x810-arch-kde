@@ -24,7 +24,7 @@
 # error-level line on the text console).
 #
 # The device tree is the one the series builds.  It carries the One UI 9
-# changes in its source (patch 0086), so nothing patches it here; this script
+# changes in its source, so nothing patches it here; this script
 # fails if patch-bootset.py would still change it.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -57,7 +57,7 @@ spec = importlib.util.spec_from_file_location("pb", "/x810/packages/linux-gts9p/
 pb = importlib.util.module_from_spec(spec); sys.dont_write_bytecode = True; spec.loader.exec_module(pb)
 blob = pathlib.Path(sys.argv[1]).read_bytes()
 if bytes(pb.patch_dtb(blob)) != blob:
-    sys.exit("the device tree lacks the One UI 9 changes (patch 0086)")
+    sys.exit("the device tree lacks the One UI 9 changes")
 EOF
 
 w=/kwork/bundle-series; rm -rf $w; mkdir -p $w/ov $w/early; cd $w
@@ -107,7 +107,7 @@ if image.count(dtb) != 1:
 EOF
 # The installer looks the images up by bare name.
 (cd android && sha256sum boot.img init_boot.img vendor_boot.img dtbo.img > SHA256SUMS)
-echo "device_tree=built from the series, One UI 9 changes in source (0086)" >> android/BUILD-METADATA.txt
+echo "device_tree=built from the series, One UI 9 changes in source" >> android/BUILD-METADATA.txt
 
 rm -rf $res; mkdir -p $res/usr/lib/modules
 cp -a $in/modules-root/usr/lib/modules/$kver $res/usr/lib/modules/

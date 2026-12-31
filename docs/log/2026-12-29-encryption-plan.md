@@ -198,7 +198,7 @@ and `WEAVER_WRITE 0x2728` to the rule, and a backup of what matters exists.
 ## Questions for whoever reads Samsung's files
 
 Beyond stage 1's list. All of it laptop only; none of it is needed for
-stage 3. Sources: the trusted app in `device/fingerprint-research/`, and
+stage 3. Sources: private notes on the trusted app, and
 Android's `vendor` partition inside `super`.
 
 1. **How One UI itself used Weaver on this tablet.** Samsung's Weaver

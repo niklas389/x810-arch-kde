@@ -3,13 +3,13 @@
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=gts9p-device
 pkgver=1.0.982
-pkgrel=32
+pkgrel=33
 pkgdesc="Services, audio, power, GPS and firmware provisioning for the Galaxy Tab S9+ Wi-Fi on Arch"
 arch=('aarch64')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
 license=('custom')
 makedepends=('plymouth' 'python-pillow')
-depends=('linux-gts9p' 'vulkan-freedreno>=1:26.3.3-1.1' 'cryptsetup' 'keyutils' 'plymouth' 'gts9p-sensors' 'gts9p-fingerprint' 'gts9p-camera' 'gts9p-wifi-firmware' 'qrtr' 'rmtfs' 'tqftpserv' 'lv2-bankstown' 'lsp-plugins-lv2' 'gts9p-speaker-dsp' 'pipewire-audio' 'wireplumber' 'alsa-ucm-conf' 'alsa-utils' 'bluez' 'bluez-utils' 'bluez-deprecated-tools' 'colord' 'device-mapper' 'e2fsprogs' 'geoclue' 'iw' 'kbd' 'libcbor' 'libdrm' 'cairo' 'python' 'python-gobject' 'tuned' 'zstd')
+depends=('linux-gts9p>=7.4.0-57' 'vulkan-freedreno>=1:26.3.3-1.1' 'cryptsetup' 'keyutils' 'plymouth' 'gts9p-sensors' 'gts9p-fingerprint' 'gts9p-camera' 'gts9p-wifi-firmware' 'qrtr' 'rmtfs' 'tqftpserv' 'lv2-bankstown' 'lsp-plugins-lv2' 'gts9p-speaker-dsp' 'pipewire-audio' 'wireplumber' 'alsa-ucm-conf' 'alsa-utils' 'bluez' 'bluez-utils' 'bluez-deprecated-tools' 'colord' 'device-mapper' 'e2fsprogs' 'geoclue' 'iw' 'kbd' 'libcbor' 'libdrm' 'cairo' 'python' 'python-gobject' 'tuned' 'zstd')
 optdepends=('galaxy-companion-gts9p: S Pen, charge limit and dual-boot UI'
             'libkscreen: display off again after a wake by an incoming connection (kscreen-doctor)'
             'networkmanager: build 1.58.1-3.1 of this repository keeps Wi-Fi connected at wake')
@@ -28,7 +28,6 @@ source=("$_base/gts9p-device-1.0-982.git222ac11.fc45.noarch.rpm"
         'gts9p-speaker-tuning.tmpfiles'
         'gts9p-boot-sets.tmpfiles'
         'gts9p-fingerprint-dim.tmpfiles'
-        'gts9p-display-timing.tmpfiles'
         'gts9p-wait-bluetooth'
         'gts9p-wait-bluetooth.conf'
         'gts9p-panel-recover'
@@ -78,7 +77,6 @@ sha256sums=('ad917b26a7adf63b10e99632baf54d5e7b6b166dc4a72ea04b2b2f0193b76887'
             'SKIP'
             'SKIP'
             'SKIP'
-            'SKIP'
             'SKIP')
 
 package() {
@@ -98,6 +96,9 @@ package() {
     usr/lib/systemd/system/ubuntu-gts9u-chromium-desktops.{service,path} \
     usr/libexec/ubuntu-gts9u-root-{accept,maintenance} \
     usr/libexec/ubuntu-gts9u-{enable-extension,extension-failure,chromium-launchers,chromium-desktops}
+  # For kernel parts this tablet's kernel does not have.
+  rm usr/libexec/ubuntu-gts9u-gunyah-check usr/libexec/gts9p-save-boot-log \
+    usr/lib/systemd/system/gts9p-save-boot-log.service
   # The first boot grows the root file system if it has the label of the
   # image (tools/make-install-zip.sh, linux-gts9p's cmdline.txt).
   sed -i 's/^ufs_label=UBTS9U_UFS$/ufs_label=ARCH_X810/' usr/libexec/ubuntu-gts9u-grow-rootfs
@@ -241,7 +242,6 @@ UNIT
   install -Dm644 "$srcdir/gts9p-speaker-tuning.tmpfiles" usr/lib/tmpfiles.d/gts9p-speaker-tuning.conf
   install -Dm644 "$srcdir/gts9p-boot-sets.tmpfiles" usr/lib/tmpfiles.d/gts9p-boot-sets.conf
   install -Dm644 "$srcdir/gts9p-fingerprint-dim.tmpfiles" usr/lib/tmpfiles.d/gts9p-fingerprint-dim.conf
-  install -Dm644 "$srcdir/gts9p-display-timing.tmpfiles" usr/lib/tmpfiles.d/gts9p-display-timing.conf
   # The boot-time panel recovery: only if needed, and after Bluetooth's start.
   [ -f usr/lib/systemd/system/ubuntu-gts9u-panel-coldboot-recover.service ]
   [ -f usr/lib/systemd/system/ubuntu-gts9u-bluetooth-address.service ]
@@ -252,7 +252,7 @@ UNIT
     usr/lib/systemd/system/bluetooth.service.d/20-gts9p-stop-order.conf
   # Upstream tested the USB controller's runtime suspend with a computer
   # attached only.  With a USB-C monitor it crashed the kernel here
-  # (2026-12-25, docs/STATUS.md): left out until series patch 0104 has been
+  # (2026-12-25, docs/STATUS.md): left out until the kernel's fix for it has been
   # tested with a monitor and USB devices.
   rm usr/lib/udev/rules.d/80-gts9p-usb-autosuspend.rules
   # Asleep again after a wake by an incoming connection: upstream turns the

@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anvik Loitongbam <permissiontogallop@gmail.com>
+Date: Sat, 21 Nov 2026 18:45:39 +0530
+Subject: [PATCH] dm-inlinecrypt: emit key type as an optional table argument
+
+Upstream: commit 532326ad40cfa37dfc3ceca3ba008ba0eb1e47a8 (Linux 7.5)
+
+inlinecrypt_status() emits ctx->key_type as a positional argument between
+the key and iv_offset:
+
+  <cipher> <key> <key_type> <iv_offset> <dev_path> <start>
+
+but inlinecrypt_ctr() parses the base table as:
+
+  <cipher> <key> <iv_offset> <dev_path> <start>
+
+and keytype, is an optional feature argument parsed by
+inlinecrypt_ctr_optional(). Resulting in STATUSTYPE_TABLE output for every
+dm-inlinecrypt device to be not reloadable, the constructor reads
+key_type as iv_offset and shifts the remaining fields.
+
+Keep the base table in constructor order and emit a non-default key type
+as keytype:hw-wrapped in the optional feature list. Raw keys remain the
+default and are not emitted, preserving the existing table text for
+raw-key devices.
+
+The two dmsetup examples in the documentation acquired
+the same extra positional key-type field, so removed it there as well.
+
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://sashiko.dev/#/patchset/20260525121348.1321282-2-linlin.zhang%40oss.qualcomm.com
+Fixes: f9f57971da38 ("dm-inlinecrypt: add support for hardware-wrapped keys")
+Cc: stable@vger.kernel.org
+Signed-off-by: Anvik Loitongbam <permissiontogallop@gmail.com>
+Signed-off-by: Mikulas Patocka <mpatocka@redhat.com>
+Reviewed-by: Eric Biggers <ebiggers@kernel.org>
+---
+ .../admin-guide/device-mapper/dm-inlinecrypt.rst         | 4 ++--
+ drivers/md/dm-inlinecrypt.c                              | 9 ++++++---
+ 2 files changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/Documentation/admin-guide/device-mapper/dm-inlinecrypt.rst b/Documentation/admin-guide/device-mapper/dm-inlinecrypt.rst
+index 8258a72f00a89224370c17422387831fad712f54..84dd2e6a1b2626049b054b66a384d438b5b5a77f 100644
+--- a/Documentation/admin-guide/device-mapper/dm-inlinecrypt.rst
++++ b/Documentation/admin-guide/device-mapper/dm-inlinecrypt.rst
+@@ -119,11 +119,11 @@ using dmsetup
+ 
+ 	#!/bin/sh
+ 	# Create a inlinecrypt device using dmsetup
+-	dmsetup create inlinecrypt1 --table "0 `blockdev --getsz $1` inlinecrypt aes-xts-plain64 babebabebabebabebabebabebabebabebabebabebabebabebabebabebabebabe 0 0 $1 0 1 keytype:raw"
++	dmsetup create inlinecrypt1 --table "0 `blockdev --getsz $1` inlinecrypt aes-xts-plain64 babebabebabebabebabebabebabebabebabebabebabebabebabebabebabebabe 0 $1 0 1 keytype:raw"
+ 
+ ::
+ 
+ 	#!/bin/sh
+ 	# Create a inlinecrypt device using dmsetup when encryption key is stored in keyring service
+-	dmsetup create inlinecrypt2 --table "0 `blockdev --getsz $1` inlinecrypt aes-xts-plain64 :64:logon:fde:dminlinecrypt_test_key 0 0 $1 0 1 keytype:raw"
++	dmsetup create inlinecrypt2 --table "0 `blockdev --getsz $1` inlinecrypt aes-xts-plain64 :64:logon:fde:dminlinecrypt_test_key 0 $1 0 1 keytype:raw"
+ 
+diff --git a/drivers/md/dm-inlinecrypt.c b/drivers/md/dm-inlinecrypt.c
+index 3479dfe5f70806685dbf48ff5a1b64388a55aa17..d530f2f1de7bd67c6f7f40d3382da17751c0927f 100644
+--- a/drivers/md/dm-inlinecrypt.c
++++ b/drivers/md/dm-inlinecrypt.c
+@@ -522,15 +522,18 @@ static void inlinecrypt_status(struct dm_target *ti, status_type_t type,
+ 		 * the returned table.  Userspace is responsible for redacting
+ 		 * the key when needed.
+ 		 */
+-		DMEMIT("%s %*phN %u %llu %s %llu", ctx->cipher_string,
+-		       ctx->key.size, ctx->key.bytes,
+-		       ctx->key_type, ctx->iv_offset,
++		DMEMIT("%s %*phN %llu %s %llu", ctx->cipher_string,
++		       ctx->key.size, ctx->key.bytes, ctx->iv_offset,
+ 		       ctx->dev->name, ctx->start);
+ 		num_feature_args += !!ti->num_discard_bios;
++		if (ctx->key_type != BLK_CRYPTO_KEY_TYPE_RAW)
++			num_feature_args++;
+ 		if (ctx->sector_size != SECTOR_SIZE)
+ 			num_feature_args += 2;
+ 		if (num_feature_args != 0) {
+ 			DMEMIT(" %d", num_feature_args);
++			if (ctx->key_type != BLK_CRYPTO_KEY_TYPE_RAW)
++				DMEMIT(" keytype:hw-wrapped");
+ 			if (ti->num_discard_bios)
+ 				DMEMIT(" allow_discards");
+ 			if (ctx->sector_size != SECTOR_SIZE) {

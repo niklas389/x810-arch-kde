@@ -29,7 +29,8 @@ anything that matters first.
 1. Run `sudo gts9p-encryption encrypt`, confirm, and restart. Or use the
    Encryption page of Galaxy Companion.
 2. At the start, choose a temporary passphrase. The tablet encrypts its
-   storage and then starts. If X
+   storage and then starts. If it is interrupted, it goes on at the next
+   start (tested in a virtual machine only).
 3. Create the recovery key and **write it down**. It is shown only once:
 
        sudo systemd-cryptenroll --recovery-key /dev/disk/by-partlabel/linuxroot

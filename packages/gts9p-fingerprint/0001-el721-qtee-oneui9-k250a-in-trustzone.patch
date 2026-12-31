@@ -13,9 +13,7 @@ The vault's SIGN_GET (0x2714) / VERIFY_GET (0x2715) steps and the whole
 downstream enrol/verify path are unchanged.  This removes the /dev/k250a code
 and routes the two SE operations through the TA instead.
 
-Only read-only TA commands are ever sent.  See
-device/fingerprint-research/ONEUI9-HWVAULT-FINDINGS.md for the full command map
-and the hard blocklist of destructive commands.
+Only read-only TA commands are ever sent: see docs/FINGERPRINT-TODO.md.
 
 --- a/packaging/libfprint/el721-qtee.c
 +++ b/packaging/libfprint/el721-qtee.c

@@ -1,71 +1,84 @@
-# Giving the whole storage to Linux
+# Giving Linux the whole storage
 
-How Android was removed from this tablet on 2026-12-28, and Linux installed on
-the whole storage ([log](log/2026-12-28.md)). It is a record of one tablet, not a
-general guide; what differed from the plan is under "As it went". Read
-[SAFETY.md](SAFETY.md) first: every write named here needs the owner's yes,
-partition by partition.
+How Android was removed from this tablet and Linux installed on the whole storage,
+on 2026-12-28 ([log](log/2026-12-28.md)).
 
-## What Linux needs from the Android side
+> [!WARNING]
+> This is a record of one tablet, not a general guide. It deletes everything in
+> Android's storage. Read [SAFETY.md](SAFETY.md) first. Every write named here
+> needs the owner's yes, partition by partition.
+
+## What changes
+
+Only two partitions change. All others stay, with their numbers, so that the
+bootloader and the recovery still find what they look for.
+
+| Partition | Before | After |
+|---|---|---|
+| `userdata` | Android's data, 112 GB | 256 MiB, not used |
+| `linuxroot` | Linux, next to Android | 223.7 GiB |
+
+The Linux that was installed is lost as well, because `linuxroot` begins
+somewhere else. Between the two steps below, the tablet starts nothing but the
+recovery.
+
+## What Linux needs from the other partitions
 
 | Partition | Used for | When |
 |---|---|---|
-| `efs` | Wi-Fi and Bluetooth address | every boot |
-| `sec_efs` | speaker and fingerprint calibration | every boot |
-| `persist` | sensor calibration, DSP file server | first boot, every boot |
-| `apnhlos`, `dsp`, `modem` | firmware: DSPs, TrustZone apps, GNSS | first boot, every boot |
-| `abl` | the wordmarks of the boot splash (read only) | first boot |
-| `super` (10.9 GB) | firmware, the fingerprint runtime, Samsung's speaker table | first boot of an installation |
-| saved Android `vendor_boot` | the display calibration | once |
+| `efs` | Wi-Fi and Bluetooth addresses | Every start |
+| `sec_efs` | Calibration of speakers and fingerprint reader | Every start |
+| `persist` | Calibration of the sensors | Every start |
+| `apnhlos`, `dsp`, `modem` | Firmware of the DSPs, trusted apps, GPS | Every start |
+| `abl` | The lettering of the boot splash; only read | First start |
+| `super` | Firmware, fingerprint software, Samsung's speaker table | First start of an installation |
+| Android's `vendor_boot`, saved before | Colour calibration | Once |
 
-(Since 2026-12-30 `super` is swap, and an installation reads the kept
-copy, `/var/lib/gts9p-super`: docs/BUILDING.md.)
+`super` has been swap since 2026-12-30. What an installation needs from it is kept
+in `/var/lib/gts9p-super`; [BUILDING.md](BUILDING.md#5-make-the-installation-zip)
+says how it gets into a new image.
 
-So the first install after Android still reads `super`. Everything else it
-gives up is `userdata` (112 GB), which holds nothing Linux uses.
+## The steps
 
-## Plan
+On the computer, make both ZIPs. The command asks for the password of the new
+system:
 
-1. Only `userdata` and `linuxroot` change (sda34 and sda35). `userdata`
-   shrinks to 256 MiB instead of going away: every partition keeps its number,
-   and what looks for it (bootloader, recovery) still finds it. `linuxroot`
-   gets the rest, 223.7 GiB. All other partitions stay, `super` included:
-   10.9 GB buy an installation that can fetch its firmware again at any time.
-2. The installed Linux is lost too: `linuxroot` begins somewhere else. The
-   install ZIP has to follow at once; until then nothing starts but recovery.
-3. Dual boot stays installed. Galaxy Companion shows its page only while a
-   boot set of Android is saved. The merge takes the saved one with it, so
-   the page is gone.
+    RELEASE=1 tools/make-install-zip.sh USER [SSH_PUBLIC_KEY_FILE]
 
-Steps, in TWRP:
+With the tablet in recovery (hold Volume Up and Power):
 
-    RELEASE=1 tools/make-install-zip.sh USER [SSH_PUBLIC_KEY_FILE]   # asks for the password
-    adb push all-storage-for-linux-sm-x810.zip /tmp/   # flash; adb pull the saved table
-    # if it says so: Reboot -> Recovery
-    adb push arch-kde-sm-x810.zip /tmp/                # flash, then start the system
+1. Give Linux the storage. The ZIP checks tablet, storage and partition table
+   first, and saves the old table:
 
-## As it went (2026-12-28)
+       adb push all-storage-for-linux-sm-x810.zip /tmp/      # then flash it
 
-- Give TWRP the install ZIP with `adb shell twrp sideload` and
-  `adb sideload arch-kde-sm-x810.zip`, not from `/tmp`: TWRP's `unzip` holds
-  the whole image in memory, and with the ZIP in `/tmp` as well the recovery's
-  kernel ran out of memory and restarted. The image must stay below what the
-  recovery has free (9.4 GiB); `tools/make-install-zip.sh` refuses a larger one.
-- The storage ZIP wrote the table and the tablet restarted before the ZIP
-  formatted `userdata` (cause not known). Run again it says "Already done";
-  `make_f2fs -g android /dev/block/by-name/userdata` is the step it left out.
-  Until the install ZIP has run, the tablet restarts in a loop when left to
-  start by itself: hold Volume Up + Power for recovery.
-- The display calibration needs Android's `vendor_boot`, which an installation
-  over Linux does not save:
-  `/usr/libexec/gts9p-display-calibration-build --image vendor_boot.img build /var/lib/gts9p-display/panel-natural.icc`
-  as root, with the `vendor_boot` image saved before.
+   If it asks for it, restart into the recovery.
+2. Install the system. Use sideload; from `/tmp` the recovery runs out of
+   memory:
 
-`tools/twrp/merge-update-binary` checks tablet, disk and table first, writes
-both entries in one go and compares the 33 others. `tools/twrp/test-merge.sh`
-runs it in a virtual machine with the tablet's own table (36 checks passed,
-2026-12-26). On the tablet it ran as far as the table (see above).
+       adb shell twrp sideload
+       adb sideload arch-kde-sm-x810.zip
 
-There is no way back to One UI without `userdata` and `metadata` being made
-again (Android does that from its recovery) and Android's own boot images.
-Never relock the bootloader and never take a Samsung update for it.
+3. Restart.
+
+## What went differently
+
+- After writing the partition table the tablet restarted before `userdata` was
+  formatted; why is not known. Run again, the ZIP says "Already done". The
+  missing step is `make_f2fs -g android /dev/block/by-name/userdata`.
+- Until the system is installed, the tablet restarts in a loop when left alone.
+  Hold Volume Up and Power for the recovery.
+- The first try ran out of memory with the ZIP in `/tmp`. The image must be
+  smaller than the recovery's free memory (9.4 GiB); `make-install-zip.sh` refuses
+  a larger one.
+- An installation over Linux does not save Android's `vendor_boot`, so the colour
+  calibration was made by hand from the copy saved before:
+
+      sudo /usr/libexec/gts9p-display-calibration-build --image vendor_boot.img \
+          build /var/lib/gts9p-display/panel-natural.icc
+
+## No way back
+
+Returning to One UI would need Android's own boot images and new `userdata` and
+`metadata`. It must not be done by locking the bootloader or taking a Samsung
+update: see [SAFETY.md](SAFETY.md).

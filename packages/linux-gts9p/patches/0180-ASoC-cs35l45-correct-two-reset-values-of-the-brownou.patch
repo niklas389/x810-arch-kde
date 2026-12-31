@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ASoC: cs35l45: correct two reset values of the brownout
+ prevention
+
+The reset value 0x8000 belongs to BST_BPE_MISC_CONFIG, and
+BPE_MISC_CONFIG has 0x5a: that is what the upstream driver has since
+Linux 7.5 (commit 4b261eaa7e58).  Here the first was 0 and the second
+0x8000.
+
+The values are the register cache's.  A change of single fields is made
+to the cached value and written whole, so with the protection switched
+on BPE_MISC_CONFIG got bit 15 set and bits 3 and 6 cleared, none of
+which the settings ask for.
+---
+ sound/soc/codecs/cs35l45-tables.c | 4 ++--
+ sound/soc/codecs/cs35l45.c        | 4 ++--
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/sound/soc/codecs/cs35l45-tables.c b/sound/soc/codecs/cs35l45-tables.c
+index b0354b4915ca5ab260486f9ab9f85ae9afc953ae..5cf84bc302ffc9e657c7b1e591991c6b54347be7 100644
+--- a/sound/soc/codecs/cs35l45-tables.c
++++ b/sound/soc/codecs/cs35l45-tables.c
+@@ -60,7 +60,7 @@ static const struct reg_default cs35l45_defaults[] = {
+ 	{ CS35L45_BST_BPE_INST_ATK_RATE,	0x06060600 },
+ 	{ CS35L45_BST_BPE_INST_HOLD_TIME,	0x02020202 },
+ 	{ CS35L45_BST_BPE_INST_RLS_RATE,	0x06060606 },
+-	{ CS35L45_BST_BPE_MISC_CONFIG,		0x00000000 },
++	{ CS35L45_BST_BPE_MISC_CONFIG,		0x00008000 },
+ 	{ CS35L45_BST_BPE_IL_LIM_THLD,		0x0006022C },
+ 	{ CS35L45_BST_BPE_IL_LIM_DLY,		0x0000040C },
+ 	{ CS35L45_BST_BPE_IL_LIM_ATK_RATE,	0x00000000 },
+@@ -93,7 +93,7 @@ static const struct reg_default cs35l45_defaults[] = {
+ 	{ CS35L45_BPE_INST_ATK_RATE,		0x06060606 },
+ 	{ CS35L45_BPE_INST_HOLD_TIME,		0x02020202 },
+ 	{ CS35L45_BPE_INST_RLS_RATE,		0x05050505 },
+-	{ CS35L45_BPE_MISC_CONFIG,		0x00008000 },
++	{ CS35L45_BPE_MISC_CONFIG,		0x0000005A },
+ 	{ CS35L45_LDPM_CONFIG,			0x00003636 },
+ 	{ CS35L45_AMP_PCM_CONTROL,		0x00100000 },
+ 	{ CS35L45_AMP_GAIN,			0x00002300 },
+diff --git a/sound/soc/codecs/cs35l45.c b/sound/soc/codecs/cs35l45.c
+index 576aeae1def2962326586a51336a9ee64a798d78..86fb658bec096bc2299357913e6533fd8c5688e4 100644
+--- a/sound/soc/codecs/cs35l45.c
++++ b/sound/soc/codecs/cs35l45.c
+@@ -715,7 +715,7 @@ static const struct reg_sequence cs35l45_bpe_reset[] = {
+ 	{ CS35L45_BST_BPE_INST_ATK_RATE,	0x06060600 },
+ 	{ CS35L45_BST_BPE_INST_HOLD_TIME,	0x02020202 },
+ 	{ CS35L45_BST_BPE_INST_RLS_RATE,	0x06060606 },
+-	{ CS35L45_BST_BPE_MISC_CONFIG,		0x00000000 },
++	{ CS35L45_BST_BPE_MISC_CONFIG,		0x00008000 },
+ 	{ CS35L45_BST_BPE_IL_LIM_THLD,		0x0006022C },
+ 	{ CS35L45_BST_BPE_IL_LIM_DLY,		0x0000040C },
+ 	{ CS35L45_BPE_INST_THLD,		0x5A46321E },
+@@ -723,7 +723,7 @@ static const struct reg_sequence cs35l45_bpe_reset[] = {
+ 	{ CS35L45_BPE_INST_ATK_RATE,		0x06060606 },
+ 	{ CS35L45_BPE_INST_HOLD_TIME,		0x02020202 },
+ 	{ CS35L45_BPE_INST_RLS_RATE,		0x05050505 },
+-	{ CS35L45_BPE_MISC_CONFIG,		0x00008000 },
++	{ CS35L45_BPE_MISC_CONFIG,		0x0000005A },
+ };
+ 
+ static void cs35l45_parse_bpe(struct cs35l45_private *cs35l45)

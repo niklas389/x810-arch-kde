@@ -6,11 +6,13 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 
 ## Next
 
+- [ ] First start of `linux-gts9p` -57 with `gts9p-device` -33: startup check, kernel
+      log, then sound, sleep and wake, a monitor, Wi-Fi.
 - [ ] Look at the larger buttons in the power dialog at the start (`linux-gts9p`
       -54, installed).
 - [ ] See the security features at work on the tablet: notifications, password
       dialogs, and the wake-up for switching off from sleep.
-- [ ] Look at GTK 4 programs after the restart (`gts9p-device` -29, installed).
+- [ ] Look at GTK 4 programs in everyday use.
 - [ ] A new installation ZIP, tried once from start to end. A new installation
       also needs the package repository; the image has its key and the command
       `x810-repo`, but not the packages.
@@ -26,8 +28,6 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
       off (`msm.commit_thread`), at a limit of 60 frames a second. In Steam 0.6 %
       of the frames are late with normal flicks, 2.0 % with fast ones; the rest is
       KWin handing over a refresh later.
-- [ ] Look at a logout and a start with `gts9p-device` -30: no status text of the
-      start any more.
 - [ ] Power key at the login screen while the display is off.
 - [ ] The time from the power key to the picture: `gts9p-device` -24 saves 0.6 s
       of about 3 s; not tried with a real press.
@@ -59,6 +59,11 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
   tablet. It is not public, because some packages carry firmware or Steam.
 - With every KWin update: rebuild `gts9p-pen-cursor`.
 - When Arch's Mesa has commit 2fae1d0db80: drop our `vulkan-freedreno`.
+- When Linux 7.5 is out: 25 patches can go, about 15 need work and the DisplayPort
+  driver a new test ([details](#the-move-to-linux-75)). 7.4 is the newest
+  release (2026-12-20); stable updates of it (7.4.1 and later) should be taken.
+- [ ] Six patches of the port that this tablet may not need, each after a test of
+      its own: 0003, 0004, 0011, 0030, 0053 and one of the Wi-Fi switches (0009).
 - When upstream's RPMs change: new names and hashes in the PKGBUILDs,
   `tools/verify-upstream.sh`, rebuild, `rootfs/check-rootfs.sh`.
 - [ ] The kernel is built on GitHub (`.github/workflows/kernel.yml`), but
@@ -67,6 +72,17 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 - [ ] Tag what is installed; releases have no git tags so far.
 - [ ] A short automatic check on GitHub: the static checks and the Companion's
       tests.
+
+## The move to Linux 7.5
+
+Read from the merge window of 2026-12-29; nothing was built.
+
+| | Patches |
+|---|---|
+| Contained in 7.5 | 0007, 0008, 0023, 0024, 0083–0096, 0097, 0101, 0105–0108, 0158; the driver part of 0035 |
+| Need work | 0016 and 0075, 0169, 0170 (PCIe), 0035 (device tree), 0098, 0099, 0162, 0166 (USB), 0148 (panel), 0167 |
+| Need a new test | 0155: the DisplayPort driver changed for several monitors on one cable |
+| Everything else | Applies, or needs new context only |
 
 ## Decisions
 

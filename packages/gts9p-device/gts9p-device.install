@@ -28,7 +28,7 @@ post_upgrade() {
   _lockscreen
   _splash
   # 1.0.982-12 had a workaround for the reset in sleep with a monitor, which
-  # kernel series patch 0142 fixes.  Its unit is gone: drop what enabled it.
+  # the kernel fixes (the redriver's safe state).  Its unit is gone: drop what enabled it.
   local l=/etc/systemd/system/sleep.target.wants/gts9p-monitor-sleep.service
   [ ! -L "$l" ] || rm "$l"
   # Services added after the first release: enable them once, on the upgrade

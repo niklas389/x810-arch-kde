@@ -6,7 +6,7 @@
  # CXSD; a magic packet or a lost connection wakes the tablet.  Off by
 -# default.
 +# default: then the kernel switches link and chip off for the sleep
-+# (pcie_qcom.d3cold_in_suspend, linux-gts9p patch 0134) and Wi-Fi starts
++# (pcie_qcom.d3cold_in_suspend) and Wi-Fi starts
 +# again after the wake.
  #
  #   gts9p-wifi-sleep on       remember it and turn it on now

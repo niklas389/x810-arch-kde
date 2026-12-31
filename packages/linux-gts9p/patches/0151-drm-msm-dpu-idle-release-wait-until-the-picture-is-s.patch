@@ -1,0 +1,264 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm/dpu: idle release: wait until the picture is still
+
+With dpu_idle_release the bandwidth votes and the core clock of a
+command-mode CRTC are dropped as soon as its last pending frame is done,
+and the next commit raises them again before its kickoff. While frames
+follow each other that is one release and one raise per frame: the clock,
+the MMCX corner and the interconnect votes go down and up every 8 ms at
+120 Hz, in the commit's path to the kickoff.
+
+Release only when no frame has followed for dpu_idle_release_ms, 60 ms
+by default: every frame done moves a delayed work further out, and the
+work releases if by then no frame is pending and no commit is between
+its flush and its kickoff, under the lock that already orders the two.
+The vendor kernel does the same with its idle power collapse, which it
+schedules IDLE_POWERCOLLAPSE_DURATION (58 ms) after a frame. A still
+picture is released as before, 60 ms later. dpu_idle_release_ms=0 gives
+the release after every frame back.
+
+On the Galaxy Tab S9+ (SM8550, 2800x1752 at 120 Hz, KWin), with
+clk_set_rate traced: disp_cc_mdss_mdp_clk stays at 514 MHz through 285
+frames in a row, goes to 200 MHz 71 to 75 ms after the last one and is
+back within 1 ms before the next. Fewer missed refreshes while a list
+is scrolled by finger were looked for and are not shown: the counts
+vary more from run to run than with this setting.
+
+The work is cancelled when the CRTC is disabled.
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c | 90 ++++++++++++++-----
+ drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.h |  4 +-
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c      | 32 ++++++-
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h      |  2 +
+ 4 files changed, 103 insertions(+), 25 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
+index e5e53e404236a41c1f1c6c31f962e792778d3b18..462636527e9950d78f458e059943bad36504fb92 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
+@@ -263,6 +263,25 @@ bool dpu_core_perf_idle_release(void)
+ MODULE_PARM_DESC(dpu_idle_release,
+ 		 "Drop DPU bandwidth and core clock while a command-mode display is idle (default: off, under test)");
+ 
++/*
++ * Not after every frame: at 120 Hz the next commit is a few milliseconds
++ * away, and it then has to raise the clock, the MMCX corner and the bus votes
++ * again before its kickoff.  On the Galaxy Tab S9+ a list scrolled by finger
++ * missed about one refresh in six that way, against one in thirteen with no
++ * release at all.  Release once the picture has been still for this long;
++ * the vendor kernel waits IDLE_POWERCOLLAPSE_DURATION, 58 ms, before its
++ * idle power collapse.  0: after every frame, as before.
++ */
++static unsigned int dpu_idle_release_ms = 60;
++module_param(dpu_idle_release_ms, uint, 0644);
++MODULE_PARM_DESC(dpu_idle_release_ms,
++		 "With dpu_idle_release: how long the picture has to be still before the release, in ms (default: 60; 0: after every frame)");
++
++unsigned int dpu_core_perf_idle_release_ms(void)
++{
++	return READ_ONCE(dpu_idle_release_ms);
++}
++
+ /*
+  * The aggregate behind _dpu_core_perf_crtc_update_bus() reads each CRTC's
+  * committed state (new_perf), not cur_perf, so it would vote the idle
+@@ -333,26 +352,51 @@ static void dpu_core_perf_idle_clk(struct dpu_kms *kms, struct drm_crtc *crtc)
+ 	dpu_crtc->cur_perf.core_clk_rate = 0;
+ }
+ 
++/* What dpu_core_perf_crtc_release_bw() releases, at once or later. */
++static void dpu_core_perf_release(struct dpu_kms *kms, struct drm_crtc *crtc)
++{
++	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
++
++	/* Release the bandwidth */
++	if (kms->perf.enable_bw_release || READ_ONCE(dpu_idle_release)) {
++		trace_dpu_cmd_release_bw(crtc->base.id);
++		DRM_DEBUG_ATOMIC("Release BW crtc=%d\n", crtc->base.id);
++		dpu_crtc->cur_perf.bw_ctl = 0;
++		if (READ_ONCE(dpu_idle_release) &&
++		    kms->perf.perf_tune.mode == DPU_PERF_MODE_NORMAL)
++			dpu_core_perf_idle_bus(kms, crtc);
++		else
++			_dpu_core_perf_crtc_update_bus(kms, crtc);
++		if (READ_ONCE(dpu_idle_release) &&
++		    kms->perf.perf_tune.mode == DPU_PERF_MODE_NORMAL)
++			dpu_core_perf_idle_clk(kms, crtc);
++	}
++}
++
+ /**
+  * dpu_core_perf_crtc_release_bw() - request zero bandwidth
+  * @crtc: pointer to a crtc
++ * @defer: the caller can do an idle release later
+  *
+  * Function checks a state variable for the crtc, if all pending commit
+  * requests are done, meaning no more bandwidth is needed, release
+  * bandwidth request.
++ *
++ * Return: true if the release is that of dpu_idle_release and was left to
++ * the caller, who calls dpu_core_perf_crtc_idle_release() after
++ * dpu_core_perf_idle_release_ms().
+  */
+-void dpu_core_perf_crtc_release_bw(struct drm_crtc *crtc)
++bool dpu_core_perf_crtc_release_bw(struct drm_crtc *crtc, bool defer)
+ {
+-	struct dpu_crtc *dpu_crtc;
+ 	struct dpu_kms *kms;
++	bool idle;
+ 
+ 	if (!crtc) {
+ 		DPU_ERROR("invalid crtc\n");
+-		return;
++		return false;
+ 	}
+ 
+ 	kms = _dpu_crtc_get_kms(crtc);
+-	dpu_crtc = to_dpu_crtc(crtc);
+ 
+ 	/*
+ 	 * bandwidth_ref is also taken by every atomic check, including test-only
+@@ -360,24 +404,28 @@ void dpu_core_perf_crtc_release_bw(struct drm_crtc *crtc)
+ 	 * running desktop; with dpu_idle_release a command-mode CRTC whose last
+ 	 * pending frame is done releases regardless.
+ 	 */
+-	if (atomic_dec_return(&kms->bandwidth_ref) > 0 &&
+-	    !(READ_ONCE(dpu_idle_release) && dpu_core_perf_cmd_only(crtc)))
+-		return;
++	idle = READ_ONCE(dpu_idle_release) && dpu_core_perf_cmd_only(crtc);
++	if (atomic_dec_return(&kms->bandwidth_ref) > 0 && !idle)
++		return false;
+ 
+-	/* Release the bandwidth */
+-	if (kms->perf.enable_bw_release || READ_ONCE(dpu_idle_release)) {
+-		trace_dpu_cmd_release_bw(crtc->base.id);
+-		DRM_DEBUG_ATOMIC("Release BW crtc=%d\n", crtc->base.id);
+-		dpu_crtc->cur_perf.bw_ctl = 0;
+-		if (READ_ONCE(dpu_idle_release) &&
+-		    kms->perf.perf_tune.mode == DPU_PERF_MODE_NORMAL)
+-			dpu_core_perf_idle_bus(kms, crtc);
+-		else
+-			_dpu_core_perf_crtc_update_bus(kms, crtc);
+-		if (READ_ONCE(dpu_idle_release) &&
+-		    kms->perf.perf_tune.mode == DPU_PERF_MODE_NORMAL)
+-			dpu_core_perf_idle_clk(kms, crtc);
+-	}
++	if (idle && defer && READ_ONCE(dpu_idle_release_ms))
++		return true;
++
++	dpu_core_perf_release(kms, crtc);
++	return false;
++}
++
++/**
++ * dpu_core_perf_crtc_idle_release() - the release left to the caller
++ * @crtc: pointer to a crtc
++ *
++ * Called once the picture has been still for dpu_idle_release_ms, with no
++ * frame pending and no commit between its flush and its kickoff.
++ */
++void dpu_core_perf_crtc_idle_release(struct drm_crtc *crtc)
++{
++	if (READ_ONCE(dpu_idle_release) && dpu_core_perf_cmd_only(crtc))
++		dpu_core_perf_release(_dpu_crtc_get_kms(crtc), crtc);
+ }
+ 
+ static u64 _dpu_core_perf_get_core_clk_rate(struct dpu_kms *kms)
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.h
+index 0d49bbb727f655735a8e78ed599f2d9e72be41ce..2ea81f9129abee3806d58bb1591db70165bcb3bc 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.h
+@@ -63,8 +63,10 @@ int dpu_core_perf_crtc_check(struct drm_crtc *crtc,
+ int dpu_core_perf_crtc_update(struct drm_crtc *crtc,
+ 			      int params_changed);
+ 
+-void dpu_core_perf_crtc_release_bw(struct drm_crtc *crtc);
++bool dpu_core_perf_crtc_release_bw(struct drm_crtc *crtc, bool defer);
++void dpu_core_perf_crtc_idle_release(struct drm_crtc *crtc);
+ bool dpu_core_perf_idle_release(void);
++unsigned int dpu_core_perf_idle_release_ms(void);
+ 
+ int dpu_core_perf_init(struct dpu_core_perf *perf,
+ 		const struct dpu_perf_cfg *perf_cfg,
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index c529b6dcf56221c068f24dd40179ee626f9bf01f..3e7b761132863fa1b931bd0f510d08b5fe0d7b35 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -783,6 +783,23 @@ void dpu_crtc_vblank_callback(struct drm_crtc *crtc)
+ 	trace_dpu_crtc_vblank_cb(DRMID(crtc));
+ }
+ 
++/*
++ * msm.dpu_idle_release: the last frame is done and for dpu_idle_release_ms
++ * none has followed.  A commit that is on its way has raised the votes for
++ * its frame under perf_lock, or will raise them after this.
++ */
++static void dpu_crtc_idle_release_work(struct work_struct *work)
++{
++	struct dpu_crtc *dpu_crtc = container_of(to_delayed_work(work),
++			struct dpu_crtc, idle_release_work);
++
++	mutex_lock(&dpu_crtc->perf_lock);
++	if (dpu_crtc->enabled && !READ_ONCE(dpu_crtc->commit_in_flight) &&
++	    !atomic_read(&dpu_crtc->frame_pending))
++		dpu_core_perf_crtc_idle_release(&dpu_crtc->base);
++	mutex_unlock(&dpu_crtc->perf_lock);
++}
++
+ static void dpu_crtc_frame_event_work(struct kthread_work *work)
+ {
+ 	struct dpu_crtc_frame_event *fevent = container_of(work,
+@@ -816,8 +833,12 @@ static void dpu_crtc_frame_event_work(struct kthread_work *work)
+ 			 */
+ 			if (!(dpu_core_perf_idle_release() &&
+ 			      READ_ONCE(dpu_crtc->commit_in_flight)) &&
+-			    !atomic_read(&dpu_crtc->frame_pending))
+-				dpu_core_perf_crtc_release_bw(crtc);
++			    !atomic_read(&dpu_crtc->frame_pending) &&
++			    dpu_core_perf_crtc_release_bw(crtc, true))
++				/* every frame done moves it further out */
++				mod_delayed_work(system_wq,
++						 &dpu_crtc->idle_release_work,
++						 msecs_to_jiffies(dpu_core_perf_idle_release_ms()));
+ 			mutex_unlock(&dpu_crtc->perf_lock);
+ 		} else {
+ 			trace_dpu_crtc_frame_event_more_pending(DRMID(crtc),
+@@ -1487,10 +1508,13 @@ static void dpu_crtc_disable(struct drm_crtc *crtc,
+ 		trace_dpu_crtc_disable_frame_pending(DRMID(crtc),
+ 				     atomic_read(&dpu_crtc->frame_pending));
+ 		if (release_bandwidth)
+-			dpu_core_perf_crtc_release_bw(crtc);
++			dpu_core_perf_crtc_release_bw(crtc, false);
+ 		atomic_set(&dpu_crtc->frame_pending, 0);
+ 	}
+ 
++	/* a frame done from here on is ignored and does not queue it again */
++	cancel_delayed_work_sync(&dpu_crtc->idle_release_work);
++
+ 	dpu_core_perf_crtc_update(crtc, 0);
+ 
+ 	/* disable clk & bw control until clk & bw properties are set */
+@@ -2513,6 +2537,8 @@ struct drm_crtc *dpu_crtc_init(struct drm_device *dev, struct drm_plane *plane,
+ 
+ 	spin_lock_init(&dpu_crtc->spin_lock);
+ 	mutex_init(&dpu_crtc->perf_lock);
++	INIT_DELAYED_WORK(&dpu_crtc->idle_release_work,
++			  dpu_crtc_idle_release_work);
+ 	atomic_set(&dpu_crtc->frame_pending, 0);
+ 
+ 	init_completion(&dpu_crtc->frame_done_comp);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+index b99f42fe2ba85e3ab35184658496914d9e59285d..854676ebe40a287da7150a9a6e0e148101ccfe77 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+@@ -181,6 +181,8 @@ struct dpu_crtc {
+ 	 */
+ 	struct mutex perf_lock;
+ 	bool commit_in_flight;
++	/* msm.dpu_idle_release_ms: the release, once the picture is still */
++	struct delayed_work idle_release_work;
+ 	struct dpu_crtc_frame_event frame_events[DPU_CRTC_FRAME_EVENT_SIZE];
+ 	struct list_head frame_event_list;
+ 	spinlock_t spin_lock;

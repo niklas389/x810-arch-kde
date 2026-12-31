@@ -1,83 +1,57 @@
-# Disk encryption + boot PIN — rationale
+# Why the PIN goes through the secure element
 
-Companion to `docs/ENCRYPTION-PIN-BUILD.md`. That doc is the *how*; this one is
-the *why it is Tier C* and the honest security ceiling. The reverse-engineering
-evidence (the TA function/address map, dispatch table, decompiled read/write
-paths) is **not** in the repo — it is build-irrelevant and kept in the off-repo
-analysis note with the firmware.
+The reasons behind the design in [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md), and
+where its protection ends. The interface itself is described in
+[ENCRYPTION-PIN-BUILD.md](ENCRYPTION-PIN-BUILD.md).
 
-From laptop RE; the interface has since been confirmed on the tablet with test
-keys (2026-12-29, `docs/log/2026-12-29.md`).
+## A short PIN needs a limit that cannot be copied
 
-> This reverses an earlier decision. The release decision (2026-12-25)
-> was encryption with **no** password at boot. A boot-time PIN pad is the
-> opposite — a secret entered at every boot. That is a deliberate change of
-> goal, recorded here.
+Three ways to encrypt the tablet were compared:
 
----
-
-## 1. Why Tier C, and what it costs
-
-A short PIN is only worth having if wrong guesses are **throttled in hardware**.
-Three ways to encrypt this tablet:
-
-| Tier | What | Hardware throttle | Effort |
+| | Way | Limits guessing? | Effort |
 |---|---|---|---|
-| A | Encrypt `/home`, open at first login | no | small |
-| B | Boot-time PIN pad → whole root, **software** key | no | large |
-| C | Same pad, key gated by **Weaver** (as Android) | **yes** | very large |
+| A | Encrypt `/home` only, open it at the login | No | Small |
+| B | A PIN at the start for the whole system, with a key made from the PIN | No | Large |
+| C | The same, but the secure element gives out the key (as on Android) | **Yes** | Very large |
 
-Tier A and B have no hardware retry limit, so a 6-digit PIN on a copied disk is
-brute-forceable offline — argon2id raises the per-guess cost but doesn't cap the
-guesses. Only **Weaver** caps them: the failure counter and back-off live inside
-the K250A secure element, so they can't be reset by copying the disk, rebooting,
-or booting another OS — and that holds **even with the bootloader unlocked**,
-because nothing in it depends on the (fixed, public) verified-boot root of trust.
-That independence is the whole reason Weaver, unlike a keymaster-wrapped key,
-makes a short PIN safe against someone holding the hardware.
+With A and B, someone who copies the storage can try PINs on a computer for as
+long as they like. A slow function such as argon2id makes each try cost more,
+but a million PINs of six digits stay within reach.
 
-The cost is a full early-boot TEE + element + PIN-pad environment (the pad exists,
-the element's part does not: `docs/ENCRYPTION-PLAN.md`, stage 5), plus a one-time provisioning write. That write
-is a plain, reversible slot operation; the device-encrypted build also creates one
-persistent credential (record 8) in the element, separate from the fingerprint's
-credentials — a persistent but non-destructive write, under the owner's allowlist
-and approval (BUILD §5.3, §9).
+With C the count of wrong tries and the wait are kept in the element. Copying the
+storage, restarting or starting another system does not reset them. This holds
+with an unlocked bootloader too, because nothing in it depends on which system
+was started. A key that TrustZone hands out by itself would not have this
+property: on this tablet, every system that is started would get it.
 
-## 2. The honest ceiling — evil-maid
+So C was built. It costs an early boot of our own, with a number pad and access
+to the secure element, and one lasting record in the element.
 
-The bootloader is unlocked and cannot be relocked (`docs/BOOTLOADER.md`), and the
-early boot (`init_boot`, `vendor_boot`) is plaintext. Nothing cryptographically verifies the
-unlock UI at boot. So an attacker who takes the tablet, tampers the pad to record
-the PIN, and returns it can later capture the PIN — no boot-PIN scheme on an
-unlocked bootloader fixes this. A boot PIN therefore protects **data at rest on a
-device taken once** (lost/stolen, powered off), **not** a device an attacker can
-handle and give back. dm-verity doesn't fix it without a trusted
-boot root we don't have. State this to the owner plainly; it is the ceiling of
-any scheme here, Weaver or not.
+## What it does not protect against
 
-This is why the key model (BUILD §1) keeps a 32-byte high-entropy `secret` as the
-actual LUKS key and an always-present offline **recovery passphrase** — the PIN's
-only job is to gate the element, and the data survives any element failure.
+The bootloader is unlocked and stays so ([BOOTLOADER.md](BOOTLOADER.md)), and
+the software that asks for the PIN is not encrypted or verified. Someone who
+takes the tablet, changes that software and returns it can record the PIN the
+next time it is typed. No PIN at the start prevents this without a verified
+boot.
 
-## 3. What the analysis settled
+The encryption therefore protects a tablet that is lost or stolen once, while
+switched off. It does not protect one that was in someone else's hands and came
+back.
 
-The analysis confirmed the interface in BUILD §2–§6 and corrected earlier drafts on
-three points a builder could otherwise re-assume wrongly:
+This is also why the volume's key is a random secret and not made from the PIN,
+and why there is always a recovery key: if the element fails, the data is still
+there.
 
-- **The live read/write are the command ids BUILD §2 lists, not the older pair some
-  references name** — only the ids in §2 are handled; the older ones return
-  command-not-found. Confirmed on-device.
-- **A provisioned slot's value is device-bound and encrypted at rest**, done by the
-  TA itself and transparent to the caller — the round-trip still takes only `wkey`
-  and `secret`, with no extra inputs supplied by the client.
-- **A fresh slot is unseeded and both calls fail until it is seeded** — expected for
-  a tablet whose One UI was reset with no screen lock ever set; the store is
-  otherwise intact (the fingerprint's credentials read back). The build seeds the
-  state itself rather than reproduce One UI's setup, and the first write creates the
-  persistent credential and moves the slot to its encrypted state (BUILD §5).
+## What the analysis of Samsung's software settled
 
-The caller gate is enforced by the TA at session open and is already satisfied by
-the owner's client; a Linux client reuses that session setup (BUILD §6). Building to
-these command ids with a transparent round-trip is building exactly what One UI's
-own stack does. The detailed mechanism behind all of this is in the off-repo
-analysis note.
+- Which commands read and write on this firmware. Some sources name two older
+  ones, which it does not know.
+- That a slot's value is encrypted for this device by the trusted app itself.
+  The client passes only key and value.
+- That a slot without a state is no fault. It is what a tablet has on which
+  Android never had a screen lock.
+
+An earlier decision (2026-12-25) was encryption without any password at the
+start. It was given up for the reason above: without something the owner enters,
+the encryption would protect nothing on this tablet.

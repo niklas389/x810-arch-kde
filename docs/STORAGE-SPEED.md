@@ -1,20 +1,30 @@
 # Storage speed
 
-Measured on the tablet with `tools/disk-bench.py /var/tmp [CPUS]`; each figure
-is the median of three runs.
+What the encryption costs, measured on the tablet with
+`tools/disk-bench.py /var/tmp [CPUS]`. Each figure is the median of three runs.
 
-In short: with encryption through the storage controller, small reads and
-writes keep 97 to 99 % of their speed and large ones about four fifths, at
-about the same processor load. Encrypting with the processor (dm-crypt) was
-clearly slower.
+| Not bound to certain cores | Not encrypted | Storage controller (in use) | Processor (dm-crypt) |
+|---|---|---|---|
+| Large files, write | 1976 MB/s | 1645 MB/s | 409 MB/s * |
+| Large files, read | 2144 MB/s | 1761 MB/s | 1074 MB/s |
+| Small reads (4 KiB), one at a time | 13142 /s | 12844 /s | 8666 /s |
+| Small writes (4 KiB), synced | 6489 /s | 6407 /s | 5818 /s |
+| Small reads (4 KiB), 4 threads | 58681 /s | 57270 /s | 36209 /s |
+
+With the storage controller, small reads and writes keep 97 to 99 % of their
+speed and large ones about four fifths, at about the same processor load.
+
+\* Measured under less favourable conditions and before unused blocks were given
+back, so it says little about dm-crypt itself; see below.
+
+In the tables that follow, the share of all processors that was busy is in
+brackets.
 
 ## Through the storage controller
 
-The current setup (2026-12-30 17:08
-to 17:13, linux-gts9p 7.4.0-47, kernel r62; the root with 512-byte
-sectors, its free space trimmed; under the baseline's conditions: at the
-login screen, on battery, scheduler `none`; the same script, median of
-three, in brackets the share of all processors that was busy):
+The setup in use, measured on 2026-12-30 with linux-gts9p 7.4.0-47 (kernel r62):
+512-byte sectors, free space trimmed, at the login screen, on battery, scheduler
+`none`, as for the baseline.
 
 | | not pinned | on cores 3-6 | on cores 0-2 |
 |---|---|---|---|
@@ -50,9 +60,8 @@ runs `fstrim` when it is done.
 
 ## Through the processor (dm-crypt)
 
-A first reading (2026-12-30 14:15, kernel
-r60, 4096-byte sectors, not trimmed; in the owner's session and on the
-charger, so not under the baseline's conditions):
+One reading (2026-12-30, kernel r60, 4096-byte sectors, not trimmed), in a running
+session and on the charger, so not under the baseline's conditions.
 
 | | not pinned | on cores 3-6 | on cores 0-2 |
 |---|---|---|---|
@@ -75,8 +84,7 @@ the engine 1.1 to 1.4 and 1.6 to 1.7. How the engine is used:
 
 Root file system not encrypted, kernel r57 (linux-gts9p 7.4.0-31, the link at
 HS gear 5 under load), scheduler `none`, on battery, at the login screen,
-2026-12-29 21:22 to 21:26. `tools/disk-bench.py /var/tmp [CPUS]`, median of
-three; in brackets the share of all processors that was busy.
+2026-12-29.
 
 | | not pinned | on cores 3-6 (middle) | on cores 0-2 (small) |
 |---|---|---|---|

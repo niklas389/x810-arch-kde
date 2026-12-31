@@ -1,5 +1,5 @@
 # The kernel darkens the picture itself while the panel is in its bright
-# fingerprint mode (panel fod_dim, linux-gts9p patches 0114-0119).  The
+# fingerprint mode (the panel driver's fod_dim).  The
 # kernel's default is off; the owner judged it on the tablet, so: on.
 # A kernel without the parameter ignores this line.
 w- /sys/module/panel_samsung_ana38407/parameters/fod_dim - - - - 1

@@ -1,8 +1,0 @@
-# The display driver reports a shown picture at the panel's refresh, with its
-# time (kernel patch 0208).  KWin plans the next picture by that report; without
-# it, scrolling and animations stutter.
-# A kernel without the parameter ignores this line.
-w- /sys/module/msm/parameters/cmd_flip_at_te - - - - Y
-# Hand pictures to the display on a real-time thread (kernel patch 0209), so
-# that they do not miss the refresh while the processor is busy.
-w- /sys/module/msm/parameters/commit_thread - - - - Y

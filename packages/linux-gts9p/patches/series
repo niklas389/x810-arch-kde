@@ -1,259 +1,229 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: 310de12930e76595b13d78a980c307efa1431768
+# tree: 40b9d7c1f5f0f8155e14d43935b28ec0a68f02b2
 #
-# 1. Port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased from v7.2.9
+# 1. The port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased to v7.4
 0001-arm-topology-use-boost-frequency-reference.patch
 0002-cpufreq-recompute-software-boost-limit.patch
-0003-gunyah-host-vm-manager.patch
-0004-gunyah-qtvm-auth.patch
-0005-gunyah-qcom-runtime-overlay.patch
-0006-gunyah-qcom-runtime-overlay-platform-guard.patch
-0007-gunyah-qcom-platform-scm-guard.patch
-0008-add-samsung-sec-log-console.patch
-0009-keep-sec-log-previous-index-current.patch
-0010-match-samsung-sm8550-eusb2-phy-init.patch
-0011-qmp-ufs-reset-serdes-before-power-down-gts9u.patch
-0012-rpmh-regulator-sleep-auto.patch
-0013-rpmh-regulator-sleep-off.patch
-0014-rpmh-regulator-sleep-lpm.patch
-0015-dwc3-reset-xhci-after-power-loss.patch
-0016-gcc-sm8550-usb-gdsc-retention.patch
-0017-ath11k-wow-suspend-switch.patch
-0018-ath11k-background-resume.patch
-0019-pcie-qcom-wake-irq.patch
-0020-ath11k-log-wow-wake-reason.patch
-0021-mhi-fast-suspend.patch
-0022-ath11k-drv-sleep.patch
-0023-irqchip-its-msi-wake.patch
-0024-pcie-qcom-drv.patch
-0025-qmp-ufs-assert-pcs-reset-before-calibration-gts9u.patch
-0026-msm-adreno-bound-fault-coredump-wait-gts9u.patch
-0027-ipcc-reserve-gts9u-runtime-channels.patch
-0028-ipcc-reserve-gts9p-runtime-channels.patch
-0029-ipcc-mask-summary-during-suspend-gts9u.patch
-0030-qcom-glink-early-tx-intent.patch
-0031-qcom-early-glink-prepare.patch
-0032-qcom-glink-subdev-no-err-ptr-edge.patch
-0033-lpass-lpi-release-votes-in-sleep.patch
-0034-lpass-va-macro-release-votes-in-sleep.patch
-0035-qcom-pas-opt-out-auto-boot.patch
-0036-qcom-pas-handover-grace.patch
-0037-configure-nxp-ptn3222-from-dt.patch
-0038-wcn7850-pwrseq-cold-reset-aop.patch
-0039-camss-skip-unavailable-sensors.patch
-0040-wcn6855-pwrseq-cold-reset.patch
-0041-build-wcn-pcie-providers-in.patch
-0042-unpark-pcie0-pipe-mux.patch
-0043-match-samsung-geni-i2c-100khz-timing.patch
-0044-set-mi2s-codec-dai-format.patch
-0045-cs35l45-brownout.patch
-0046-msm-dp-allow-unresolved-usbc-bridge.patch
-0047-msm-dp-associate-bridge-of-node.patch
-0048-msm-dp-defer-oob-hpd-until-resume.patch
-0049-msm-dp-check-phy-init.patch
-0050-msm-dp-oob-hpd-only.patch
-0051-msm-dsi-phy-unprepare-iface-when-idle.patch
-0052-drm-bridge-oob-ignore-unchanged-status.patch
-0053-msm-dpu-reassign-resources-with-encoder.patch
-0054-msm-dpu-reserve-free-dspps.patch
-0055-tcpm-adopt-retained-source-ufp-role.patch
-0056-tcpm-use-retained-sink-data-role.patch
-0057-arm64-report-soc-marketing-name.patch
-0058-qcomtee-use-tzmem-pool.patch
-0059-qcomtee-bridge-large-objects.patch
-0060-qcomtee-add-spss-shared-heap.patch
-0061-hi847-add-devicetree-power.patch
-0062-hi847-libcamera-compliance.patch
-0063-hi847-power-off-for-system-sleep.patch
-0064-hi847-idle-power-off.patch
-0065-expose-separate-gpu-kms-resources.patch
-0066-media-i2c-add-hi1337_gts9u-Hynix-HI1337-sensors-of-t.patch
-0067-media-i2c-add-dw9808_vcm-Dongwoon-DW9808-voice-coil-.patch
-0068-drm-panel-add-panel-samsung-ana38407-Samsung-ANA3840.patch
-0069-power-supply-add-sm5714_battery-Silicon-Mitus-SM5714.patch
-0070-power-supply-add-sm5440_direct-Silicon-Mitus-SM5440-.patch
-0071-usb-typec-tcpm-add-sm5714_usbpd-Silicon-Mitus-SM5714.patch
-0072-usb-typec-mux-add-ps5169-Parade-PS5169-Type-C-redriv.patch
-0073-input-keyboard-add-samsung_stm32_pogo-Samsung-STM32-.patch
-0074-input-touchscreen-add-samsung_wacom_w90xx-Wacom-W90x.patch
-0075-input-touchscreen-add-stm_fts1ba90a-ST-FTS1BA90A-tou.patch
-0076-misc-add-egis_el721-EgisTec-EL721-fingerprint-power-.patch
-0077-rpmsg-add-qcom_glink_spss-GLINK-transport-of-the-Sec.patch
-0078-remoteproc-add-qcom_spss-Qualcomm-Secure-Processing-.patch
-0079-soc-qcom-add-spcom-Secure-Processor-communication.patch
-0080-soc-qcom-add-qcom_sp_hlos_heap-HLOS-SPSS-shared-DMA-.patch
-0081-soc-qcom-add-spss_utils-Secure-Processor-userspace-u.patch
-0082-arm64-dts-qcom-add-sm8550-samsung-gts9pwifi-Galaxy-T.patch
-0083-arm64-dts-qcom-sm8550-keep-the-booted-PCIe-iommu-map.patch
-0084-soc-qcom-add-gts9u-performance-built-in-CPU-GPU-OPP-.patch
-0085-soc-qcom-add-gts9u-displayport-audio-built-in-Displa.patch
+0003-add-samsung-sec-log-console.patch
+0004-keep-sec-log-previous-index-current.patch
+0005-match-samsung-sm8550-eusb2-phy-init.patch
+0006-qmp-ufs-reset-serdes-before-power-down-gts9u.patch
+0007-dwc3-reset-xhci-after-power-loss.patch
+0008-gcc-sm8550-usb-gdsc-retention.patch
+0009-ath11k-wow-suspend-switch.patch
+0010-ath11k-background-resume.patch
+0011-pcie-qcom-wake-irq.patch
+0012-ath11k-log-wow-wake-reason.patch
+0013-mhi-fast-suspend.patch
+0014-ath11k-drv-sleep.patch
+0015-irqchip-its-msi-wake.patch
+0016-pcie-qcom-drv.patch
+0017-msm-adreno-bound-fault-coredump-wait-gts9u.patch
+0018-ipcc-reserve-gts9u-runtime-channels.patch
+0019-ipcc-reserve-gts9p-runtime-channels.patch
+0020-qcom-glink-early-tx-intent.patch
+0021-qcom-early-glink-prepare.patch
+0022-qcom-glink-subdev-no-err-ptr-edge.patch
+0023-lpass-lpi-release-votes-in-sleep.patch
+0024-lpass-va-macro-release-votes-in-sleep.patch
+0025-qcom-pas-opt-out-auto-boot.patch
+0026-qcom-pas-handover-grace.patch
+0027-configure-nxp-ptn3222-from-dt.patch
+0028-wcn7850-pwrseq-cold-reset-aop.patch
+0029-camss-skip-unavailable-sensors.patch
+0030-wcn6855-pwrseq-cold-reset.patch
+0031-build-wcn-pcie-providers-in.patch
+0032-unpark-pcie0-pipe-mux.patch
+0033-match-samsung-geni-i2c-100khz-timing.patch
+0034-set-mi2s-codec-dai-format.patch
+0035-cs35l45-brownout.patch
+0036-msm-dp-allow-unresolved-usbc-bridge.patch
+0037-msm-dp-associate-bridge-of-node.patch
+0038-msm-dp-check-phy-init.patch
+0039-msm-dp-oob-hpd-only.patch
+0040-drm-bridge-oob-ignore-unchanged-status.patch
+0041-msm-dpu-reassign-resources-with-encoder.patch
+0042-msm-dpu-reserve-free-dspps.patch
+0043-tcpm-adopt-retained-source-ufp-role.patch
+0044-tcpm-use-retained-sink-data-role.patch
+0045-arm64-report-soc-marketing-name.patch
+0046-qcomtee-use-tzmem-pool.patch
+0047-qcomtee-bridge-large-objects.patch
+0048-qcomtee-add-spss-shared-heap.patch
+0049-hi847-add-devicetree-power.patch
+0050-hi847-libcamera-compliance.patch
+0051-hi847-power-off-for-system-sleep.patch
+0052-hi847-idle-power-off.patch
+0053-expose-separate-gpu-kms-resources.patch
+0054-media-i2c-add-hi1337_gts9u-Hynix-HI1337-sensors-of-t.patch
+0055-media-i2c-add-dw9808_vcm-Dongwoon-DW9808-voice-coil-.patch
+0056-drm-panel-add-panel-samsung-ana38407-Samsung-ANA3840.patch
+0057-power-supply-add-sm5714_battery-Silicon-Mitus-SM5714.patch
+0058-power-supply-add-sm5440_direct-Silicon-Mitus-SM5440-.patch
+0059-usb-typec-tcpm-add-sm5714_usbpd-Silicon-Mitus-SM5714.patch
+0060-usb-typec-mux-add-ps5169-Parade-PS5169-Type-C-redriv.patch
+0061-input-keyboard-add-samsung_stm32_pogo-Samsung-STM32-.patch
+0062-input-touchscreen-add-samsung_wacom_w90xx-Wacom-W90x.patch
+0063-input-touchscreen-add-stm_fts1ba90a-ST-FTS1BA90A-tou.patch
+0064-misc-add-egis_el721-EgisTec-EL721-fingerprint-power-.patch
+0065-rpmsg-add-qcom_glink_spss-GLINK-transport-of-the-Sec.patch
+0066-remoteproc-add-qcom_spss-Qualcomm-Secure-Processing-.patch
+0067-soc-qcom-add-spcom-Secure-Processor-communication.patch
+0068-soc-qcom-add-qcom_sp_hlos_heap-HLOS-SPSS-shared-DMA-.patch
+0069-soc-qcom-add-spss_utils-Secure-Processor-userspace-u.patch
+0070-arm64-dts-qcom-add-sm8550-samsung-gts9pwifi-Galaxy-T.patch
+0071-arm64-dts-qcom-sm8550-keep-the-booted-PCIe-iommu-map.patch
 #
-# 2. Ours
-0086-arm64-dts-qcom-sm8550-samsung-gts9pwifi-leave-the-K2.patch
-0087-Input-stm_fts1ba90a-keep-the-IRQ-off-during-system-s.patch
+# 2. Ours: for One UI 9 firmware, and the touchscreen in sleep
+0072-arm64-dts-qcom-sm8550-samsung-gts9pwifi-leave-the-K2.patch
+0073-Input-stm_fts1ba90a-keep-the-IRQ-off-during-system-s.patch
 #
-# 3. Qualcomm (github.com/qualcomm-linux/kernel-topics), not in mainline v7.4
-0088-FROMLIST-usb-dwc3-qcom-Defer-VBUS-override-update-du.patch
-0089-FROMLIST-usb-dwc3-qcom-Restore-UTMI-PIPE-clock-on-re.patch
-0090-FROMLIST-usb-dwc3-qcom-Use-the-UTMI-clock-as-PIPE-cl.patch
-0091-FROMLIST-wifi-ath11k-halt-the-radio-when-WoW-resume-.patch
+# 3. The port, its update to 200e349
+0074-ath11k-ps-timeout.patch
+0075-pcie-qcom-drv-relink.patch
+0076-msm-dpu-idle-release.patch
+0077-drm-panel-switch-mode.patch
+0078-msm-dpu-seamless-refresh.patch
+0079-msm-dpu-idle-release-race.patch
+0080-drm-panel-samsung-ana38407-refresh-rate-switching-an.patch
+0081-Input-stm_fts1ba90a-low-power-mode-with-the-display-.patch
+0082-arm64-dts-qcom-sm8550-samsung-gts9pwifi-the-touchscr.patch
 #
-# 4. Ours, after the Qualcomm fixes
-0092-usb-typec-sm5714_usbpd-put-SinkTxOK-on-the-wire.patch
-0093-drm-msm-dpu-clean-the-pipeline-up-when-a-command-mod.patch
+# 4. From Linux 7.5: fixes that go when the base does
+0083-drm-msm-dsi-fix-AHB-clock-staying-enabled-across-sus.patch
+0084-drm-msm-dsi-Fix-TX-buffer-pin-leak-on-command-transf.patch
+0085-drm-msm-dpu-count-the-pending-frame-before-kicking-i.patch
+0086-soc-qcom-apr-Fix-theoretical-use-after-free-of-GPR-p.patch
+0087-soc-qcom-apr-Reject-packets-with-header-size-larger-.patch
+0088-soc-qcom-apr-accept-packets-without-payload.patch
+0089-soc-qcom-apr-Install-GPR-callback-before-client-prob.patch
+0090-soc-qcom-apr-Flush-RX-workqueue-on-device-removal.patch
+0091-ASoC-qcom-q6apm-q6prm-publish-driver-data-with-relea.patch
+0092-ASoC-qcom-q6apm-dai-queue-playback-buffers-only-whil.patch
+0093-wifi-ath11k-Reject-short-management-RX-frames.patch
+0094-PCI-qcom-Skip-ASPM-enablement-walk-on-resume.patch
+0095-regulator-qcom-rpmh-Don-t-overwrite-the-initial-mode.patch
+0096-dm-inlinecrypt-emit-key-type-as-an-optional-table-ar.patch
 #
-# 5. Port update: kat1ewolf/fedora-galaxy-tab-s9-plus 200e349 (kernel release 982)
-0094-ath11k-ps-timeout.patch
-0095-pcie-qcom-drv-relink.patch
-0096-q6apm-no-probe-state-query.patch
-0097-msm-dpu-idle-release.patch
-0098-drm-panel-switch-mode.patch
-0099-msm-dpu-seamless-refresh.patch
-0100-msm-dpu-idle-release-race.patch
-0101-drm-panel-samsung-ana38407-refresh-rate-switching-an.patch
-0102-Input-stm_fts1ba90a-low-power-mode-with-the-display-.patch
-0103-arm64-dts-qcom-sm8550-samsung-gts9pwifi-the-touchscr.patch
+# 5. Qualcomm: USB and Wi-Fi fixes not in mainline yet
+0097-FROMLIST-usb-dwc3-qcom-Defer-VBUS-override-update-du.patch
+0098-FROMLIST-usb-dwc3-qcom-Restore-UTMI-PIPE-clock-on-re.patch
+0099-FROMLIST-usb-dwc3-qcom-Use-the-UTMI-clock-as-PIPE-cl.patch
+0100-FROMLIST-wifi-ath11k-halt-the-radio-when-WoW-resume-.patch
 #
-# 6. Ours, after the port update
-0104-usb-dwc3-qcom-do-not-look-for-the-USB-2-speed-withou.patch
-0105-phy-qcom-qmp-combo-do-not-disable-the-pipe-clock-twi.patch
-0106-phy-qcom-qmp-combo-do-not-power-on-the-USB3-PHY-in-D.patch
-0107-phy-qcom-qmp-combo-keep-a-mode-the-Type-C-mux-asked-.patch
-0108-usb-typec-sm5714_usbpd-resync-TCPM-when-it-toggles-w.patch
-0109-usb-dwc3-qcom-suspend-the-glue-again-when-the-core-f.patch
-0110-arm64-dts-qcom-sm8550-samsung-gts9pwifi-drop-the-uH-.patch
-0111-arm64-dts-qcom-sm8550-samsung-gts9pwifi-return-unuse.patch
-0112-drm-panel-samsung-ana38407-keep-a-visible-lowest-bri.patch
-0113-arm64-dts-qcom-sm8550-samsung-gts9pwifi-return-the-r.patch
+# 6. The Iris video decoder: mainline, the linux-media list, one of ours
+0101-UPSTREAM-media-iris-Retain-firmware-confirmed-video_.patch
+0102-FROMLIST-media-iris-Skip-redundant-decoder-input-con.patch
+0103-FROMLIST-media-iris-Skip-redundant-HFI_PROP_TIER-upd.patch
+0104-FROMLIST-media-iris-Use-firmware-reported-count-for-.patch
+0105-UPSTREAM-media-qcom-iris-release-OPP-constraints-on-.patch
+0106-UPSTREAM-media-qcom-iris-fix-PAS-ID-passed-to-set_re.patch
+0107-UPSTREAM-Revert-media-iris-reject-open-when-the-sess.patch
+0108-UPSTREAM-media-iris-Fix-runtime-PM-reference-imbalan.patch
+0109-FROMLIST-media-iris-defer-Gen1-decoder-capture-set-u.patch
+0110-FROMLIST-media-iris-defer-Gen2-decoder-capture-set-u.patch
+0111-FROMLIST-media-iris-keep-returned-Gen2-DPBs-until-th.patch
+0112-FROMLIST-media-iris-don-t-free-the-m2m-context-while.patch
+0113-FROMLIST-media-iris-don-t-send-commands-for-sessions.patch
+0114-FROMLIST-media-iris-don-t-wait-for-the-interrupt-thr.patch
+0115-FROMLIST-media-iris-recover-from-a-watchdog-interrup.patch
+0116-FROMLIST-media-iris-restart-firmware-that-stops-answ.patch
+0117-FROMLIST-media-iris-flush-the-Gen1-decoder-before-st.patch
+0118-FROMLIST-media-iris-send-a-single-CONTINUE-when-resu.patch
+0119-FROMLIST-media-iris-requeue-the-DPBs-when-V4L2_DEC_C.patch
+0120-FROMLIST-media-iris-keep-the-DPBs-over-a-resolution-.patch
+0121-FROMLIST-media-iris-refuse-decoder-and-encoder-comma.patch
+0122-FROMLIST-media-iris-free-the-DPBs-the-Gen1-firmware-.patch
+0123-FROMLIST-media-iris-fail-the-queues-on-content-the-d.patch
+0124-FROMLIST-media-iris-don-t-complete-buffers-queued-be.patch
+0125-FROMLIST-media-iris-don-t-signal-end-of-stream-on-a-.patch
+0126-FROMLIST-media-iris-don-t-return-a-LAST-buffer-while.patch
+0127-FROMLIST-media-iris-hold-back-a-Gen2-resolution-chan.patch
+0128-FROMLIST-media-iris-return-empty-Gen2-capture-buffer.patch
+0129-FROMLIST-media-iris-return-dropped-Gen1-capture-buff.patch
+0130-FROMLIST-media-iris-allow-level-5.0-H.264-and-HEVC-s.patch
+0131-FROMLIST-media-iris-release-internal-buffers-before-.patch
+0132-FROMLIST-media-iris-don-t-reprogram-codec-power-coll.patch
+0133-FROMLIST-media-iris-ignore-Gen1-flush-returns-that-c.patch
+0134-FROMLIST-media-iris-decode-streams-down-to-96x96-on-.patch
+0135-media-iris-queue-the-input-internal-buffers-once-whe.patch
 #
-# 7. Ours: the fingerprint mode's darkening in the kernel (panel fod_dim)
-0114-drm-msm-dpu-a-constant-colour-as-a-blend-stage-of-th.patch
-0115-drm-panel-a-panel-command-and-a-darkened-picture-in-.patch
-0116-drm-msm-dpu-darken-the-picture-in-step-with-a-panel-.patch
-0117-drm-panel-samsung-ana38407-leave-the-fingerprint-mod.patch
-0118-drm-panel-samsung-ana38407-darken-the-picture-in-the.patch
-0119-arm64-dts-qcom-sm8550-samsung-gts9pwifi-where-the-fi.patch
+# 7. Ours: the display pipeline and the panel
+0136-drm-msm-dpu-clean-the-pipeline-up-when-a-command-mod.patch
+0137-drm-msm-dpu-idle-release-keep-the-clock-other-displa.patch
+0138-drm-panel-samsung-ana38407-keep-a-visible-lowest-bri.patch
 #
-# 8. Ours: the bootloader's framebuffer memory back to the system
-0120-drm-msm-release-the-bootloader-s-framebuffer-after-t.patch
-0121-arm64-dts-qcom-sm8550-samsung-gts9pwifi-return-the-s.patch
+# 8. Ours: the fingerprint mode, darkened in the kernel
+0139-drm-msm-dpu-a-constant-colour-as-a-blend-stage-of-th.patch
+0140-drm-panel-a-panel-command-and-a-darkened-picture-in-.patch
+0141-drm-msm-dpu-darken-the-picture-in-step-with-a-panel-.patch
+0142-drm-msm-dpu-dither-the-8-bpc-output-while-the-pictur.patch
+0143-drm-panel-samsung-ana38407-leave-the-fingerprint-mod.patch
+0144-drm-panel-samsung-ana38407-darken-the-picture-in-the.patch
 #
-# 9. Ours: fod_dim after the first reads on the tablet
-0122-drm-panel-samsung-ana38407-fod_dim-the-commands-in-S.patch
-0123-drm-panel-samsung-ana38407-fod_dim-let-the-panel-set.patch
+# 9. Ours: the bootloader's picture until Linux takes over
+0145-drm-msm-release-the-bootloader-s-framebuffer-after-t.patch
+0146-drm-msm-carry-the-bootloader-s-picture-over-to-the-c.patch
+0147-drm-msm-drm-panel-samsung-ana38407-display-on-with-t.patch
+0148-drm-msm-drm-panel-samsung-ana38407-take-over-a-panel.patch
+0149-clk-qcom-dispcc-sm8550-don-t-park-the-display-clocks.patch
+0150-iommu-arm-smmu-qcom-arm64-dts-sm8550-samsung-gts9pwi.patch
 #
-# 10. Ours: fod_dim: the darkened picture without stripes, and at its luminance
-0124-drm-msm-dpu-dither-the-8-bpc-output-while-the-pictur.patch
-0125-drm-panel-samsung-ana38407-fod_dim-the-AMSA24VU05-s-.patch
+# 10. Ours: refresh rate, idle and frame pacing
+0151-drm-msm-dpu-idle-release-wait-until-the-picture-is-s.patch
+0152-drm-panel-samsung-ana38407-the-60-Hz-drive-at-every-.patch
+0153-drm-msm-dpu-signal-a-command-mode-flip-at-the-panel-.patch
+0154-drm-msm-run-nonblocking-commits-on-a-real-time-threa.patch
 #
-# 11. Ours: fod_dim: this panel's own curve, fitted on the tablet, and a round light
-0126-drm-panel-samsung-ana38407-fod_dim-a-table-for-the-A.patch
-0127-drm-panel-drm_panel_dim_sync-leave-a-disc-bright.patch
-0128-drm-msm-dpu-drm_panel_dim_sync-leave-a-disc-bright.patch
-0129-drm-panel-samsung-ana38407-fod_dim-a-round-light.patch
+# 11. Ours: DisplayPort, USB-C and USB
+0155-drm-msm-dp-stop-the-link-for-system-sleep.patch
+0156-usb-typec-sm5714_usbpd-put-SinkTxOK-on-the-wire.patch
+0157-usb-typec-sm5714_usbpd-resync-TCPM-when-it-toggles-w.patch
+0158-usb-dwc3-qcom-do-not-look-for-the-USB-2-speed-withou.patch
+0159-phy-qcom-qmp-combo-do-not-disable-the-pipe-clock-twi.patch
+0160-phy-qcom-qmp-combo-do-not-power-on-the-USB3-PHY-in-D.patch
+0161-phy-qcom-qmp-combo-keep-a-mode-the-Type-C-mux-asked-.patch
+0162-usb-dwc3-qcom-suspend-the-glue-again-when-the-core-f.patch
+0163-arm64-dts-qcom-sm8550-samsung-gts9pwifi-switch-the-U.patch
+0164-phy-qcom-qmp-combo-apply-a-delayed-mode-change-when-.patch
+0165-usb-typec-ps5169-put-the-redriver-in-its-safe-state-.patch
+0166-usb-dwc3-qcom-restart-the-gadget-after-a-PIPE-clock-.patch
 #
-# 12. Ours: the Bluetooth UART loses its interrupt in some suspends
-0130-serial-qcom-geni-handle-interrupts-until-shutdown-wh.patch
+# 12. Ours: Wi-Fi link and PCIe in sleep
+0167-PCI-qcom-let-the-SM8550-link-go-to-D3cold-in-system-.patch
+0168-net-qrtr-mhi-nothing-to-prepare-while-the-controller.patch
+0169-PCI-qcom-DRV-leave-the-pipe-clock-mux-alone-at-the-h.patch
+0170-PCI-qcom-DRV-unmask-the-L1-substate-timeout-for-the-.patch
 #
-# 13. Ours: the bootloader's picture stays until the boot splash
-0131-drm-msm-carry-the-bootloader-s-picture-over-to-the-c.patch
-0132-drm-msm-drm-panel-samsung-ana38407-display-on-with-t.patch
-0133-drm-msm-drm-panel-samsung-ana38407-take-over-a-panel.patch
-# 14. Ours: Wi-Fi switched off in sleep, as a choice
-0134-PCI-qcom-let-the-SM8550-link-go-to-D3cold-in-system-.patch
-# 15. Ours: no noise between the bootloader's picture and Linux
-0135-iommu-arm-smmu-qcom-arm64-dts-sm8550-samsung-gts9pwi.patch
-0136-clk-qcom-dispcc-sm8550-don-t-park-the-display-clocks.patch
-# 16. Ours: USB after a monitor
-0137-arm64-dts-qcom-sm8550-samsung-gts9pwifi-switch-the-U.patch
-0138-phy-qcom-qmp-combo-apply-a-delayed-mode-change-when-.patch
-0139-drm-msm-dp-stop-the-link-for-system-sleep.patch
-0140-arm64-dts-qcom-sm8550-samsung-gts9pwifi-accept-a-mon.patch
-0141-drm-msm-dpu-idle-release-keep-the-clock-other-displa.patch
-0142-usb-typec-ps5169-put-the-redriver-in-its-safe-state-.patch
-0143-usb-dwc3-qcom-restart-the-gadget-after-a-PIPE-clock-.patch
-0144-ASoC-qcom-q6apm-stop-the-graphs-for-system-sleep.patch
-0145-ASoC-qcom-sc8280xp-suspend-the-card-for-system-sleep.patch
-0146-net-qrtr-mhi-nothing-to-prepare-while-the-controller.patch
-0147-power-supply-sm5714_battery-record-the-gauge-around-.patch
-0148-PCI-qcom-DRV-leave-the-pipe-clock-mux-alone-at-the-h.patch
-0149-PCI-qcom-DRV-unmask-the-L1-substate-timeout-for-the-.patch
-0150-arm64-dts-qcom-sm8550-samsung-gts9pwifi-enable-the-v.patch
-0151-soc-qcom-apr-deliver-GPR-responses-while-the-service.patch
-0152-ASoC-qcom-q6apm-wait-for-the-DSP-s-framework-at-prob.patch
-0153-ASoC-qcom-q6dsp-lpass-clocks-keep-the-clocks-over-a-.patch
-0154-pinctrl-qcom-lpass-lpi-write-the-pins-again-after-a-.patch
-0155-ASoC-codecs-lpass-va-macro-ask-for-the-filter-s-cut-.patch
-0156-ASoC-wm_adsp-give-the-firmware-s-controls-to-a-new-c.patch
-0157-ASoC-qcom-sc8280xp-set-the-headset-jack-up-again-for.patch
-0158-Input-samsung_wacom_w90xx-reset-a-controller-that-ha.patch
-0159-power-supply-sm5714_battery-a-charge-voltage-that-ca.patch
-0160-watchdog-gunyah-let-a-board-name-the-watchdog-gts9pw.patch
-# 17. The Iris video decoder: fixes from mainline after v7.4 (UPSTREAM) and from the
-# linux-media list (FROMLIST); each patch names its origin
-0161-UPSTREAM-media-iris-Retain-firmware-confirmed-video_.patch
-0162-FROMLIST-media-iris-Skip-redundant-decoder-input-con.patch
-0163-FROMLIST-media-iris-Skip-redundant-HFI_PROP_TIER-upd.patch
-0164-FROMLIST-media-iris-Use-firmware-reported-count-for-.patch
-0165-UPSTREAM-media-qcom-iris-release-OPP-constraints-on-.patch
-0166-UPSTREAM-media-qcom-iris-fix-PAS-ID-passed-to-set_re.patch
-0167-UPSTREAM-Revert-media-iris-reject-open-when-the-sess.patch
-0168-UPSTREAM-media-iris-Fix-runtime-PM-reference-imbalan.patch
-0169-FROMLIST-media-iris-defer-Gen1-decoder-capture-set-u.patch
-0170-FROMLIST-media-iris-defer-Gen2-decoder-capture-set-u.patch
-0171-FROMLIST-media-iris-keep-returned-Gen2-DPBs-until-th.patch
-0172-FROMLIST-media-iris-don-t-free-the-m2m-context-while.patch
-0173-FROMLIST-media-iris-don-t-send-commands-for-sessions.patch
-0174-FROMLIST-media-iris-don-t-wait-for-the-interrupt-thr.patch
-0175-FROMLIST-media-iris-recover-from-a-watchdog-interrup.patch
-0176-FROMLIST-media-iris-restart-firmware-that-stops-answ.patch
-0177-FROMLIST-media-iris-flush-the-Gen1-decoder-before-st.patch
-0178-FROMLIST-media-iris-send-a-single-CONTINUE-when-resu.patch
-0179-FROMLIST-media-iris-requeue-the-DPBs-when-V4L2_DEC_C.patch
-0180-FROMLIST-media-iris-keep-the-DPBs-over-a-resolution-.patch
-0181-FROMLIST-media-iris-refuse-decoder-and-encoder-comma.patch
-0182-FROMLIST-media-iris-free-the-DPBs-the-Gen1-firmware-.patch
-0183-FROMLIST-media-iris-fail-the-queues-on-content-the-d.patch
-0184-FROMLIST-media-iris-don-t-complete-buffers-queued-be.patch
-0185-FROMLIST-media-iris-don-t-signal-end-of-stream-on-a-.patch
-0186-FROMLIST-media-iris-don-t-return-a-LAST-buffer-while.patch
-0187-FROMLIST-media-iris-hold-back-a-Gen2-resolution-chan.patch
-0188-FROMLIST-media-iris-return-empty-Gen2-capture-buffer.patch
-0189-FROMLIST-media-iris-return-dropped-Gen1-capture-buff.patch
-0190-FROMLIST-media-iris-allow-level-5.0-H.264-and-HEVC-s.patch
-0191-FROMLIST-media-iris-release-internal-buffers-before-.patch
-0192-FROMLIST-media-iris-don-t-reprogram-codec-power-coll.patch
-0193-FROMLIST-media-iris-ignore-Gen1-flush-returns-that-c.patch
-0194-FROMLIST-media-iris-decode-streams-down-to-96x96-on-.patch
-# 18. Ours: a seek while a change of size is pending (GStreamer) ended the decoder session
-0195-media-iris-queue-the-input-internal-buffers-once-whe.patch
-# 19. Ours: the idle release of the display clock waits until the picture is still (not once per frame)
-0196-drm-msm-dpu-idle-release-wait-until-the-picture-is-s.patch
-# 20. Ours: the UFS inline crypto engine's core clock gets a rate (it stayed at 19.2 MHz and held the storage at 307 MB/s)
-0197-arm64-dts-qcom-sm8550-samsung-gts9pwifi-give-the-UFS.patch
-# 21. Ours: the crypto engine's node is disabled (its driver cannot be built; it kept interconnect providers from sync_state)
-0198-arm64-dts-qcom-sm8550-samsung-gts9pwifi-disable-the-.patch
-# 22. Ours: the inline crypto engine's clock follows the UFS controller's clock scaling (403 MHz at the top, 100 MHz otherwise)
-0199-scsi-ufs-qcom-scale-the-inline-crypto-engine-s-clock.patch
-# 23. Ours: scaling to the highest operating point returns the link's highest gear (HS-G5 on this tablet, where the table said HS-G4)
-0200-scsi-ufs-qcom-the-highest-operating-point-runs-the-l.patch
-# 24. Ours, off by default (msm.dpu_idle_pm): the display controller is runtime-suspended while a command-mode picture is still
-0201-drm-msm-dpu-suspend-the-DPU-while-a-command-mode-dis.patch
-# 25. Ours, off by default (msm.dsi_idle_link_off): the DSI link clocks and their PLL are off while the picture is still
-0202-drm-msm-dsi-gate-the-link-clocks-while-a-command-mod.patch
-# 26. Ours, off by default (msm.dsi_idle_ulps, with 25): the idle lanes go into ULPS
-0203-drm-msm-dsi-idle-lanes-into-ULPS.patch
-# 27. Ours, test switches, no change by default: the panel's 60 Hz drive below its brightness threshold, written as Samsung writes it, and read back
-0204-drm-panel-samsung-ana38407-switches-to-test-the-60-H.patch
-# 28. Ours, test files, no change by default: the 60 Hz drive's registers written and read by hand (an allowlist of registers)
-0205-drm-panel-samsung-ana38407-the-60-Hz-drive-s-registe.patch
-# 29. Ours: the panel's 60 Hz drive at every brightness, Samsung's gamma offsets for it not written (they tint the picture)
-0206-drm-panel-samsung-ana38407-the-60-Hz-drive-at-every-.patch
-# 30. Ours: the inline-encryption target shows a key taken from the kernel keyring as its reference, as dm-crypt does
-0207-dm-inlinecrypt-show-a-keyring-key-as-its-reference-n.patch
-# 31. Ours: a command mode flip is reported at the panel's refresh, not when the transfer is triggered (msm.cmd_flip_at_te, off by default)
-0208-drm-msm-dpu-signal-a-command-mode-flip-at-the-panel-.patch
-# 32. Ours: nonblocking commits on a real-time thread per display (msm.commit_thread, off by default)
-0209-drm-msm-run-nonblocking-commits-on-a-real-time-threa.patch
+# 13. Ours: Bluetooth port and sound
+0171-serial-qcom-geni-handle-interrupts-until-shutdown-wh.patch
+0172-ASoC-qcom-q6apm-stop-the-graphs-for-system-sleep.patch
+0173-ASoC-qcom-sc8280xp-suspend-the-card-for-system-sleep.patch
+0174-ASoC-qcom-q6apm-wait-for-the-DSP-s-framework-at-prob.patch
+0175-ASoC-qcom-q6dsp-lpass-clocks-keep-the-clocks-over-a-.patch
+0176-pinctrl-qcom-lpass-lpi-write-the-pins-again-after-a-.patch
+0177-ASoC-codecs-lpass-va-macro-ask-for-the-filter-s-cut-.patch
+0178-ASoC-wm_adsp-give-the-firmware-s-controls-to-a-new-c.patch
+0179-ASoC-qcom-sc8280xp-set-the-headset-jack-up-again-for.patch
+0180-ASoC-cs35l45-correct-two-reset-values-of-the-brownou.patch
+#
+# 14. Ours: storage and encryption
+0181-scsi-ufs-qcom-scale-the-inline-crypto-engine-s-clock.patch
+0182-scsi-ufs-qcom-the-highest-operating-point-runs-the-l.patch
+0183-dm-inlinecrypt-show-a-keyring-key-as-its-reference-n.patch
+#
+# 15. Ours: battery, pen and watchdog
+0184-power-supply-sm5714_battery-record-the-gauge-around-.patch
+0185-power-supply-sm5714_battery-a-charge-voltage-that-ca.patch
+0186-Input-samsung_wacom_w90xx-reset-a-controller-that-ha.patch
+0187-watchdog-gunyah-let-a-board-name-the-watchdog-gts9pw.patch
+#
+# 16. Ours: the device tree
+0188-arm64-dts-qcom-sm8550-samsung-gts9pwifi-return-unuse.patch
+0189-arm64-dts-qcom-sm8550-samsung-gts9pwifi-where-the-fi.patch
+0190-arm64-dts-qcom-sm8550-samsung-gts9pwifi-return-the-s.patch
+0191-arm64-dts-qcom-sm8550-samsung-gts9pwifi-enable-the-v.patch
+0192-arm64-dts-qcom-sm8550-samsung-gts9pwifi-give-the-UFS.patch
+0193-arm64-dts-qcom-sm8550-samsung-gts9pwifi-disable-the-.patch

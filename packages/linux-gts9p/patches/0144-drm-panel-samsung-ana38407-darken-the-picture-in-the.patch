@@ -1,0 +1,837 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/panel: samsung-ana38407: darken the picture in the kernel
+ for the fingerprint mode
+
+The fingerprint mode raises the whole panel to a high brightness.  To keep
+the picture as it was, user space laid a dark layer of its compositor over
+everything but the reader.  A compositor frame and the panel's command
+cannot be made to meet from there: every read began and ended with a
+flash, ten times as bright as the picture at a low level.
+
+With the module parameter fod_dim, fod_mode asks the display driver for
+the darkening instead (drm_panel_dim_sync): black over everything but
+the reader, in the frame at whose start the panel takes the brightness
+command.  The timing is the one of Samsung's driver for this panel
+(sde_connector_pre_kickoff, ss_brightness_dcs and ss_pre_brightness of
+GTS9P_ANA38407_AMSA24VU05): with no frame on its way, two vertical syncs
+and a time after the second, 600 us at 120 Hz and more at the lower rates,
+then the brightness command, then the frame.  The commands and their order
+are the same as without fod_dim.  On the way out the panel gets 35 ms to
+settle at the normal level before it is told to fade later changes again;
+without them it came down gradually, with the darkening already gone.
+
+How much is let through comes from a table per panel.  The AMSA46AS02's is
+computed for 634 cd/m2.  The AMSA24VU05 gives 557 cd/m2 for the same level,
+and a computed table was still too bright at high levels: its table is a
+power of the level through two points found by eye on one tablet, not
+Samsung's data.  fod_dim_gain scales it.  The reader's rectangle comes from
+the device tree (samsung,fod-rect), grown by fod_dim_margin.
+
+Samsung's light is round, so ask for a disc as wide as the reader's larger
+side.  fod_dim_round=0 goes back to the rectangle, also at run time.
+
+New attributes of the backlight device:
+  fod_kernel_dim  1: fod_mode darkens, user space must not
+  fod_dim_rect    what stays bright, "x y width height"
+  fod_dim_alpha   the alpha, of 255, at the current level
+  fod_dim_round   1: the corners are darkened here as well
+  fod_dim_stats   changes, late ones, and the last one's timing
+
+The 15 s watchdog, and a panel that is switched off, take the darkening
+away with the mode.  The watchdog is no longer cancelled synchronously
+when the panel goes off: that runs with the CRTC locked, which the
+watchdog now may wait for.
+
+Off by default: fod_mode then works exactly as before, as it does when
+the display driver cannot do this or the device tree has no rectangle.
+---
+ .../gpu/drm/panel/panel-samsung-ana38407.c    | 607 +++++++++++++++++-
+ 1 file changed, 591 insertions(+), 16 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index ca3749b1059b5a444b0f9938c9aa3e7d1f0e20ac..979bb31cdc14e8d4fc22495195b589c6ef70b525 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -23,6 +23,7 @@
+ #include <linux/delay.h>
+ #include <linux/firmware.h>
+ #include <linux/gpio/consumer.h>
++#include <linux/ktime.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+@@ -34,6 +35,7 @@
+ #include <drm/drm_mipi_dsi.h>
+ #include <drm/drm_modes.h>
+ #include <drm/drm_panel.h>
++#include <drm/drm_rect.h>
+ 
+ /*
+  * DCS 0x51 carries 11 significant bits on this DDIC, not 12: Samsung's own
+@@ -45,10 +47,22 @@
+ /* One UI enrollment reports HBM platform level 385. Samsung's HBM table
+  * maps that to WRDISBV 1623 (634 cd/m2), not 2047 (900 cd/m2). Normal mode
+  * also uses 2047, but with a different luminance table (420 cd/m2).
++ *
++ * That is the table of the AMSA46AS02.  The AMSA24VU05's own
++ * (HBM_CANDELA_MAP of GTS9P_ANA38407_AMSA24VU05) has level 385 at WRDISBV
++ * 1975 for 634 cd/m2, and gives 557 cd/m2 for the 1623 sent here: see
++ * amsa24vu05_fod_dim_pass.
+  */
+ #define ANA38407_FOD_BRIGHTNESS		1623
+ #define ANA38407_FOD_WATCHDOG_MS	15000
+ #define ANA38407_FOD_SETTLE_MS		35
++/*
++ * Luminance at ANA38407_MAX_BRIGHTNESS (both panels' NORMAL_CANDELA_MAP) and
++ * the one in the fingerprint mode that amsa46as02_fod_dim_pass is made for,
++ * cd/m2.
++ */
++#define ANA38407_NORMAL_PEAK_NITS	420
++#define ANA38407_FOD_NITS		634
+ 
+ /*
+  * DCS 0x53 in the normal mode, from BRIGHTNESS_DIMMING_SETTING in Samsung's
+@@ -75,6 +89,91 @@
+  * the panel for a fix that does not work at this level.
+  */
+ 
++/* one entry per 8 levels, and one more to interpolate to */
++#define ANA38407_FOD_DIM_PASS_NUM	257
++
++/*
++ * What fod_dim has to let through, of 255, for the level / 8: the
++ * picture should keep the luminance it has at the level, taken as
++ * level / 2047 x ANA38407_NORMAL_PEAK_NITS, while the panel is at
++ * ANA38407_FOD_NITS.  The mixer blends encoded values as a compositor does,
++ * so with a gamma of 2.2:
++ *
++ *	round(255 x (level x 420 / (2047 x 634)) ^ (1 / 2.2))
++ *
++ * Samsung's NORMAL_CANDELA_MAP is that straight line to within 4 %: above
++ * it by 2 to 4 % from level 150 to 1000, on it at both ends.
++ */
++static const u8 amsa46as02_fod_dim_pass[ANA38407_FOD_DIM_PASS_NUM] = {
++	  0,  17,  23,  28,  32,  35,  38,  41,  44,  46,  48,  51,
++	 53,  55,  56,  58,  60,  62,  63,  65,  66,  68,  69,  71,
++	 72,  73,  75,  76,  77,  79,  80,  81,  82,  83,  84,  86,
++	 87,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,
++	 99, 100, 101, 102, 102, 103, 104, 105, 106, 107, 108, 109,
++	109, 110, 111, 112, 113, 113, 114, 115, 116, 117, 117, 118,
++	119, 120, 120, 121, 122, 123, 123, 124, 125, 125, 126, 127,
++	127, 128, 129, 130, 130, 131, 132, 132, 133, 133, 134, 135,
++	135, 136, 137, 137, 138, 139, 139, 140, 140, 141, 142, 142,
++	143, 143, 144, 145, 145, 146, 146, 147, 148, 148, 149, 149,
++	150, 150, 151, 152, 152, 153, 153, 154, 154, 155, 155, 156,
++	157, 157, 158, 158, 159, 159, 160, 160, 161, 161, 162, 162,
++	163, 163, 164, 164, 165, 165, 166, 166, 167, 167, 168, 168,
++	169, 169, 170, 170, 171, 171, 172, 172, 173, 173, 174, 174,
++	175, 175, 176, 176, 177, 177, 177, 178, 178, 179, 179, 180,
++	180, 181, 181, 182, 182, 182, 183, 183, 184, 184, 185, 185,
++	186, 186, 186, 187, 187, 188, 188, 189, 189, 189, 190, 190,
++	191, 191, 192, 192, 192, 193, 193, 194, 194, 195, 195, 195,
++	196, 196, 197, 197, 197, 198, 198, 199, 199, 199, 200, 200,
++	201, 201, 201, 202, 202, 203, 203, 203, 204, 204, 205, 205,
++	205, 206, 206, 207, 207, 207, 208, 208, 208, 209, 209, 210,
++	210, 210, 211, 211, 212,
++};
++
++/*
++ * The same for the AMSA24VU05, fitted by eye on one tablet.  This is not
++ * Samsung's data and not a measurement.  Computed as above for the 557 cd/m2
++ * of this panel's HBM_CANDELA_MAP the picture still got brighter while the
++ * reader was lit, more so at a high level.  With fod_dim_gain the owner of
++ * the tablet found the strengths between which the picture does not change:
++ *
++ *	level 308	a little brighter at 89, a little darker at 87
++ *	level 1085	a little brighter at 154, good at 153
++ *
++ * of 255 let through.  A power of the level through 88 and 153:
++ *
++ *	round(88 x (level / 308) ^ 0.4392)
++ *
++ * which is what a gamma of 2.28 and about 710 cd/m2 in the fingerprint mode
++ * would give.  Only the levels between the two points are backed by them.
++ * Below, the fit is within 1 of the computed value at the lowest level the
++ * desktop uses (12); at 2047 it lets 202 through where that was 225.  The
++ * first entry is for level 1, not 0: the picture is never all black.
++ */
++static const u8 amsa24vu05_fod_dim_pass[ANA38407_FOD_DIM_PASS_NUM] = {
++	  7,  18,  24,  29,  33,  36,  39,  42,  44,  46,  49,  51,
++	 53,  55,  56,  58,  60,  61,  63,  65,  66,  67,  69,  70,
++	 72,  73,  74,  75,  77,  78,  79,  80,  81,  82,  83,  84,
++	 85,  86,  87,  89,  89,  90,  91,  92,  93,  94,  95,  96,
++	 97,  98,  99, 100, 100, 101, 102, 103, 104, 105, 105, 106,
++	107, 108, 108, 109, 110, 111, 112, 112, 113, 114, 114, 115,
++	116, 117, 117, 118, 119, 119, 120, 121, 121, 122, 123, 123,
++	124, 125, 125, 126, 127, 127, 128, 128, 129, 130, 130, 131,
++	131, 132, 133, 133, 134, 134, 135, 136, 136, 137, 137, 138,
++	138, 139, 140, 140, 141, 141, 142, 142, 143, 143, 144, 144,
++	145, 146, 146, 147, 147, 148, 148, 149, 149, 150, 150, 151,
++	151, 152, 152, 153, 153, 154, 154, 155, 155, 156, 156, 157,
++	157, 158, 158, 159, 159, 159, 160, 160, 161, 161, 162, 162,
++	163, 163, 164, 164, 165, 165, 165, 166, 166, 167, 167, 168,
++	168, 169, 169, 169, 170, 170, 171, 171, 172, 172, 172, 173,
++	173, 174, 174, 175, 175, 175, 176, 176, 177, 177, 177, 178,
++	178, 179, 179, 179, 180, 180, 181, 181, 181, 182, 182, 183,
++	183, 183, 184, 184, 185, 185, 185, 186, 186, 187, 187, 187,
++	188, 188, 188, 189, 189, 190, 190, 190, 191, 191, 191, 192,
++	192, 193, 193, 193, 194, 194, 194, 195, 195, 196, 196, 196,
++	197, 197, 197, 198, 198, 198, 199, 199, 199, 200, 200, 200,
++	201, 201, 202, 202, 202,
++};
++
+ /* Per-panel data: everything else in this driver is shared by both panels. */
+ struct ana38407_desc {
+ 	const struct drm_display_mode *modes;
+@@ -91,6 +190,8 @@ struct ana38407_desc {
+ 	u8 expected_id[3];
+ 	/* modes[0] also at the panel's lower refresh rates (ana38407_refresh) */
+ 	bool phs_rates;
++	/* fod_dim: what to let through, ANA38407_FOD_DIM_PASS_NUM entries */
++	const u8 *fod_dim_pass;
+ };
+ 
+ struct ana38407 {
+@@ -108,6 +209,23 @@ struct ana38407 {
+ 	bool enabled;
+ 	bool fod_mode;
+ 	bool fod_circle;
++	/* One change of the fingerprint mode at a time; taken before @lock. */
++	struct mutex fod_lock;
++	/* the fingerprint mode was entered with the picture darkened (fod_dim) */
++	bool fod_dimmed;
++	/* the reader on the panel, in the pixels of its mode (samsung,fod-rect) */
++	struct drm_rect fod_rect;
++	bool fod_rect_valid;
++	/* the last darkening should have left a disc and left the rectangle */
++	bool fod_disc_failed;
++	/* the last change with fod_dim: see fod_dim_stats */
++	ktime_t fod_sync_vsync;
++	ktime_t fod_sync_sent;
++	int fod_sync_wait;
++	unsigned int fod_syncs;
++	unsigned int fod_syncs_late;
++	s64 fod_sync_cmd_us;
++	s64 fod_sync_start_us;
+ 	/* panel refresh in Hz (see ana38407_refresh) */
+ 	unsigned int refresh;
+ 	/* the DDIC is in its 60 Hz drive ("NS"): brightness needs GLUT rows */
+@@ -275,9 +393,11 @@ static const struct {
+ 	unsigned int hz;
+ 	u8 phs_skip;	/* DD in the 120 Hz drive */
+ 	s8 ns_skip;	/* DD in the 60 Hz drive, -1: PHS only */
++	/* fingerprint brightness command: time after the vertical sync, us */
++	unsigned int fod_te_us;
+ } ana38407_refresh[] = {
+-	{ 120, 0x00, -1 }, { 60, 0x01, 0x00 }, { 30, 0x03, 0x01 },
+-	{ 24, 0x04, -1 }, { 10, 0x0b, -1 },
++	{ 120, 0x00, -1, 600 }, { 60, 0x01, 0x00, 9000 }, { 30, 0x03, 0x01, 25200 },
++	{ 24, 0x04, -1, 33600 }, { 10, 0x0b, -1, 93400 },
+ };
+ 
+ /*
+@@ -513,10 +633,14 @@ static int ana38407_fod_cleanup_locked(struct ana38407 *ctx)
+ 			ret = tmp;
+ 		ctx->fod_mode = false;
+ 	}
++	/* the display driver drops its darkening when the panel goes off */
++	ctx->fod_dimmed = false;
+ 
+ 	return ret;
+ }
+ 
++static int ana38407_fod_set(struct ana38407 *ctx, bool enable);
++
+ static void ana38407_fod_watchdog_work(struct work_struct *work)
+ {
+ 	struct ana38407 *ctx = container_of(to_delayed_work(work),
+@@ -524,14 +648,22 @@ static void ana38407_fod_watchdog_work(struct work_struct *work)
+ 						  fod_watchdog);
+ 	int ret = 0;
+ 
++	mutex_lock(&ctx->fod_lock);
+ 	mutex_lock(&ctx->lock);
+-	if (ctx->prepared && ctx->enabled) {
++	if (ctx->prepared && ctx->enabled && ctx->fod_dimmed) {
++		/* with the darkening, as fod_mode 0 does */
++		mutex_unlock(&ctx->lock);
++		ret = ana38407_fod_set(ctx, false);
++		mutex_lock(&ctx->lock);
++	} else if (ctx->prepared && ctx->enabled) {
+ 		ret = ana38407_fod_cleanup_locked(ctx);
+ 	} else {
+ 		ctx->fod_circle = false;
+ 		ctx->fod_mode = false;
++		ctx->fod_dimmed = false;
+ 	}
+ 	mutex_unlock(&ctx->lock);
++	mutex_unlock(&ctx->fod_lock);
+ 
+ 	if (ret)
+ 		dev_warn(&ctx->dsi->dev,
+@@ -751,7 +883,12 @@ static int ana38407_disable(struct drm_panel *panel)
+ 
+ out_unlock:
+ 	mutex_unlock(&ctx->lock);
+-	cancel_delayed_work_sync(&ctx->fod_watchdog);
++	/*
++	 * Not the _sync variant: this runs with the CRTC locked, which the
++	 * watchdog waits for when it takes a darkening away (fod_dim).  It
++	 * finds the panel off then and has nothing left to do.
++	 */
++	cancel_delayed_work(&ctx->fod_watchdog);
+ 
+ 	return ret ?: cleanup_ret;
+ }
+@@ -823,7 +960,12 @@ static int ana38407_unprepare(struct drm_panel *panel)
+ 
+ out_unlock:
+ 	mutex_unlock(&ctx->lock);
+-	cancel_delayed_work_sync(&ctx->fod_watchdog);
++	/*
++	 * Not the _sync variant: this runs with the CRTC locked, which the
++	 * watchdog waits for when it takes a darkening away (fod_dim).  It
++	 * finds the panel off then and has nothing left to do.
++	 */
++	cancel_delayed_work(&ctx->fod_watchdog);
+ 
+ 	return ret ?: cleanup_ret;
+ }
+@@ -882,6 +1024,7 @@ static const struct ana38407_desc amsa46as02_desc = {
+ 	.pic_height = 1848,
+ 	.slice_width = 1480,
+ 	.slice_height = 77,
++	.fod_dim_pass = amsa46as02_fod_dim_pass,
+ 	.tsp_sync_b9_0e = true,
+ 	/* Revision D, as read back by the bootloader (lcd_id=0x800004). */
+ 	.expected_id = { 0x80, 0x00, 0x04 },
+@@ -899,6 +1042,7 @@ static const struct ana38407_desc amsa24vu05_desc = {
+ 	.slice_height = 73,
+ 	.tsp_sync_b9_0e = false,
+ 	.phs_rates = true,
++	.fod_dim_pass = amsa24vu05_fod_dim_pass,
+ 	/*
+ 	 * Revision E on the owner's X810 (XBL: lcd_id 0x800005).  The panel
+ 	 * data's "REVISION DtoZ" branches are the ones this driver sends.
+@@ -1036,7 +1180,7 @@ static struct ana38407 *ana38407_from_bl_dev(struct device *dev)
+ 
+ static void ana38407_update_fod_watchdog_locked(struct ana38407 *ctx)
+ {
+-	if (ctx->fod_mode || ctx->fod_circle)
++	if (ctx->fod_mode || ctx->fod_circle || ctx->fod_dimmed)
+ 		mod_delayed_work(system_wq, &ctx->fod_watchdog,
+ 				 msecs_to_jiffies(ANA38407_FOD_WATCHDOG_MS));
+ 	else
+@@ -1056,17 +1200,312 @@ static ssize_t fod_mode_show(struct device *dev,
+ 	return sysfs_emit(buf, "%u\n", enabled);
+ }
+ 
+-static ssize_t fod_mode_store(struct device *dev,
+-			      struct device_attribute *attr,
+-			      const char *buf, size_t count)
++/*
++ * fod_dim: the darkening in the kernel.
++ *
++ * The fingerprint mode raises the whole panel to ANA38407_FOD_NITS.  To keep
++ * the picture as it was, everything but the reader is darkened by as much.
++ * User space did that with a layer of its compositor and could not make it
++ * meet the panel's command: a frame of difference is a flash, ten times as
++ * bright as the picture at a low level.  With fod_dim the display driver
++ * lays the black over the picture (drm_panel_dim_sync) in the frame at whose
++ * start the panel takes the command.
++ *
++ * The timing is Samsung's for this panel (sde_connector_pre_kickoff,
++ * ss_brightness_dcs, ss_pre_brightness of GTS9P_ANA38407_AMSA24VU05): with
++ * no frame on its way, wait for two vertical syncs and a time after the
++ * second, send the brightness command, then start the frame.  The panel takes
++ * the command with its next frame, and that is the one the host sends at the
++ * next TE.  The time is 600 us at 120 Hz, just after the TE pulse of 544 us,
++ * and that much later at the lower rates that the command falls into the
++ * panel's last 120 Hz period before the TE.
++ *
++ * Off by default; fod_mode works as before then, and also when the display
++ * driver cannot do it or the device tree does not say where the reader is.
++ */
++static bool fod_dim;
++module_param(fod_dim, bool, 0644);
++MODULE_PARM_DESC(fod_dim, "Fingerprint mode: darken the picture in the kernel, in the frame of the panel's high brightness (default: off)");
++
++static unsigned int fod_dim_gain = 100;
++module_param(fod_dim_gain, uint, 0644);
++MODULE_PARM_DESC(fod_dim_gain, "fod_dim: strength of the darkening, percent of the computed one");
++
++static unsigned int fod_dim_margin = 2;
++module_param(fod_dim_margin, uint, 0644);
++MODULE_PARM_DESC(fod_dim_margin, "fod_dim: pixels left bright around the reader's rectangle");
++
++static bool fod_dim_round = true;
++module_param(fod_dim_round, bool, 0644);
++MODULE_PARM_DESC(fod_dim_round, "fod_dim: leave a disc bright, not the reader's rectangle (default: on; needs a margin of 1 or more)");
++
++static int fod_dim_te_us = -1;
++module_param(fod_dim_te_us, int, 0644);
++MODULE_PARM_DESC(fod_dim_te_us, "fod_dim: microseconds from the vertical sync to the brightness command (-1: Samsung's for the refresh rate)");
++
++static unsigned int fod_dim_vsyncs = 2;
++module_param(fod_dim_vsyncs, uint, 0644);
++MODULE_PARM_DESC(fod_dim_vsyncs, "fod_dim: vertical syncs to wait for before the brightness command");
++
++/* The alpha of the black over the picture at a level. */
++static u8 ana38407_fod_dim_alpha(struct ana38407 *ctx, u16 level)
+ {
+-	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
+-	bool enable;
++	const u8 *table = ctx->desc->fod_dim_pass;
++	unsigned int i, f, pass, alpha;
++
++	level = min_t(u16, level, ANA38407_MAX_BRIGHTNESS);
++	i = level >> 3;
++	f = level & 7;
++	pass = (table[i] * (8 - f) + table[i + 1] * f + 4) / 8;
++	alpha = (255 - pass) * min(READ_ONCE(fod_dim_gain), 1000u) / 100;
++
++	return min(alpha, 255u);
++}
++
++/* What stays bright: the reader with a margin. */
++static bool ana38407_fod_dim_keep(struct ana38407 *ctx, struct drm_rect *keep)
++{
++	const struct drm_display_mode *mode = &ctx->desc->modes[0];
++	struct drm_rect panel = DRM_RECT_INIT(0, 0, mode->hdisplay, mode->vdisplay);
++	int margin = min(READ_ONCE(fod_dim_margin), 512u);
++
++	if (!ctx->fod_rect_valid)
++		return false;
++
++	*keep = ctx->fod_rect;
++	keep->x1 -= margin;
++	keep->y1 -= margin;
++	keep->x2 += margin;
++	keep->y2 += margin;
++
++	return drm_rect_intersect(keep, &panel);
++}
++
++/*
++ * The diameter of the light in the middle of @keep, Samsung's round one: the
++ * reader's larger side.  0: all of @keep stays bright, because fod_dim_round
++ * is off, the disc and its smoothed edge do not fit or the display driver
++ * cannot do it.
++ */
++static unsigned int ana38407_fod_dim_disc(struct ana38407 *ctx,
++					  const struct drm_rect *keep)
++{
++	const struct drm_rect *reader = &ctx->fod_rect;
++	int disc = max(drm_rect_width(reader), drm_rect_height(reader));
++
++	if (!READ_ONCE(fod_dim_round) ||
++	    drm_rect_width(keep) <= disc || drm_rect_height(keep) <= disc ||
++	    /* cut off at the panel's edge: the middle is another */
++	    keep->x1 + keep->x2 != reader->x1 + reader->x2 ||
++	    keep->y1 + keep->y2 != reader->y1 + reader->y2 ||
++	    !drm_panel_can_dim_disc(&ctx->panel, keep))
++		return 0;
++
++	return disc;
++}
++
++static bool ana38407_fod_dim_available(struct ana38407 *ctx)
++{
++	return READ_ONCE(fod_dim) && ctx->fod_rect_valid &&
++	       drm_panel_can_dim_sync(&ctx->panel);
++}
++
++static unsigned int ana38407_fod_te_us(struct ana38407 *ctx)
++{
++	int us = READ_ONCE(fod_dim_te_us);
++	int i = ana38407_refresh_index(ctx->refresh);
++
++	if (us >= 0)
++		return min(us, 200000);
++	return i < 0 ? 600 : ana38407_refresh[i].fod_te_us;
++}
++
++/*
++ * &drm_panel_dim_req.send: the frame with the new darkening is ready, none
++ * is on its way.  First what is not tied to a time (the keys and the 60 Hz
++ * gamma offsets), then, at Samsung's time after a vertical sync, the
++ * commands that change the luminance, in the order of Samsung's
++ * BRIGHTNESS_DIMMING_SETTING and of ana38407_write_fod_locked(): the mode,
++ * the level, and FlatZ after them.
++ */
++static int ana38407_fod_sync_send(struct drm_panel *panel,
++				  struct drm_panel_dim_req *req)
++{
++	struct ana38407 *ctx = to_ana38407(panel);
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	bool enable = *(bool *)req->data;
++	unsigned long mode_flags;
++	ktime_t vsync = 0;
++	int wait_ret;
++
++	mutex_lock(&ctx->lock);
++	if (!ctx->prepared || !ctx->enabled) {
++		mutex_unlock(&ctx->lock);
++		return -EPIPE;
++	}
++
++	mode_flags = ctx->dsi->mode_flags;
++	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	if (ctx->ns)
++		ana38407_write_glut(ctx, &dsi_ctx,
++				    enable ? ana38407_glut_row(ctx, ANA38407_FOD_BRIGHTNESS, true)
++					   : ana38407_glut_row(ctx, ctx->user_brightness, false));
++
++	wait_ret = drm_panel_dim_wait(req, clamp(READ_ONCE(fod_dim_vsyncs), 1u, 8u),
++				      &vsync);
++	if (!wait_ret) {
++		s64 left = ana38407_fod_te_us(ctx) -
++			   ktime_us_delta(ktime_get(), vsync);
++
++		if (left > 0)
++			usleep_range(left, left + 50);
++	}
++
++	if (enable) {
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0xe0);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51,
++					     ANA38407_FOD_BRIGHTNESS >> 8,
++					     ANA38407_FOD_BRIGHTNESS & 0xff);
++	} else {
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, ANA38407_WRCTRLD_STEP);
++		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x51,
++						 ctx->user_brightness >> 8,
++						 ctx->user_brightness & 0xff);
++	}
++	ctx->fod_sync_sent = ktime_get();
++	ctx->fod_sync_vsync = vsync;
++	ctx->fod_sync_wait = wait_ret;
++	if (enable) {
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x0a, 0xe0);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe0, 0x3c, 0xfd, 0xff,
++					     0x15, 0x00, 0x00, 0x66, 0xcc,
++					     0x00, 0xff, 0x12);
++	}
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++	ctx->dsi->mode_flags = mode_flags;
++
++	if (!dsi_ctx.accum_err) {
++		ctx->fod_mode = enable;
++		ctx->fod_dimmed = enable;
++	}
++	mutex_unlock(&ctx->lock);
++
++	return dsi_ctx.accum_err;
++}
++
++/*
++ * Take the darkening away, without a command for the panel.  False: it may
++ * still be there (the commit was interrupted, say) and has to be tried again.
++ * A panel that is not scanned out to has none.
++ */
++static bool ana38407_fod_undim(struct ana38407 *ctx)
++{
++	struct drm_panel_dim_req req = { };
++	int ret = drm_panel_dim_sync(&ctx->panel, &req);
++
++	return !ret || ret == -ENODEV || ret == -EOPNOTSUPP;
++}
++
++/* Called with fod_lock, without lock. */
++static int ana38407_fod_sync(struct ana38407 *ctx, bool enable)
++{
++	struct drm_panel_dim_req req = {
++		.send = ana38407_fod_sync_send,
++		.data = &enable,
++	};
++	unsigned int frame_us;
++	bool undimmed = true;
+ 	int ret;
+ 
+-	ret = kstrtobool(buf, &enable);
+-	if (ret)
++	mutex_lock(&ctx->lock);
++	frame_us = USEC_PER_SEC / ctx->refresh;
++	if (enable && ana38407_fod_dim_keep(ctx, &req.keep)) {
++		req.alpha = ana38407_fod_dim_alpha(ctx, ctx->user_brightness);
++		req.disc = ana38407_fod_dim_disc(ctx, &req.keep);
++	}
++	mutex_unlock(&ctx->lock);
++
++	ret = drm_panel_dim_sync(&ctx->panel, &req);
++	if (!ret && req.alpha && req.disc)
++		WRITE_ONCE(ctx->fod_disc_failed, !req.round);
++
++	if (!ret && req.sent && !req.send_ret) {
++		/*
++		 * The frame has been started: let the panel show it.  On the
++		 * way out the panel also has to be at the normal level before
++		 * it is told to fade again, or it fades down from the high
++		 * brightness: the time ana38407_write_fod_locked() gives it.
++		 */
++		fsleep(enable ? frame_us :
++		       max(frame_us, ANA38407_FOD_SETTLE_MS * USEC_PER_MSEC));
++
++		mutex_lock(&ctx->lock);
++		ctx->fod_syncs++;
++		if (ctx->fod_sync_wait) {
++			ctx->fod_sync_cmd_us = -1;
++			ctx->fod_sync_start_us = -1;
++		} else {
++			ctx->fod_sync_cmd_us = ktime_us_delta(ctx->fod_sync_sent,
++							      ctx->fod_sync_vsync);
++			ctx->fod_sync_start_us = ktime_us_delta(req.start,
++								ctx->fod_sync_vsync);
++			/* started after the TE that should have taken it */
++			if (ctx->fod_sync_start_us > frame_us - 300)
++				ctx->fod_syncs_late++;
++		}
++		/* the panel is at the normal level now: later changes fade again */
++		if (!enable && ctx->prepared && ctx->enabled && !ctx->fod_mode)
++			ret = ana38407_write_wrctrld_locked(ctx, ANA38407_WRCTRLD_NORMAL);
++		mutex_unlock(&ctx->lock);
++
+ 		return ret;
++	}
++
++	/* No darkening without the high brightness. */
++	if (enable)
++		undimmed = ana38407_fod_undim(ctx);
++
++	mutex_lock(&ctx->lock);
++	if (!ctx->prepared || !ctx->enabled) {
++		ret = -EPIPE;
++	} else if (!req.sent) {
++		/* the display driver did not get to the command: as without it */
++		dev_dbg(&ctx->dsi->dev, "fod_dim: not synchronised: %d\n", ret);
++		ret = 0;
++		if (ctx->fod_mode != enable) {
++			ret = ana38407_write_fod_locked(ctx, enable);
++			if (ret && enable)
++				ana38407_write_fod_locked(ctx, false);
++			if (!ret || !enable)
++				ctx->fod_mode = enable;
++		}
++	} else {
++		/* the command failed: back to the normal mode in any case */
++		ret = req.send_ret;
++		ana38407_write_fod_locked(ctx, false);
++		ctx->fod_mode = false;
++	}
++	mutex_unlock(&ctx->lock);
++
++	if (!enable)
++		undimmed = ana38407_fod_undim(ctx);
++
++	/*
++	 * A darkening that could not be taken away stays on record: fod_mode
++	 * 0 and the watchdog, which stays armed for it, try again.
++	 */
++	mutex_lock(&ctx->lock);
++	ctx->fod_dimmed = !undimmed && ctx->prepared && ctx->enabled;
++	mutex_unlock(&ctx->lock);
++
++	return ret;
++}
++
++/* Called with fod_lock. */
++static int ana38407_fod_set(struct ana38407 *ctx, bool enable)
++{
++	int ret = 0;
+ 
+ 	mutex_lock(&ctx->lock);
+ 	if (!ctx->prepared || !ctx->enabled) {
+@@ -1074,13 +1513,21 @@ static ssize_t fod_mode_store(struct device *dev,
+ 		goto out_unlock;
+ 	}
+ 
+-	if (ctx->fod_mode == enable) {
++	/* off, but a darkening is left (ana38407_fod_sync): off once more */
++	if (ctx->fod_mode == enable && (enable || !ctx->fod_dimmed)) {
+ 		ana38407_update_fod_watchdog_locked(ctx);
+-		ret = 0;
+ 		goto out_unlock;
+ 	}
+ 
+-	if (enable) {
++	if (enable ? ana38407_fod_dim_available(ctx) : ctx->fod_dimmed) {
++		if (!enable && ctx->fod_circle) {
++			ana38407_write_fod_circle_locked(ctx, false);
++			ctx->fod_circle = false;
++		}
++		mutex_unlock(&ctx->lock);
++		ret = ana38407_fod_sync(ctx, enable);
++		mutex_lock(&ctx->lock);
++	} else if (enable) {
+ 		ret = ana38407_write_fod_locked(ctx, true);
+ 		if (ret) {
+ 			/* A failed sequence may have raised HBM; restore normal mode. */
+@@ -1095,9 +1542,105 @@ static ssize_t fod_mode_store(struct device *dev,
+ 
+ out_unlock:
+ 	mutex_unlock(&ctx->lock);
++	return ret;
++}
++
++static ssize_t fod_mode_store(struct device *dev,
++			      struct device_attribute *attr,
++			      const char *buf, size_t count)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
++	bool enable;
++	int ret;
++
++	ret = kstrtobool(buf, &enable);
++	if (ret)
++		return ret;
++
++	mutex_lock(&ctx->fod_lock);
++	ret = ana38407_fod_set(ctx, enable);
++	mutex_unlock(&ctx->fod_lock);
++
+ 	return ret ? ret : count;
+ }
+ 
++/* 1: fod_mode darkens the picture itself (fod_dim), user space must not. */
++static ssize_t fod_kernel_dim_show(struct device *dev,
++				   struct device_attribute *attr, char *buf)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
++
++	return sysfs_emit(buf, "%u\n", ana38407_fod_dim_available(ctx));
++}
++
++/* "x y width height" of what fod_dim leaves bright, in the mode's pixels. */
++static ssize_t fod_dim_rect_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
++	struct drm_rect keep;
++
++	if (!ana38407_fod_dim_keep(ctx, &keep))
++		return -ENODATA;
++
++	return sysfs_emit(buf, "%d %d %d %d\n", keep.x1, keep.y1,
++			  drm_rect_width(&keep), drm_rect_height(&keep));
++}
++
++/*
++ * 1: of fod_dim_rect only a disc in its middle stays bright, as wide as the
++ * reader's larger side, and user space must not darken the corners itself.
++ * 0: all of fod_dim_rect stays bright; also after a read for which the
++ * display driver had nothing free to make the disc with, until one that
++ * gets it again.
++ */
++static ssize_t fod_dim_round_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
++	struct drm_rect keep;
++
++	return sysfs_emit(buf, "%u\n", ana38407_fod_dim_available(ctx) &&
++			  ana38407_fod_dim_keep(ctx, &keep) &&
++			  ana38407_fod_dim_disc(ctx, &keep) &&
++			  !READ_ONCE(ctx->fod_disc_failed));
++}
++
++/* The alpha, of 255, fod_dim would use at the current level. */
++static ssize_t fod_dim_alpha_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
++	u16 level;
++
++	mutex_lock(&ctx->lock);
++	level = ctx->user_brightness;
++	mutex_unlock(&ctx->lock);
++
++	return sysfs_emit(buf, "%u\n", ana38407_fod_dim_alpha(ctx, level));
++}
++
++/*
++ * Changes made with fod_dim; those whose frame was started too late for the
++ * TE after the command; and of the last one: the result of the wait for the
++ * vertical sync, and the microseconds from that sync to the brightness
++ * command and to the start of the frame (-1 without a sync).
++ */
++static ssize_t fod_dim_stats_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
++	ssize_t ret;
++
++	mutex_lock(&ctx->lock);
++	ret = sysfs_emit(buf, "%u %u %d %lld %lld\n", ctx->fod_syncs,
++			 ctx->fod_syncs_late, ctx->fod_sync_wait,
++			 ctx->fod_sync_cmd_us, ctx->fod_sync_start_us);
++	mutex_unlock(&ctx->lock);
++
++	return ret;
++}
++
+ /* Test: the panel's own refresh, without a mode-set (see ana38407_refresh). */
+ static ssize_t panel_refresh_show(struct device *dev,
+ 				  struct device_attribute *attr, char *buf)
+@@ -1221,6 +1764,11 @@ static DEVICE_ATTR_RW(fod_mode);
+ static DEVICE_ATTR_RW(fod_circle);
+ static DEVICE_ATTR_RO(fod_ready);
+ static DEVICE_ATTR_RO(fod_brightness);
++static DEVICE_ATTR_RO(fod_kernel_dim);
++static DEVICE_ATTR_RO(fod_dim_rect);
++static DEVICE_ATTR_RO(fod_dim_round);
++static DEVICE_ATTR_RO(fod_dim_alpha);
++static DEVICE_ATTR_RO(fod_dim_stats);
+ static DEVICE_ATTR_RO(cell_id);
+ /* readable by everyone (Galaxy Companion's developer page), set by root */
+ static DEVICE_ATTR(panel_refresh, 0644, panel_refresh_show, panel_refresh_store);
+@@ -1242,6 +1790,11 @@ static struct attribute *ana38407_bl_attrs[] = {
+ 	&dev_attr_fod_circle.attr,
+ 	&dev_attr_fod_ready.attr,
+ 	&dev_attr_fod_brightness.attr,
++	&dev_attr_fod_kernel_dim.attr,
++	&dev_attr_fod_dim_rect.attr,
++	&dev_attr_fod_dim_round.attr,
++	&dev_attr_fod_dim_alpha.attr,
++	&dev_attr_fod_dim_stats.attr,
+ 	&dev_attr_cell_id.attr,
+ 	NULL,
+ };
+@@ -1332,6 +1885,26 @@ static void ana38407_dsc_config(struct ana38407 *ctx)
+ 	ctx->dsc.slice_chunk_size = desc->slice_width;
+ }
+ 
++/* samsung,fod-rect: x, y, width and height of the fingerprint reader. */
++static void ana38407_parse_fod_rect(struct ana38407 *ctx)
++{
++	const struct drm_display_mode *mode = &ctx->desc->modes[0];
++	u32 r[4];
++
++	if (of_property_read_u32_array(ctx->dsi->dev.of_node, "samsung,fod-rect",
++				       r, ARRAY_SIZE(r)))
++		return;
++
++	if (!r[2] || !r[3] || r[0] >= mode->hdisplay || r[1] >= mode->vdisplay ||
++	    r[2] > mode->hdisplay - r[0] || r[3] > mode->vdisplay - r[1]) {
++		dev_warn(&ctx->dsi->dev, "samsung,fod-rect is not on the panel\n");
++		return;
++	}
++
++	ctx->fod_rect = DRM_RECT_INIT(r[0], r[1], r[2], r[3]);
++	ctx->fod_rect_valid = true;
++}
++
+ static int ana38407_probe(struct mipi_dsi_device *dsi)
+ {
+ 	struct device *dev = &dsi->dev;
+@@ -1361,6 +1934,8 @@ static int ana38407_probe(struct mipi_dsi_device *dsi)
+ 	ctx->dsi = dsi;
+ 	mipi_dsi_set_drvdata(dsi, ctx);
+ 	mutex_init(&ctx->lock);
++	mutex_init(&ctx->fod_lock);
++	ana38407_parse_fod_rect(ctx);
+ 	INIT_DELAYED_WORK(&ctx->fod_watchdog, ana38407_fod_watchdog_work);
+ 	ctx->user_brightness = ANA38407_MAX_BRIGHTNESS;
+ 	ctx->refresh = 120;

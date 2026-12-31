@@ -14,7 +14,7 @@ and docs/PLAN.md (what comes next).
   Tablet data goes to `device/` (ignored).
 - "Works" means seen on the tablet. Keep VM, upstream and on-device results
   apart in docs/STATUS.md and docs/log/.
-- Upstream clones (in `work/upstream/`, ignored): kat1ewolf/fedora-galaxy-tab-s9-plus (docs/hardware-status.md,
+- Upstream: kat1ewolf/fedora-galaxy-tab-s9-plus (docs/hardware-status.md,
   docs/porting-log.md, configs/twrp/) and iamSlightlyWind/x810-btwdroid.
 - After changing packages or rootfs: rebuild and run rootfs/check-rootfs.sh.
 - Fingerprint: the HwVault trusted app has destructive, partly irreversible

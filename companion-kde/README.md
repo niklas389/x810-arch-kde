@@ -120,8 +120,7 @@ on-screen-keyboard vibration settings (they are for GNOME Shell's keyboard),
 the cover keyboard's diagnostics window, and the S Pen and cover lines of
 upstream's About window (the two pages show the same). From upstream 1.1.0:
 the bug report and the panel's refresh rate on the Developer page, and the
-fingerprint data warning with its Developer options (the fingerprint reader
-is not in use here).
+fingerprint data warning with its Developer options.
 
 ## The Encryption page
 

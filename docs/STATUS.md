@@ -1,7 +1,7 @@
 # Status
 
 What holds now, 2026-12-31. "Works" means seen on the tablet; what was only
-seen in a virtual machine or on the laptop says so. Measurements and how each
+seen in a virtual machine or on another computer says so. Measurements and how each
 result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 
 ## What is installed
@@ -9,8 +9,8 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 | Part | State |
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
-| Kernel | `linux-gts9p` 7.4.0-56 (build r67), mainline 7.4 with the patch series |
-| Device packages | `gts9p-device` 1.0.982-32, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1 |
+| Kernel | `linux-gts9p` 7.4.0-57 (build r68), mainline 7.4 with the patch series. Installed 2026-12-31, **not started yet**; -56 ran before it |
+| Device packages | `gts9p-device` 1.0.982-33, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1 |
 | Galaxy Companion | `galaxy-companion-kde` 0.4.7, `galaxy-companion-gts9p` 1.1.0.166-28 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
 | Other firmware | One UI 9 (`X810XXS6FZL2`); `vbmeta` with verification disabled |
@@ -40,7 +40,7 @@ installation has the same packages.
 
 | Area | State |
 |---|---|
-| Desktop | Plasma 6.8 on Wayland, Adreno 740, 120/60/30/24/10 Hz, touch, S Pen with button and hover circle, rounded corners |
+| Desktop | Plasma 6.8 on Wayland, Adreno 740, 120/60/30/24/10 Hz, touch, S Pen with button and hover circle, rounded corners. Smooth scrolling since 2026-12-31 |
 | Start | 1.7 s kernel, 17.8 s to the desktop's login. Password at the first login, finger afterwards |
 | Encryption | Root opened by the PIN (about 1 s after the last digit) or the recovery key; the PIN set and changed at a start |
 | Wi-Fi, Bluetooth | Work. In sleep Wi-Fi is off, or stays connected if chosen |
@@ -57,10 +57,8 @@ installation has the same packages.
 
 ## Known problems
 
-- **Scrolling** by finger is much smoother since 2026-12-31 (owner, Steam and
-  Firefox): the display driver reports the right refresh time and hands pictures
-  over on a real-time thread, both switched on by gts9p-device. Single late frames
-  remain, mostly with fast flicks.
+- **Scrolling** still has single late frames, mostly with fast flicks: 0.6 % of
+  the frames in Steam, 2.0 % with fast flicks.
 - **Idle power.** With the screen on, a still picture draws about 2.7 W at
   120 Hz. The 60 Hz mode (a switch in Galaxy Companion) saves 0.6 to 0.8 W; the
   screen may flash slightly when it changes over.
@@ -69,9 +67,9 @@ installation has the same packages.
   the first press shows the picture briefly and sends the tablet to sleep; the
   second wakes it. After a normal sleep the picture comes with the first press,
   up to about 3 s later.
-- **GTK 4 programs** draw with the graphics processor again from the next start
-  on (`gts9p-device` -29); not yet looked at after that start. The fixed driver
-  drew 0 of 184 switches wrong, the old one 24 of 280.
+- **GTK 4 programs** draw with the graphics processor again. A test drew 0 of 184
+  switches wrong (24 of 280 before the fix); nobody has looked at everyday
+  programs yet.
 - **The pen's hover circle** works with exactly one KWin version. After a KWin
   update, `gts9p-pen-cursor` has to be rebuilt.
 - **Restarting the login screen** with `systemctl restart plasmalogin` can leave
@@ -120,6 +118,6 @@ Kept as written at the time; later entries correct earlier ones.
 | [2026-12-28](log/2026-12-28.md) | Release installation, Steam, speakers, pen, brightness, Galaxy Companion |
 | [2026-12-29](log/2026-12-29.md) | Early boot, the secure element, storage speed, idle power and the 60 Hz drive |
 | [2026-12-30](log/2026-12-30.md) | The root encrypted, the hardware engine, the PIN, swap on `super`, OrangeFox, the fingerprint target in Qt, the signed repository |
-| [2026-12-31](log/2026-12-31.md) | The graphics bug solved, the security checks |
+| [2026-12-31](log/2026-12-31.md) | The graphics bug and the scrolling stutter solved, the security checks, the kernel patches sorted |
 | [Encryption plan, as it grew](log/2026-12-29-encryption-plan.md) | Questions and answers behind [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md) |
 | [Fingerprint checklist](log/2026-12-24-fingerprint-checklist.md) | The steps to a working fingerprint reader |

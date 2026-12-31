@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] arm64: dts: qcom: sm8550-samsung-gts9pwifi: return unused
+ reserved memory
+
+About 470 MiB were kept away from Linux for nothing:
+
+ - sm8550.dtsi reserves some 300 MiB for Gunyah virtual machines, the
+   compute DSP's secure heap and tag areas.  This tablet starts no virtual
+   machine and no node refers to these regions; Samsung's kernel on the same
+   firmware uses all of them as ordinary memory.
+ - 173 MiB at 0x880c00000 are Samsung's RDX area.  The bootloader fills it in
+   upload (ramdump) mode, before a kernel runs, and Samsung's kernel gives it
+   back to the page allocator after boot.
+
+Samsung's bootloader adds uh_heap_region and uh_guest_region to the device
+tree itself, at the addresses ours had.  Ours came second, failed to reserve
+at every boot (two error lines and overlap warnings) and are dropped.
+
+The hardware-fence buffer stays reserved.
+---
+ .../dts/qcom/sm8550-samsung-gts9pwifi.dts     | 37 +++++++++++--------
+ 1 file changed, 22 insertions(+), 15 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+index cf0e444d58d66fe55e83697c33e0812bde372239..3c82edfb906f52cd36def3280cacc445491948a1 100644
+--- a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
++++ b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+@@ -32,6 +32,28 @@
+ /* Samsung's ADSP/SLPI carveout is larger than the SM8550 reference value. */
+ /delete-node/ &adspslpi_mem;
+ 
++/*
++ * Memory for Gunyah virtual machines (trusted UI, OEM VM), the secure heap
++ * of the compute DSP and tag areas of TrustZone and the hypervisor.  Nothing
++ * in this tree uses them, no virtual machine is started, and Samsung's own
++ * kernel hands all of these ranges to its page allocator (System RAM in its
++ * /proc/iomem, CMA pools on top).  304 MiB.
++ */
++/delete-node/ &cdsp_secure_heap_mem;
++/delete-node/ &tz_tags_mem;
++/delete-node/ &trust_ui_vm_mem;
++/delete-node/ &trust_ui_vm_dump;
++/delete-node/ &trust_ui_vm_qrtr;
++/delete-node/ &trust_ui_vm_vblk0_ring;
++/delete-node/ &trust_ui_vm_vblk1_ring;
++/delete-node/ &trust_ui_vm_swiotlb;
++/delete-node/ &oem_vm_mem;
++/delete-node/ &oem_vm_vblk0_ring;
++/delete-node/ &oem_vm_swiotlb;
++/delete-node/ &global_sync_mem;
++/delete-node/ &hyp_ext_tags_mem;
++/delete-node/ &hyp_ext_reserved_mem;
++
+ / {
+ 	model = "Samsung Galaxy Tab S9+ Wi-Fi";
+ 	/*
+@@ -106,16 +128,6 @@ kaslr_mem: kaslr@b01ff000 {
+ 			no-map;
+ 		};
+ 
+-		uh_heap_mem: uh-heap@b0200000 {
+-			reg = <0x0 0xb0200000 0x0 0x40000>;
+-			no-map;
+-		};
+-
+-		uh_guest_mem: uh-guest@b1000000 {
+-			reg = <0x0 0xb1000000 0x0 0x3a00000>;
+-			no-map;
+-		};
+-
+ 		chipinfo_mem: chipinfo@81cf4000 {
+ 			reg = <0x0 0x81cf4000 0x0 0x1000>;
+ 			no-map;
+@@ -179,11 +191,6 @@ hdm_mem: hdm@880b01000 {
+ 			reg = <0x8 0x80b01000 0x0 0x1000>;
+ 			no-map;
+ 		};
+-
+-		sec_qcom_rdx_mem: sec-qcom-rdx@880c00000 {
+-			reg = <0x8 0x80c00000 0x0 0xad00000>;
+-			no-map;
+-		};
+ 	};
+ 
+ 	sec-kernel-log {
