@@ -6,7 +6,7 @@ git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git).
 
 `series` lists the patches in order. `tools/build-kernel-series.sh` applies
 them with `git am` (exact match only) and builds with `../config`. The series
-gives tree `b7f8bcf7abbd207233241698f7c4b028de254da3`; the script checks that.
+gives tree `310de12930e76595b13d78a980c307efa1431768`; the script checks that.
 
 What has run on the tablet is recorded in docs/STATUS.md.
 
@@ -72,7 +72,8 @@ What has run on the tablet is recorded in docs/STATUS.md.
 | 0205 | Ours, test files, nothing changes by default: `panel_cmd` (root, write) sends rows of bytes to the panel as DCS or generic long writes, `panel_reg` (root) reads a register at an offset. Both refuse every register outside those of Samsung's refresh, gamma offset and brightness sequences, the two level keys and the older revisions' update command. |
 | 0206 | Ours: at 60 and 30 Hz the panel's own 60 Hz drive at every brightness (`ns_min_brightness=0`), without Samsung's gamma offsets and their selectors (`ns_glut=4`). Seen by the owner at backlight 20, 100 and 400: right without the offsets, tinted with them, also once the panel uses the level's row. 0.6 W less on a still picture than repeated frames. The other `ns_glut` values stay for tests. |
 | 0207 | Ours: `dm-inlinecrypt` (the device-mapper target that has the storage controller encrypt) printed the bytes of its key in its table also when the key came from the kernel keyring; it now shows the reference it was given, as dm-crypt does, so the table of the running root does not give the volume's key away. | this repository |
-| 0208 | Ours, under test, off by default (`msm.cmd_flip_at_te`): the page flip event of a command mode panel is sent at the panel's next TE signal, with its time. Before, it went out when the transfer was triggered, 1.1 to 3.0 ms ahead of the refresh, with the time of the refresh before. With it 92 % of the pictures are shown when KWin planned them, and the kernel refuses none (docs/log/2026-12-31.md). On the tablet since -55. |
+| 0208 | Ours, off by default in the kernel, switched on by gts9p-device (`msm.cmd_flip_at_te`): the page flip event of a command mode panel is sent at the panel's next TE signal, with its time. Before, it went out when the transfer was triggered, 1.1 to 3.0 ms ahead of the refresh, with the time of the refresh before. With it 92 % of the pictures are shown when KWin planned them, and the kernel refuses none (docs/log/2026-12-31.md). On the tablet since -55. |
+| 0209 | Ours, under test, off by default (`msm.commit_thread`): nonblocking display commits run on a `SCHED_FIFO` thread per display, not on the common workqueue, so that a picture handed over shortly before the refresh does not wait for a CPU. Late frames in Steam 2.7 to 0.6 % (docs/log/2026-12-31.md). On the tablet since -56. |
 | 0094–0103 | The port's update: Wi-Fi power save and link recovery, audio probe, display idle release, refresh rates, touch | kat1ewolf/fedora-galaxy-tab-s9-plus, commit 200e349 (kernel release 982) |
 
 ### 1. The port (0001–0085)

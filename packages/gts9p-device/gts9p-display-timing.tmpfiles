@@ -1,0 +1,5 @@
+# The display driver reports a shown picture at the panel's refresh, with its
+# time (kernel patch 0208).  KWin plans the next picture by that report; without
+# it, scrolling and animations stutter.
+# A kernel without the parameter ignores this line.
+w- /sys/module/msm/parameters/cmd_flip_at_te - - - - Y
