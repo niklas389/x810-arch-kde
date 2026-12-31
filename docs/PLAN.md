@@ -27,12 +27,17 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
       UFS PHY's rail (0194, 0196). Both stayed on until then.
 - [ ] Asleep, smaller: the secure element's 1.8 V rail (L2G), which our module keeps on.
 - [ ] Awake, screen off: 70 mA since -59, One UI 45 to 68 mA. The SoC as a whole still
-      never reaches its deepest state awake; probably the Wi-Fi link, which stock hands
-      to the audio DSP.
+      never reaches its deepest state awake: PCIe, USB/DisplayPort PHY, storage PHY and
+      Bluetooth hold it. Handing over the Wi-Fi link comes after these.
 - [ ] Awake, screen on: the graphics core off between frames (0195); what the panel
       needs at which brightness and refresh rate.
-- [ ] Small regulators in low-power mode at light load, as stock does. Each consumer has
-      to state its load first.
+- [x] Regulators: the small ones behave about as on stock; three converters without
+      forced PWM bring nothing measurable (2026-12-31).
+- [ ] Awake, screen off: find the programs of the desktop session that wake the
+      processor. With the session frozen it is in its deepest state 66 % of the time, else
+      3 to 6 %.
+- [ ] USB/DisplayPort PHY off without a cable; then runtime power management for the
+      storage PHY and encryption engine (careful: storage).
 - [ ] The two large converters (BOB) measured without a desktop: idle, loaded, asleep.
 - [ ] Rotation from the sensor processor instead of the raw stream.
 - [ ] Memory clock from the counters of waiting for memory (stock: memlat).

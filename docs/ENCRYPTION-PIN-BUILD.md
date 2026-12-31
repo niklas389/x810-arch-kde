@@ -1,7 +1,7 @@
 # The secure element's interface for the boot PIN
 
 How a Linux program stores and reads a secret in **Weaver**, the part of the
-tablet's secure element (NXP K250A) that limits how often a PIN can be guessed.
+tablet's secure element (Samsung S3K250A) that limits how often a PIN can be guessed.
 This page is enough to build a client without analysing Samsung's software
 again. Why Weaver was chosen is in
 [ENCRYPTION-PIN-ANALYSIS.md](ENCRYPTION-PIN-ANALYSIS.md), how the encryption
