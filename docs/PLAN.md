@@ -6,15 +6,10 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 
 ## Next
 
-- [ ] **Install what is built**, with a single restart: the fixed graphics
-      driver, the startup check, automatic switch-off, the reminder, and the new
-      screens at the start. To look at on the tablet: notifications, password
-      dialogs, the wake-up for switching off from sleep, and whether the check
-      can read the header.
-- [ ] Put GTK 4 back on the graphics processor once the fixed driver is
-      installed and tested.
-- [ ] Rebuild the system image with the new packages and run
-      `rootfs/check-rootfs.sh`.
+- [ ] Larger buttons in the power dialog at the start (`linux-gts9p` -54).
+- [ ] See the security features at work on the tablet: notifications, password
+      dialogs, and the wake-up for switching off from sleep.
+- [ ] Put GTK 4 back on the graphics processor; the fixed driver is installed.
 - [ ] A new installation ZIP, tried once from start to end. A new installation
       also needs the package repository; the image has its key and the command
       `x810-repo`, but not the packages.
@@ -42,11 +37,9 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 - [ ] Take the self-tests out of the early boot that stays installed.
 - [ ] See the power-off after five minutes without input at the prompt.
 
-## Recovery and backups
+## Recovery
 
 - [ ] A write from OrangeFox. So far it was only used to compare.
-- [ ] A copy of `device/super-kept/` and of the `super` image away from the
-      laptop.
 
 ## Games
 

@@ -22,9 +22,10 @@ revision fuses, as Download Mode shows them:
    - Flash single images only, by partition name, never with a repartition
      option.
    - `SAMFW.COM_SM-T860_…zip` is for a different tablet. Never use it.
-2. **Back up before any write**, and copy the backup off the tablet: `abl boot
-   init_boot vendor_boot dtbo vbmeta recovery persist efs sec_efs` and the
-   partition table.
+2. **Back up before any write**: `abl boot init_boot vendor_boot dtbo vbmeta
+   recovery persist efs sec_efs` and the partition table.
+   `tools/backup-partitions.sh` does it. `persist`, `efs` and `sec_efs` belong to
+   the single tablet and cannot be downloaded again.
 3. **Never write to `abl xbl* tz* hyp* imagefv persist efs sec_efs modem*`.**
    `imagefv` holds the bootloader's pictures and is signed
    ([BOOTLOADER.md](BOOTLOADER.md)).
@@ -49,16 +50,3 @@ Samsung documents none of this; it is the likely meaning.
   `BL` file contains that `abl`. Rule 1 stands.
 - While Android was installed, any change to a boot partition made its data
   unreadable (seen on 2026-12-23 with `init_boot` alone).
-
-## Backups
-
-All of these are in the ignored `device/` directory on the laptop, never in git:
-
-| Copy | Contents |
-|---|---|
-| `backup-2026-12-23/` | 77 partitions including `abl persist efs sec_efs` and the partition tables, each checked by SHA-256. Without `super userdata cache prism` |
-| `stock-X810XXS6FZL2/` | `boot init_boot vendor_boot dtbo vbmeta vbmeta_system recovery` and the PIT from the firmware archive |
-| `before-android-removal-2026-12-25/` | `super`, and what Linux made from Android's files |
-
-Keep a second copy away from the laptop. `persist`, `efs` and `sec_efs` belong
-to this one tablet and cannot be downloaded again.

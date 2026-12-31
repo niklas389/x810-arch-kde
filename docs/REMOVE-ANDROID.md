@@ -34,8 +34,8 @@ gives up is `userdata` (112 GB), which holds nothing Linux uses.
 2. The installed Linux is lost too: `linuxroot` begins somewhere else. The
    install ZIP has to follow at once; until then nothing starts but recovery.
 3. Dual boot stays installed. Galaxy Companion shows its page only while a
-   boot set of Android is saved. The merge takes the saved one with it (a copy
-   is on the laptop), so the page is gone.
+   boot set of Android is saved. The merge takes the saved one with it, so
+   the page is gone.
 
 Steps, in TWRP:
 
@@ -59,7 +59,7 @@ Steps, in TWRP:
 - The display calibration needs Android's `vendor_boot`, which an installation
   over Linux does not save:
   `/usr/libexec/gts9p-display-calibration-build --image vendor_boot.img build /var/lib/gts9p-display/panel-natural.icc`
-  as root, with the image from the backup on the laptop.
+  as root, with the `vendor_boot` image saved before.
 
 `tools/twrp/merge-update-binary` checks tablet, disk and table first, writes
 both entries in one go and compares the 33 others. `tools/twrp/test-merge.sh`
@@ -69,11 +69,3 @@ runs it in a virtual machine with the tablet's own table (36 checks passed,
 There is no way back to One UI without `userdata` and `metadata` being made
 again (Android does that from its recovery) and Android's own boot images.
 Never relock the bootloader and never take a Samsung update for it.
-
-## Copies
-
-On the laptop, in the ignored `device/`: `backup-2026-12-23` (all small
-partitions; without `super userdata cache prism`) and
-`before-android-removal-2026-12-25` (`super`, and what Linux has made from the
-Android side: firmware, fingerprint runtime, speaker table, display profile,
-animations, Android's boot set). A second copy is kept away from the laptop.

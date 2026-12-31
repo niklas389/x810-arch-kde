@@ -90,7 +90,7 @@ the tablet itself at the first start.
 |---|---|
 | [STATUS](docs/STATUS.md) | What works, known problems, what is installed |
 | [PLAN](docs/PLAN.md) | Open tasks and decisions |
-| [SAFETY](docs/SAFETY.md) | What must never be flashed, and backups |
+| [SAFETY](docs/SAFETY.md) | What must never be flashed, and what to save first |
 | [BUILDING](docs/BUILDING.md) | Building packages, kernel and image |
 | [ENCRYPTION](docs/ENCRYPTION.md) | Using the encryption, the PIN and the recovery key |
 | [REMOVE-ANDROID](docs/REMOVE-ANDROID.md) | Giving Linux the whole storage |

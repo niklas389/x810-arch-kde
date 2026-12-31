@@ -278,5 +278,5 @@ was trimmed. That trim is part of both ways of encrypting from early boot
 -18 and linux-gts9p -47 on.
 
 **6. Setting it up and release.** Set up on 2026-12-30: PIN and recovery key,
-the temporary passphrase removed, the header's copy off the tablet. The
+the temporary passphrase removed, the header copied. The
 Companion has a page for it. Left: a new install ZIP ([PLAN.md](PLAN.md)).

@@ -9,9 +9,9 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 | Part | State |
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
-| Kernel | `linux-gts9p` 7.4.0-52 (build r65), mainline 7.4 with the patch series |
-| Device packages | `gts9p-device` 1.0.982-28, `gts9p-fingerprint-target` 0.1.0-2 |
-| Galaxy Companion | `galaxy-companion-kde` 0.4.6, `galaxy-companion-gts9p` 1.1.0.166-28 |
+| Kernel | `linux-gts9p` 7.4.0-53 (build r65), mainline 7.4 with the patch series |
+| Device packages | `gts9p-device` 1.0.982-28, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1 |
+| Galaxy Companion | `galaxy-companion-kde` 0.4.7, `galaxy-companion-gts9p` 1.1.0.166-28 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
 | Other firmware | One UI 9 (`X810XXS6FZL2`); `vbmeta` with verification disabled |
 | Recovery | OrangeFox R12 with our device-tree fix, and without entries for `persist`, `efs` and `sec_efs` |
@@ -25,15 +25,13 @@ Storage:
 | `super`, 10.9 GiB | Swap, with a new random key at every start |
 | `userdata`, 256 MiB | Not used by Linux |
 
-Built, not on the tablet yet:
+Installed on 2026-12-31, not fully seen yet:
 
-- Startup check, automatic switch-off and a reminder while the storage is not
-  encrypted (`linux-gts9p`, Galaxy Companion 0.4.7).
-- Progress and countdown screens and a smaller number pad at the start
-  (virtual machine only).
-- `vulkan-freedreno` with a fix from Mesa for broken blocks in GTK 4 programs.
-  The same fix was tried on the tablet without installing it: 0 of 375 switches
-  drawn wrong, 24 of 280 without it.
+- The startup check ran at its first start: the boot partitions match the
+  package. Its notifications, the automatic switch-off and the reminder while
+  the storage is not encrypted were not seen on the tablet yet.
+- The smaller number pad works. The progress and countdown screens at the start
+  were seen in a virtual machine only.
 
 ## What works
 
@@ -69,8 +67,9 @@ installation has the same packages.
   second wakes it. After a normal sleep the picture comes with the first press,
   up to about 3 s later.
 - **GTK 4 programs** draw with the processor (`GSK_RENDERER=cairo`), because the
-  graphics driver breaks some blocks of their picture. The fixed driver is
-  built, see above.
+  graphics driver broke some blocks of their picture. The installed driver has the
+  fix (0 of 184 switches drawn wrong, 24 of 280 before); the setting is still
+  to be taken back.
 - **The pen's hover circle** works with exactly one KWin version. After a KWin
   update, `gts9p-pen-cursor` has to be rebuilt.
 - **Restarting the login screen** with `systemctl restart plasmalogin` can leave

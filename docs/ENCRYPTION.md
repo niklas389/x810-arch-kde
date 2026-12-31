@@ -53,8 +53,7 @@ anything that matters first.
 
 ![The progress while the storage is encrypted](images/startup-encrypting.png)
 
-<sub>Photographed in a virtual machine with a very small storage. These screens are
-not on the tablet yet.</sub>
+<sub>Photographed in a virtual machine with a very small storage.</sub>
 
 ## The PIN
 

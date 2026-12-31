@@ -122,7 +122,7 @@ darkening and the round light itself. See `docs/log/2026-12-25.md`.
 
 The port draws a plain disc; Samsung's actual FOD **icon, pressed ripple and
 lockscreen/AOD fingerprint graphics** are proprietary assets inside the firmware
-(`SAMFW.COM_SM-X810_..._X810XXS6FZL2_fac.zip`, present in `~/Desktop/x810-fp`).
+(`SAMFW.COM_SM-X810_..._X810XXS6FZL2_fac.zip`).
 They are drawables/animations in **SystemUI** and Samsung's biometric-UI package:
 
 - `system_ext/priv-app/SystemUI/SystemUI.apk` → `res/drawable*/` — names like
@@ -142,7 +142,7 @@ a nicer icon is wanted, draw an original one in the overlay's Cairo `_draw()`.
 ### Extracted 2026-12-25 — what Samsung actually ships (One UI 9, FZL2)
 
 Pulled `SystemUI.apk` from `super.img` (system_ext, EROFS) of the FZL2 firmware.
-Assets kept **outside the repo** (copyright) at `~/x810-fw-extract/samsung-fod-assets/`.
+The assets are not in this repository (copyright).
 The FOD UI is **vector + Lottie**, no rasters. Relevant files:
 
 - `res/raw/udfps_aod_fp.json` — fingerprint icon on Always-On Display, **white
