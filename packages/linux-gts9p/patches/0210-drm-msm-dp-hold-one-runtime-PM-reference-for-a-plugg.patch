@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm/dp: hold one runtime PM reference for a plugged
+ display
+
+msm_dp_hpd_unplug_handle() drops one runtime PM reference and clears
+->plugged. The other side takes more than one: every call of
+msm_dp_bridge_detect() that finds a display keeps the reference it took,
+also when ->plugged was set before, and msm_dp_hpd_plug_handle() takes
+one more even if detect already has. If detect finds the display gone, it
+drops only its own.
+
+So after a monitor was used, the controller never suspends again until the
+next start. It keeps the MDSS, its bus votes and a performance state of
+MMCX, and through that of CX, up with every screen off.
+
+Seen on a Galaxy Tab S9+: by the runtime PM counters the controller had
+been active ever since about the time a monitor was tried, with nothing
+plugged in and the built-in screen dark. System sleep is not affected, as
+the driver is suspended by force there.
+
+Let ->plugged stand for exactly one reference: take it when the flag is
+set, by whichever of the two comes first, and drop it when the flag is
+cleared.
+
+Only compiled so far; what it saves has not been measured.
+---
+ drivers/gpu/drm/msm/dp/dp_display.c | 24 +++++++++++++++++-------
+ 1 file changed, 17 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index 4abcb616ca5ba97d7e3cdc97767bf2485427b44e..4fd6462880288e687f07781dac8c9d0afba24c4f 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -491,10 +491,14 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
+ 		return 0;
+ 	}
+ 
+-	ret = pm_runtime_resume_and_get(&pdev->dev);
+-	if (ret) {
+-		DRM_ERROR("failed to pm_runtime_resume\n");
+-		return ret;
++	/* ->plugged stands for one reference, taken here or by detect */
++	if (!dp->plugged) {
++		ret = pm_runtime_resume_and_get(&pdev->dev);
++		if (ret) {
++			DRM_ERROR("failed to pm_runtime_resume\n");
++			return ret;
++		}
++		dp->plugged = true;
+ 	}
+ 
+ 	msm_dp_aux_enable_xfers(dp->aux, true);
+@@ -507,8 +511,6 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
+ 			dp->msm_dp_display.connector_type,
+ 			dp->link->sink_count);
+ 
+-	dp->plugged = true;
+-
+ 	return ret;
+ };
+ 
+@@ -1044,7 +1046,7 @@ enum drm_connector_status msm_dp_bridge_detect(struct drm_bridge *bridge,
+ 	struct msm_dp_display_private *priv;
+ 	u8 dpcd[DP_RECEIVER_CAP_SIZE];
+ 	struct drm_dp_desc desc;
+-	bool phy_deinit;
++	bool phy_deinit, was_plugged;
+ 	int ret;
+ 
+ 	dp = to_dp_bridge(bridge)->msm_dp_display;
+@@ -1061,6 +1063,7 @@ enum drm_connector_status msm_dp_bridge_detect(struct drm_bridge *bridge,
+ 		return status;
+ 	}
+ 
++	was_plugged = priv->plugged;
+ 	phy_deinit = msm_dp_display_host_phy_init(priv);
+ 
+ 	msm_dp_aux_enable_xfers(priv->aux, true);
+@@ -1113,6 +1116,13 @@ enum drm_connector_status msm_dp_bridge_detect(struct drm_bridge *bridge,
+ 		pm_runtime_put_sync(&dp->pdev->dev);
+ 	}
+ 
++	/*
++	 * ->plugged stands for one reference.  If it was set before, there are
++	 * two now: that one and the one taken above.
++	 */
++	if (was_plugged)
++		pm_runtime_put_sync(&dp->pdev->dev);
++
+ 	return status;
+ }
+ 

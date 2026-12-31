@@ -35,12 +35,12 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
       forced PWM bring nothing measurable (2026-12-31).
 - [x] Awake, screen off: Galaxy Companion woke the processor 25 times a second, now about
       once (2026-12-31). What remains is Steam, see below.
-- [ ] `linux-gts9p` -60 on the tablet: the panel at 60 Hz on a still picture, a lower
+- [ ] `linux-gts9p` -61 on the tablet: no display hardware left on after a monitor, the panel at 60 Hz on a still picture, a lower
       display controller clock, the USB/DisplayPort PHY off without a cable, the charger
       read less often, memory clock module. Built, not installed.
 - [ ] Storage PHY and encryption engine off in idle: patches exist, left out until the Wi-Fi
       link no longer holds the same supply.
-- [ ] The two large converters (BOB) measured without a desktop: idle, loaded, asleep.
+- [x] The two large converters (BOB) without a desktop: no difference (2026-12-31).
 - [x] Rotation: the accelerometer runs only during motion (`gts9p-sensors` -4).
 - [ ] Memory clock from the counters of waiting for memory (stock: memlat).
 - [x] Steam, or other chosen applications, frozen while the screen is off, not during a

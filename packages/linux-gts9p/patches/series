@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: b169ce98a1328bd1e7e2c95798ff8043a0148ddd
+# tree: 6d9e51c430185f6b057ecffbacb01ab04c6b3d5a
 #
 # 1. The port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased to v7.4
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -243,3 +243,4 @@
 0207-drm-msm-a6xx-trace-the-GMU-s-count-of-IFPC-cycles.patch
 0208-cpufreq-qcom-hw-let-another-driver-take-over-the-ban.patch
 0209-soc-qcom-add-bandwidth-votes-from-CPU-cache-miss-cou.patch
+0210-drm-msm-dp-hold-one-runtime-PM-reference-for-a-plugg.patch
