@@ -22,10 +22,9 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 - [ ] Idle power with the screen on. Next is a look at the 60 Hz mode below
       brightness 20 and above 400, then a refresh rate that follows a still
       picture, if the change can be made invisible.
-- [ ] Stuttering while scrolling: with the right refresh time (patch 0208, on) and
-      commits on a real-time thread (0209, `msm.commit_thread`) 0.6 % of the frames
-      in Steam are late with normal flicks, 2.0 % with fast ones. Open: the owner's
-      judgement, then 0209 on by default; frame pacing in a game; the rest is
+- [ ] Frame pacing in a game, with the real-time thread for display commits on and
+      off (`msm.commit_thread`), at a limit of 60 frames a second. In Steam 0.6 %
+      of the frames are late with normal flicks, 2.0 % with fast ones; the rest is
       KWin handing over a refresh later.
 - [ ] Look at a logout and a start with `gts9p-device` -30: no status text of the
       start any more.

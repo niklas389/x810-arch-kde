@@ -3,3 +3,6 @@
 # it, scrolling and animations stutter.
 # A kernel without the parameter ignores this line.
 w- /sys/module/msm/parameters/cmd_flip_at_te - - - - Y
+# Hand pictures to the display on a real-time thread (kernel patch 0209), so
+# that they do not miss the refresh while the processor is busy.
+w- /sys/module/msm/parameters/commit_thread - - - - Y
