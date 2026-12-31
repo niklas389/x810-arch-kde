@@ -10,7 +10,7 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
 | Kernel | `linux-gts9p` 7.4.0-54 (build r65), mainline 7.4 with the patch series |
-| Device packages | `gts9p-device` 1.0.982-28, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1 |
+| Device packages | `gts9p-device` 1.0.982-29, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1 |
 | Galaxy Companion | `galaxy-companion-kde` 0.4.7, `galaxy-companion-gts9p` 1.1.0.166-28 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
 | Other firmware | One UI 9 (`X810XXS6FZL2`); `vbmeta` with verification disabled |
