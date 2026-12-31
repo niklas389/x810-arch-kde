@@ -22,9 +22,9 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 - [ ] Idle power with the screen on. Next is a look at the 60 Hz mode below
       brightness 20 and above 400, then a refresh rate that follows a still
       picture, if the change can be made invisible.
-- [ ] Stuttering while scrolling: in Steam, threads wait beside idle processors.
-      Next is a blind comparison of as it is, a 55 % minimum clock and
-      energy-aware scheduling off.
+- [ ] Stuttering while scrolling: neither clocks nor scheduling help in Steam.
+      Suspected is KWin's change between drawing just in time and one frame
+      ahead. Next: the same flicks with triple buffering off.
 - [ ] Power key at the login screen while the display is off.
 - [ ] The time from the power key to the picture: `gts9p-device` -24 saves 0.6 s
       of about 3 s; not tried with a real press.
