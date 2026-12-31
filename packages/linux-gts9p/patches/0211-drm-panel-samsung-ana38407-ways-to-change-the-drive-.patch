@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/panel: samsung-ana38407: ways to change the drive, to
+ compare them
+
+The change between the 120 Hz and the 60 Hz drive can show as a slight
+flash. The stock system avoids it by never leaving the 120 Hz drive when
+it lowers the rate by itself: it repeats frames, which saves next to
+nothing in the panel.
+
+Samsung's panel data sends the rate as a part of the brightness sequence,
+with the level behind it. Add switches for that, for the update command
+that older panel revisions get, for one frame at the repeat rate in
+between, and for a level of its own in the 60 Hz drive, which is slightly
+brighter at some levels. All are off by default.
+---
+ .../gpu/drm/panel/panel-samsung-ana38407.c    | 49 ++++++++++++++++++-
+ 1 file changed, 48 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index eac8730c2bc2f6a39110ccd2c384d35808b7d4bd..e7dc219e6b293656ceb72ac0eb33ac84e9c85493 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -439,13 +439,45 @@ static int ana38407_refresh_skip(unsigned int hz)
+ 	return i < 0 ? i : ana38407_refresh[i].phs_skip;
+ }
+ 
++/*
++ * How the change of the drive is sent.  Samsung's data has the rate inside
++ * BRIGHTNESS_SETTING, in front of the level, and panels up to revision C
++ * take over both with F7h.  The rate alone can show as a slight flash.
++ */
++#define ANA38407_REFRESH_LEVEL	BIT(0)	/* the level again behind the rate */
++#define ANA38407_REFRESH_UPDATE	BIT(1)	/* F7h at the end */
++#define ANA38407_REFRESH_STEP	BIT(2)	/* one frame of frame repeat between */
++
++static unsigned int refresh_seq;
++module_param(refresh_seq, uint, 0644);
++MODULE_PARM_DESC(refresh_seq,
++		 "Change between the 120 and 60 Hz drive: 1 = send the level with it, 2 = send the update command, 4 = one frame at the repeat rate between (bits, default: 0)");
++
++static unsigned int ns_level_permille = 1000;
++module_param(ns_level_permille, uint, 0644);
++MODULE_PARM_DESC(ns_level_permille,
++		 "Brightness level in the 60 Hz drive in 1/1000 of the one asked for (800 to 1200)");
++
++/* the level for the drive in use */
++static u16 ana38407_drive_level(struct ana38407 *ctx, u16 level)
++{
++	unsigned int k = clamp(READ_ONCE(ns_level_permille), 800u, 1200u);
++
++	if (!ctx->ns || !level)
++		return level;
++	return clamp(DIV_ROUND_CLOSEST(level * k, 1000), 1u,
++		     (unsigned int)ANA38407_MAX_BRIGHTNESS);
++}
++
+ static int ana38407_write_refresh_locked(struct ana38407 *ctx, unsigned int hz)
+ {
+ 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+ 	unsigned long mode_flags = ctx->dsi->mode_flags;
++	unsigned int seq = READ_ONCE(refresh_seq);
+ 	int i = ana38407_refresh_index(hz);
+ 	bool ns;
+ 	u8 skip;
++	u16 level;
+ 
+ 	if (i < 0)
+ 		return i;
+@@ -455,6 +487,13 @@ static int ana38407_write_refresh_locked(struct ana38407 *ctx, unsigned int hz)
+ 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0x5a, 0x5a);
++	if ((seq & ANA38407_REFRESH_STEP) && ns != ctx->ns && ctx->enabled) {
++		/* 120 Hz drive, every frame twice: same rate as the 60 Hz drive */
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x00);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x13, 0xdd);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xdd, 0x01);
++		usleep_range(17000, 17200);
++	}
+ 	ctx->ns = ns;
+ 	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x60, ns ? 0x10 : 0x00);
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x13, 0xdd);
+@@ -465,6 +504,13 @@ static int ana38407_write_refresh_locked(struct ana38407 *ctx, unsigned int hz)
+ 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb9, 0xaa, 0xaa, 0xaa, 0xaa);
+ 	else
+ 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb9, 0x80, 0x00, 0x00, 0x00);
++	if ((seq & ANA38407_REFRESH_LEVEL) && ctx->enabled && !ctx->fod_mode) {
++		level = ana38407_drive_level(ctx, ctx->user_brightness);
++		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x51, level >> 8,
++						 level & 0xff);
++	}
++	if (seq & ANA38407_REFRESH_UPDATE)
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf7, 0x07);
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0xa5, 0xa5);
+ 	ctx->dsi->mode_flags = mode_flags;
+@@ -1216,7 +1262,8 @@ static int ana38407_bl_update(struct backlight_device *bl)
+ 	mutex_lock(&ctx->lock);
+ 	ctx->user_brightness = brightness;
+ 	if (ctx->prepared && !ctx->fod_mode)
+-		ret = ana38407_write_brightness_locked(ctx, brightness);
++		ret = ana38407_write_brightness_locked(ctx,
++				ana38407_drive_level(ctx, brightness));
+ 	mutex_unlock(&ctx->lock);
+ 
+ 	return ret;

@@ -1,10 +1,10 @@
 # Kernel patch series for the SM-X810
 
-210 patches on mainline Linux **v7.4** (commit
+212 patches on mainline Linux **v7.4** (commit
 `87b69755cfd30f028f8f8822a7f1ea88036f7d88`). `series` lists them in order, by
 topic. `tools/build-kernel-series.sh` applies them with `git am`, exact matches
 only, checks that the result is tree
-`6d9e51c430185f6b057ecffbacb01ab04c6b3d5a`, and builds it with `../config`.
+`2a7cd9fd2ca21d14267fc224800e9417f1fa017c`, and builds it with `../config`.
 
 Each patch explains itself in its message. This page is the overview: where the
 patches come from, what they are for and which switches they add. What has been
@@ -29,7 +29,7 @@ seen on the tablet is in [docs/STATUS.md](../../../docs/STATUS.md) and
 | 14. Storage and encryption | 0181–0183 | Ours |
 | 15. Battery, pen, watchdog | 0184–0187 | Ours |
 | 16. Device tree | 0188–0193 | Ours |
-| 17. Power | 0194–0210 | Ours; 0195 from [ROCKNIX](https://github.com/ROCKNIX/distribution), 0199 from the linux-phy list |
+| 17. Power | 0194–0212 | Ours; 0195 from [ROCKNIX](https://github.com/ROCKNIX/distribution), 0199 from the linux-phy list |
 
 The series was put in this order on 2026-12-31. Logs and documents written before
 that use the old numbers: see [the table at the end](#old-numbers).
@@ -152,6 +152,7 @@ source for the SM8550.
 | 0206, 0207 | Off switch for 0195 and a trace event that shows whether it works |
 | 0208, 0209 | `memlat-pmu`: memory clock from the counters of cache misses, as in the stock kernel. A module that nothing loads |
 | 0210 | The DisplayPort controller goes off again after a monitor was used; it stayed on until the next start |
+| 0211, 0212 | Several ways to change between the 120 and 60 Hz drive, to find one that does not show; off by default |
 
 ## Switches
 
