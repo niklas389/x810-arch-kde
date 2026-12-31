@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] bus: mhi: host: look at the device after an interrupt in M3
+
+The handler of the BHI interrupt may not read registers while the host is in
+M3 and drops the interrupt. If the device crashed while it was runtime
+suspended nobody learns of it until something is sent.
+
+Ask for a resume, as the event ring's task does in the same case. The system
+error is then found, or the driver's resume fails. In system sleep, and for a
+controller without runtime PM, nothing changes.
+
+Not verified on hardware.
+---
+ drivers/bus/mhi/host/main.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
+index 4d458396233abcdafcf0bb7ca152f25fe20aaa3c..5b1e07f3481acaf1fad9e944e89d43e946b4a567 100644
+--- a/drivers/bus/mhi/host/main.c
++++ b/drivers/bus/mhi/host/main.c
+@@ -494,7 +494,12 @@ irqreturn_t mhi_intvec_threaded_handler(int irq_number, void *priv)
+ 
+ 	write_lock_irq(&mhi_cntrl->pm_lock);
+ 	if (!MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state)) {
++		bool suspended = MHI_PM_IN_SUSPEND_STATE(mhi_cntrl->pm_state);
++
+ 		write_unlock_irq(&mhi_cntrl->pm_lock);
++		/* Perhaps a system error: have the device looked at */
++		if (suspended)
++			mhi_trigger_resume(mhi_cntrl);
+ 		goto exit_intvec;
+ 	}
+ 

@@ -1,0 +1,1566 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] wifi: ath11k: runtime PM for an idle, associated device
+
+While the system is awake the PCIe link of an idle Wi-Fi chip keeps the
+clocks and power domains of its controller on. The vendor kernel suspends
+the WLAN driver after 500 ms without traffic: the firmware goes to WoW with
+the flag for DRV, the host side of MHI is suspended, the chip stays in D0
+and associated, and another processor looks after the link. Its log shows
+the link handed over for about two thirds of the time.
+
+Do the same with runtime PM:
+
+ - suspend only with one associated station and nothing else, or with no
+   interface at all; no scan, no frame pending in either direction. The
+   steps are those of a system sleep with drv_sleep, without the
+   SYSTEM_SUSPEND flag. All frames for us, all multicast and the end of the
+   connection wake the host. Nothing is filtered, answered or rekeyed by
+   the firmware
+ - commands to the firmware and the operations of mac80211 that touch the
+   device take a reference and wait for the resume. Frames to send are kept
+   and sent at its end. MHI's runtime_get() is a reference as well
+ - the firmware's wake MSI requests a resume
+ - registers are not touched while suspended, as a last guard: without the
+   link's clocks that resets the system
+ - statistics, survey and TX power are answered from what is known instead
+   of waking the device every few seconds
+ - system sleep takes a reference before it starts and goes its own way
+ - a device that does not come back is reset like one whose firmware
+   crashed. After three failures it is not suspended any more
+
+Off by default: the parameter runtime_pm, read at probe, and power/control
+of the device. Needs drv_sleep at the start of the firmware, for the host
+capabilities. The attribute runtime_pm_stats has the counters.
+
+Not verified on hardware. In particular: that the frame that wakes the host
+is delivered, and how long a resume takes.
+---
+ drivers/net/wireless/ath/ath11k/Makefile |   3 +-
+ drivers/net/wireless/ath/ath11k/core.c   |  11 +
+ drivers/net/wireless/ath/ath11k/core.h   |   4 +
+ drivers/net/wireless/ath/ath11k/dp_rx.c  |   2 +
+ drivers/net/wireless/ath/ath11k/dp_tx.c  |   6 +
+ drivers/net/wireless/ath/ath11k/mac.c    |  87 +++-
+ drivers/net/wireless/ath/ath11k/mac.h    |   1 +
+ drivers/net/wireless/ath/ath11k/mhi.c    |  21 +-
+ drivers/net/wireless/ath/ath11k/pci.c    | 156 ++++++-
+ drivers/net/wireless/ath/ath11k/pci.h    |   2 +
+ drivers/net/wireless/ath/ath11k/pcic.c   |   9 +
+ drivers/net/wireless/ath/ath11k/rpm.c    | 493 +++++++++++++++++++++++
+ drivers/net/wireless/ath/ath11k/rpm.h    |  82 ++++
+ drivers/net/wireless/ath/ath11k/wmi.c    |   4 +
+ drivers/net/wireless/ath/ath11k/wow.c    | 109 ++++-
+ drivers/net/wireless/ath/ath11k/wow.h    |  12 +
+ 16 files changed, 959 insertions(+), 43 deletions(-)
+ create mode 100644 drivers/net/wireless/ath/ath11k/rpm.c
+ create mode 100644 drivers/net/wireless/ath/ath11k/rpm.h
+
+diff --git a/drivers/net/wireless/ath/ath11k/Makefile b/drivers/net/wireless/ath/ath11k/Makefile
+index b1435fcf3e1bfe0ed6ed1a127f245de09bc09599..e3030d94210ed055907fe5402fe06c6e85101195 100644
+--- a/drivers/net/wireless/ath/ath11k/Makefile
++++ b/drivers/net/wireless/ath/ath11k/Makefile
+@@ -19,7 +19,8 @@ ath11k-y += core.o \
+ 	    hw.o \
+ 	    pcic.o \
+ 	    fw.o \
+-	    p2p.o
++	    p2p.o \
++	    rpm.o
+ 
+ ath11k-$(CONFIG_ATH11K_DEBUGFS) += debugfs.o debugfs_htt_stats.o debugfs_sta.o
+ ath11k-$(CONFIG_NL80211_TESTMODE) += testmode.o
+diff --git a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
+index 0ad256ca2926189de520fdc07d4c3947806dc6f5..29ae007f95acebf652c746db67c0ebc127cc43af 100644
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2590,6 +2590,8 @@ static void ath11k_core_reset(struct work_struct *work)
+ 	int reset_count, fail_cont_count;
+ 	long time_left;
+ 
++	guard(ath11k_awake)(ab);
++
+ 	if (!(test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags))) {
+ 		ath11k_warn(ab, "ignore reset dev flags 0x%lx\n", ab->dev_flags);
+ 		return;
+@@ -2757,14 +2759,22 @@ static int ath11k_core_pm_notify(struct notifier_block *nb,
+ 
+ 	switch (action) {
+ 	case PM_SUSPEND_PREPARE:
++		ath11k_rpm_sleep_prepare(ab, true);
+ 		ab->drv_sleep = ath11k_core_drv_sleep_possible(ab);
+ 		ab->actual_pm_policy = READ_ONCE(wow_suspend) || ab->drv_sleep ?
+ 				       ATH11K_PM_WOW : ab->pm_policy;
+ 		break;
+ 	case PM_HIBERNATION_PREPARE:
++		ath11k_rpm_sleep_prepare(ab, true);
+ 		ab->drv_sleep = false;
+ 		ab->actual_pm_policy = ATH11K_PM_DEFAULT;
+ 		break;
++	case PM_POST_SUSPEND:
++	case PM_POST_HIBERNATION:
++		/* not to be seen by the next runtime suspend */
++		ab->drv_sleep = false;
++		ath11k_rpm_sleep_prepare(ab, false);
++		break;
+ 	default:
+ 		break;
+ 	}
+@@ -2887,6 +2897,7 @@ struct ath11k_base *ath11k_core_alloc(struct device *dev, size_t priv_size,
+ 	INIT_WORK(&ab->dump_work, ath11k_coredump_upload);
+ 	timer_setup(&ab->rx_replenish_retry, ath11k_ce_rx_replenish_retry, 0);
+ 	init_completion(&ab->htc_suspend);
++	ath11k_rpm_init(ab);
+ 	init_completion(&ab->wow.wakeup_completed);
+ 	init_completion(&ab->restart_completed);
+ 	INIT_WORK(&ab->bg_resume_work, ath11k_core_bg_resume_work);
+diff --git a/drivers/net/wireless/ath/ath11k/core.h b/drivers/net/wireless/ath/ath11k/core.h
+index 3c75fb41116e4d50d51ce8128853186d00f2cbbd..9e351c97c8d4d2aa32d628bd44af01a96f5b1a15 100644
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -33,6 +33,7 @@
+ #include "dbring.h"
+ #include "spectral.h"
+ #include "wow.h"
++#include "rpm.h"
+ #include "fw.h"
+ #include "coredump.h"
+ #include "cfr.h"
+@@ -289,6 +290,7 @@ enum ath11k_dev_flags {
+ 	ATH11K_FLAG_DEVICE_INIT_DONE,
+ 	ATH11K_FLAG_MULTI_MSI_VECTORS,
+ 	ATH11K_FLAG_FTM_SEGMENTED,
++	ATH11K_FLAG_LINK_SUSPENDED,
+ };
+ 
+ enum ath11k_monitor_flags {
+@@ -1101,6 +1103,8 @@ struct ath11k_base {
+ 	 * cnss2's host capabilities; this system sleep keeps it associated
+ 	 */
+ 	bool fw_qcom_caps;
++	/* runtime PM (ath11k.runtime_pm) */
++	struct ath11k_rpm rpm;
+ 	bool drv_sleep;
+ 	struct notifier_block pm_nb;
+ 
+diff --git a/drivers/net/wireless/ath/ath11k/dp_rx.c b/drivers/net/wireless/ath/ath11k/dp_rx.c
+index 9f9241871270f68bebda5ed185434fc7abe699bf..4d4b617199b6165b1084b79e5f23cc60e043137b 100644
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2778,6 +2778,8 @@ int ath11k_dp_process_rx(struct ath11k_base *ab, int ring_id,
+ 	if (unlikely(!total_msdu_reaped))
+ 		goto exit;
+ 
++	ath11k_rpm_busy(ab);
++
+ 	for (i = 0; i < ab->num_radios; i++) {
+ 		if (!num_buffs_reaped[i])
+ 			continue;
+diff --git a/drivers/net/wireless/ath/ath11k/dp_tx.c b/drivers/net/wireless/ath/ath11k/dp_tx.c
+index cac970c92806a23ca766daff64c00a4744d72259..3d4135cd34036de5076a0eae9c803383b171f81f 100644
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -1044,6 +1044,8 @@ int ath11k_dp_tx_htt_h2t_ppdu_stats_req(struct ath11k *ar, u32 mask)
+ 	int ret;
+ 	int i;
+ 
++	guard(ath11k_awake)(ar->ab);
++
+ 	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
+ 		skb = ath11k_htc_alloc_skb(ab, len);
+ 		if (!skb)
+@@ -1082,6 +1084,8 @@ int ath11k_dp_tx_htt_rx_filter_setup(struct ath11k_base *ab, u32 ring_id,
+ 	enum htt_srng_ring_id htt_ring_id;
+ 	int ret;
+ 
++	guard(ath11k_awake)(ab);
++
+ 	skb = ath11k_htc_alloc_skb(ab, len);
+ 	if (!skb)
+ 		return -ENOMEM;
+@@ -1148,6 +1152,8 @@ ath11k_dp_tx_htt_h2t_ext_stats_req(struct ath11k *ar, u8 type,
+ 	int len = sizeof(*cmd);
+ 	int ret;
+ 
++	guard(ath11k_awake)(ar->ab);
++
+ 	skb = ath11k_htc_alloc_skb(ab, len);
+ 	if (!skb)
+ 		return -ENOMEM;
+diff --git a/drivers/net/wireless/ath/ath11k/mac.c b/drivers/net/wireless/ath/ath11k/mac.c
+index e20c8757605d020c5c4edf5fb6deb79c094d2c76..21655ecf2d4fbcfc2803c9b0f46492939bf837ee 100644
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -1321,6 +1321,8 @@ static int ath11k_mac_op_config(struct ieee80211_hw *hw, int radio_idx, u32 chan
+ 	struct ieee80211_conf *conf = &hw->conf;
+ 	int ret = 0;
+ 
++	guard(ath11k_awake)(ar->ab);
++
+ 	mutex_lock(&ar->conf_mutex);
+ 
+ 	if (changed & IEEE80211_CONF_CHANGE_MONITOR) {
+@@ -3561,6 +3563,8 @@ static void ath11k_mac_op_bss_info_changed(struct ieee80211_hw *hw,
+ 	u32 rate, param;
+ 	u32 ipv4_cnt;
+ 
++	guard(ath11k_awake)(ar->ab);
++
+ 	mutex_lock(&ar->conf_mutex);
+ 
+ 	if (changed & BSS_CHANGED_BEACON_INT) {
+@@ -4165,6 +4169,9 @@ static int ath11k_mac_handle_get_txpower(struct ath11k *ar,
+ 	if (test_bit(ATH11K_CAC_RUNNING, &ar->dev_flags))
+ 		return -EAGAIN;
+ 
++	if (ath11k_rpm_suspended(ab))
++		goto err_fallback;
++
+ 	ret = ath11k_mac_get_fw_stats(ar, ar->pdev->pdev_id, 0,
+ 				      WMI_REQUEST_PDEV_STAT);
+ 	if (ret) {
+@@ -4538,6 +4545,8 @@ static int ath11k_mac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+ 	int ret = 0;
+ 	u32 flags = 0;
+ 
++	guard(ath11k_awake)(ab);
++
+ 	/* BIP needs to be done in software */
+ 	if (key->cipher == WLAN_CIPHER_SUITE_AES_CMAC ||
+ 	    key->cipher == WLAN_CIPHER_SUITE_BIP_GMAC_128 ||
+@@ -6533,9 +6542,9 @@ static int ath11k_mac_mgmt_tx(struct ath11k *ar, struct sk_buff *skb,
+ 	return 0;
+ }
+ 
+-static void ath11k_mac_op_tx(struct ieee80211_hw *hw,
+-			     struct ieee80211_tx_control *control,
+-			     struct sk_buff *skb)
++static void __ath11k_mac_op_tx(struct ieee80211_hw *hw,
++			       struct ieee80211_tx_control *control,
++			       struct sk_buff *skb)
+ {
+ 	struct ath11k_skb_cb *skb_cb = ATH11K_SKB_CB(skb);
+ 	struct ath11k *ar = hw->priv;
+@@ -6580,6 +6589,46 @@ static void ath11k_mac_op_tx(struct ieee80211_hw *hw,
+ 	}
+ }
+ 
++static void ath11k_mac_op_tx(struct ieee80211_hw *hw,
++			     struct ieee80211_tx_control *control,
++			     struct sk_buff *skb)
++{
++	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
++	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
++	struct ath11k *ar = hw->priv;
++
++	/* Management frames go through a work and a command to the firmware */
++	if (((info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) ||
++	     !ieee80211_is_mgmt(hdr->frame_control)) &&
++	    ath11k_rpm_defer_tx(ar, skb))
++		return;
++
++	__ath11k_mac_op_tx(hw, control, skb);
++}
++
++/*
++ * A frame kept by ath11k_rpm_defer_tx(). Only a station is ever suspended, all
++ * its frames go to the AP. The interface and the key are still there: mac80211
++ * removes both with operations that wait for the resume, which gets here first.
++ */
++void ath11k_mac_tx_deferred(struct ath11k *ar, struct sk_buff *skb)
++{
++	struct ieee80211_vif *vif = IEEE80211_SKB_CB(skb)->control.vif;
++	struct ieee80211_tx_control control = {};
++
++	guard(rcu)();
++
++	control.sta = ieee80211_find_sta(vif, vif->cfg.ap_addr);
++	if (!control.sta) {
++		ieee80211_free_txskb(ar->hw, skb);
++		return;
++	}
++
++	local_bh_disable();
++	__ath11k_mac_op_tx(ar->hw, &control, skb);
++	local_bh_enable();
++}
++
+ void ath11k_mac_drain_tx(struct ath11k *ar)
+ {
+ 	/* make sure rcu-protected mac80211 tx path itself is drained */
+@@ -6646,6 +6695,9 @@ static int ath11k_mac_op_start(struct ieee80211_hw *hw)
+ 	struct ath11k_pdev *pdev = ar->pdev;
+ 	int ret;
+ 
++	guard(ath11k_awake)(ab);
++	ab->rpm.configured = false;
++
+ 	if (ath11k_ftm_mode) {
+ 		ath11k_warn(ab, "mac operations not supported in factory test mode\n");
+ 		return -EOPNOTSUPP;
+@@ -6782,6 +6834,8 @@ static void ath11k_mac_op_stop(struct ieee80211_hw *hw, bool suspend)
+ 	struct scan_chan_list_params *params;
+ 	int ret;
+ 
++	guard(ath11k_awake)(ar->ab);
++
+ 	ath11k_mac_drain_tx(ar);
+ 
+ 	mutex_lock(&ar->conf_mutex);
+@@ -6906,6 +6960,8 @@ static void ath11k_mac_op_update_vif_offload(struct ieee80211_hw *hw,
+ 	u32 param_id, param_value;
+ 	int ret;
+ 
++	guard(ath11k_awake)(ab);
++
+ 	param_id = WMI_VDEV_PARAM_TX_ENCAP_TYPE;
+ 	if (ath11k_frame_mode != ATH11K_HW_TXRX_ETHERNET ||
+ 	    (vif->type != NL80211_IFTYPE_STATION &&
+@@ -7121,6 +7177,8 @@ static int ath11k_mac_op_add_interface(struct ieee80211_hw *hw,
+ 	int ret, fbret;
+ 	int bit;
+ 
++	guard(ath11k_awake)(ab);
++
+ 	vif->driver_flags |= IEEE80211_VIF_SUPPORTS_UAPSD;
+ 
+ 	mutex_lock(&ar->conf_mutex);
+@@ -7387,6 +7445,8 @@ static void ath11k_mac_op_remove_interface(struct ieee80211_hw *hw,
+ 	int ret;
+ 	int i;
+ 
++	guard(ath11k_awake)(ab);
++
+ 	cancel_delayed_work_sync(&arvif->connection_loss_work);
+ 	cancel_work_sync(&arvif->bcn_tx_work);
+ 
+@@ -7470,6 +7530,8 @@ static void ath11k_mac_op_configure_filter(struct ieee80211_hw *hw,
+ {
+ 	struct ath11k *ar = hw->priv;
+ 
++	guard(ath11k_awake)(ar->ab);
++
+ 	mutex_lock(&ar->conf_mutex);
+ 
+ 	*total_flags &= SUPPORTED_FILTERS;
+@@ -7513,6 +7575,8 @@ static int ath11k_mac_op_ampdu_action(struct ieee80211_hw *hw,
+ 	struct ath11k *ar = hw->priv;
+ 	int ret = -EINVAL;
+ 
++	guard(ath11k_awake)(ar->ab);
++
+ 	mutex_lock(&ar->conf_mutex);
+ 
+ 	switch (params->action) {
+@@ -8680,6 +8744,8 @@ static void ath11k_mac_op_flush(struct ieee80211_hw *hw, struct ieee80211_vif *v
+ {
+ 	struct ath11k *ar = hw->priv;
+ 
++	guard(ath11k_awake)(ar->ab);
++
+ 	if (drop)
+ 		return;
+ 
+@@ -9336,6 +9402,10 @@ ath11k_mac_update_bss_chan_survey(struct ath11k *ar,
+ 	    ar->rx_channel != channel)
+ 		return;
+ 
++	/* the last survey will do */
++	if (ath11k_rpm_suspended(ar->ab))
++		return;
++
+ 	if (ar->scan.state != ATH11K_SCAN_IDLE) {
+ 		ath11k_dbg(ar->ab, ATH11K_DBG_MAC,
+ 			   "ignoring bss chan info req while scanning..\n");
+@@ -9442,6 +9512,7 @@ static void ath11k_mac_op_sta_statistics(struct ieee80211_hw *hw,
+ {
+ 	struct ath11k_sta *arsta = ath11k_sta_to_arsta(sta);
+ 	struct ath11k *ar = arsta->arvif->ar;
++	bool ask_fw = !ath11k_rpm_suspended(ar->ab);
+ 	s8 signal;
+ 	bool db2dbm = test_bit(WMI_TLV_SERVICE_HW_DB2DBM_CONVERSION_SUPPORT,
+ 			       ar->ab->wmi_ab.svc_map);
+@@ -9470,7 +9541,8 @@ static void ath11k_mac_op_sta_statistics(struct ieee80211_hw *hw,
+ 	ath11k_mac_put_chain_rssi(sinfo, arsta, "ppdu", false);
+ 
+ 	mutex_lock(&ar->conf_mutex);
+-	if (!(sinfo->filled & BIT_ULL(NL80211_STA_INFO_CHAIN_SIGNAL)) &&
++	if (ask_fw &&
++	    !(sinfo->filled & BIT_ULL(NL80211_STA_INFO_CHAIN_SIGNAL)) &&
+ 	    arsta->arvif->vdev_type == WMI_VDEV_TYPE_STA &&
+ 	    ar->ab->hw_params.supports_rssi_stats &&
+ 	    !ath11k_mac_get_fw_stats(ar, ar->pdev->pdev_id, 0,
+@@ -9479,7 +9551,7 @@ static void ath11k_mac_op_sta_statistics(struct ieee80211_hw *hw,
+ 	}
+ 
+ 	signal = arsta->rssi_comb;
+-	if (!signal &&
++	if (!signal && ask_fw &&
+ 	    arsta->arvif->vdev_type == WMI_VDEV_TYPE_STA &&
+ 	    ar->ab->hw_params.supports_rssi_stats &&
+ 	    !(ath11k_mac_get_fw_stats(ar, ar->pdev->pdev_id, 0,
+@@ -9970,6 +10042,11 @@ static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
+ 	struct ath11k_peer *peer;
+ 	int ret = 0;
+ 
++	guard(ath11k_awake)(ar->ab);
++
++	/* the wakeup patterns belong to the association */
++	ar->ab->rpm.configured = false;
++
+ 	/* cancel must be done outside the mutex to avoid deadlock */
+ 	if ((old_state == IEEE80211_STA_NONE &&
+ 	     new_state == IEEE80211_STA_NOTEXIST)) {
+diff --git a/drivers/net/wireless/ath/ath11k/mac.h b/drivers/net/wireless/ath/ath11k/mac.h
+index 127cb476b44b7fd2081f6cac29e763f757308079..5adc995b40b432fc8492175337811bbb08a35e27 100644
+--- a/drivers/net/wireless/ath/ath11k/mac.h
++++ b/drivers/net/wireless/ath/ath11k/mac.h
+@@ -161,6 +161,7 @@ struct ath11k *ath11k_mac_get_ar_by_vdev_id(struct ath11k_base *ab, u32 vdev_id)
+ struct ath11k *ath11k_mac_get_ar_by_pdev_id(struct ath11k_base *ab, u32 pdev_id);
+ 
+ void ath11k_mac_drain_tx(struct ath11k *ar);
++void ath11k_mac_tx_deferred(struct ath11k *ar, struct sk_buff *skb);
+ void ath11k_mac_peer_cleanup_all(struct ath11k *ar);
+ void ath11k_mac_tx_mgmt_pending_free(struct ath11k *ar);
+ u8 ath11k_mac_bw_to_mac80211_bw(u8 bw);
+diff --git a/drivers/net/wireless/ath/ath11k/mhi.c b/drivers/net/wireless/ath/ath11k/mhi.c
+index bca495e11eb1472b8267cabb000075184470e4a7..4678e49d21d371978a9666ec5a971acd33229076 100644
+--- a/drivers/net/wireless/ath/ath11k/mhi.c
++++ b/drivers/net/wireless/ath/ath11k/mhi.c
+@@ -9,6 +9,7 @@
+ #include <linux/firmware.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
++#include <linux/pm_runtime.h>
+ #include <linux/ioport.h>
+ 
+ #include "core.h"
+@@ -226,13 +227,23 @@ static int ath11k_mhi_get_msi(struct ath11k_pci *ab_pci)
+ 	return 0;
+ }
+ 
++/* MHI has something for the device or got an event from it; any context */
+ static int ath11k_mhi_op_runtime_get(struct mhi_controller *mhi_cntrl)
+ {
+-	return 0;
++	struct ath11k_base *ab = dev_get_drvdata(mhi_cntrl->cntrl_dev);
++
++	return ab->rpm.capable ? pm_runtime_get(mhi_cntrl->cntrl_dev) : 0;
+ }
+ 
+ static void ath11k_mhi_op_runtime_put(struct mhi_controller *mhi_cntrl)
+ {
++	struct ath11k_base *ab = dev_get_drvdata(mhi_cntrl->cntrl_dev);
++
++	if (!ab->rpm.capable)
++		return;
++
++	pm_runtime_mark_last_busy(mhi_cntrl->cntrl_dev);
++	pm_runtime_put_autosuspend(mhi_cntrl->cntrl_dev);
+ }
+ 
+ static char *ath11k_mhi_op_callback_to_str(enum mhi_callback reason)
+@@ -478,14 +489,16 @@ int ath11k_mhi_suspend(struct ath11k_pci *ab_pci)
+ 	struct ath11k_base *ab = ab_pci->ab;
+ 	int ret;
+ 
+-	if (ab->drv_sleep) {
++	if (ab->drv_sleep || ab->rpm.entering) {
+ 		ret = mhi_pm_fast_suspend(ab_pci->mhi_ctrl);
+ 		if (ret) {
+-			ath11k_warn(ab, "failed to fast suspend mhi: %d", ret);
++			if (!ab->rpm.entering)
++				ath11k_warn(ab, "failed to fast suspend mhi: %d", ret);
+ 			return ret;
+ 		}
+ 		ab_pci->mhi_fast_suspended = true;
+-		ath11k_info(ab, "mhi fast suspended for DRV\n");
++		if (!ab->rpm.entering)
++			ath11k_info(ab, "mhi fast suspended for DRV\n");
+ 		return 0;
+ 	}
+ 
+diff --git a/drivers/net/wireless/ath/ath11k/pci.c b/drivers/net/wireless/ath/ath11k/pci.c
+index 0475b384174580d1427b3f7ef39aaa31a839d014..3ff7948a81270b82f484fc7e28f11ed550dc0d19 100644
+--- a/drivers/net/wireless/ath/ath11k/pci.c
++++ b/drivers/net/wireless/ath/ath11k/pci.c
+@@ -7,6 +7,7 @@
+ #include <linux/module.h>
+ #include <linux/msi.h>
+ #include <linux/pci.h>
++#include <linux/pm_runtime.h>
+ #include <linux/interrupt.h>
+ #include <linux/of.h>
+ #include <linux/time.h>
+@@ -968,6 +969,68 @@ static int ath11k_pci_set_irq_affinity_hint(struct ath11k_pci *ab_pci,
+ 	return irq_set_affinity_and_hint(ab_pci->pdev->irq, m);
+ }
+ 
++static irqreturn_t ath11k_pci_drv_wake_handler(int irq, void *data);
++static int ath11k_pci_request_wake_irq(struct ath11k_base *ab);
++
++/*
++ * Before the first use of MHI: from here on references are counted. The PCI
++ * core holds one for the probe, and one more until power/control is auto.
++ */
++static void ath11k_pci_rpm_prepare(struct ath11k_pci *ab_pci)
++{
++	struct ath11k_base *ab = ab_pci->ab;
++	int irq;
++
++	if (!ath11k_rpm_wanted() ||
++	    !test_bit(ATH11K_FLAG_MULTI_MSI_VECTORS, &ab->dev_flags))
++		return;
++
++	irq = ath11k_pci_request_wake_irq(ab);
++	if (irq < 0) {
++		ath11k_warn(ab, "no runtime PM without wake MSI: %d\n", irq);
++		return;
++	}
++
++	ab_pci->rpm_wake_irq = irq;
++	ab->rpm.capable = true;
++}
++
++static void ath11k_pci_rpm_unprepare(struct ath11k_pci *ab_pci)
++{
++	if (!ab_pci->rpm_wake_irq)
++		return;
++
++	free_irq(ab_pci->rpm_wake_irq, ab_pci->ab);
++	ab_pci->rpm_wake_irq = 0;
++}
++
++/* Give back the reference of the probe */
++static void ath11k_pci_rpm_start(struct ath11k_pci *ab_pci)
++{
++	struct device *dev = ab_pci->ab->dev;
++
++	if (!ab_pci->ab->rpm.capable)
++		return;
++
++	pm_runtime_set_autosuspend_delay(dev, ATH11K_RPM_AUTOSUSPEND_MS);
++	pm_runtime_use_autosuspend(dev);
++	pm_runtime_mark_last_busy(dev);
++	pm_runtime_put_autosuspend(dev);
++	ath11k_info(ab_pci->ab, "runtime PM possible\n");
++}
++
++/* At remove; the PCI core has resumed the device */
++static void ath11k_pci_rpm_stop(struct ath11k_pci *ab_pci)
++{
++	struct device *dev = ab_pci->ab->dev;
++
++	if (!ab_pci->ab->rpm.capable)
++		return;
++
++	pm_runtime_get_sync(dev);
++	pm_runtime_dont_use_autosuspend(dev);
++}
++
+ static int ath11k_pci_probe(struct pci_dev *pdev,
+ 			    const struct pci_device_id *pci_dev)
+ {
+@@ -1114,6 +1177,8 @@ static int ath11k_pci_probe(struct pci_dev *pdev,
+ 		goto err_pci_free_region;
+ 	}
+ 
++	ath11k_pci_rpm_prepare(ab_pci);
++
+ 	ret = ath11k_core_pre_init(ab);
+ 	if (ret)
+ 		goto err_pci_disable_msi;
+@@ -1165,6 +1230,7 @@ static int ath11k_pci_probe(struct pci_dev *pdev,
+ 		goto err_free_irq;
+ 	}
+ 	ath11k_qmi_fwreset_from_cold_boot(ab);
++	ath11k_pci_rpm_start(ab_pci);
+ 	return 0;
+ 
+ err_free_irq:
+@@ -1185,6 +1251,7 @@ static int ath11k_pci_probe(struct pci_dev *pdev,
+ 	ath11k_pci_set_irq_affinity_hint(ab_pci, NULL);
+ 
+ err_pci_disable_msi:
++	ath11k_pci_rpm_unprepare(ab_pci);
+ 	ath11k_pci_free_msi(ab_pci);
+ 
+ err_pci_free_region:
+@@ -1201,6 +1268,7 @@ static void ath11k_pci_remove(struct pci_dev *pdev)
+ 	struct ath11k_base *ab = pci_get_drvdata(pdev);
+ 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
+ 
++	ath11k_pci_rpm_stop(ab_pci);
+ 	ath11k_pci_set_irq_affinity_hint(ab_pci, NULL);
+ 
+ 	if (test_bit(ATH11K_FLAG_QMI_FAIL, &ab->dev_flags)) {
+@@ -1222,6 +1290,7 @@ static void ath11k_pci_remove(struct pci_dev *pdev)
+ 	ath11k_mhi_unregister(ab_pci);
+ 
+ 	ath11k_pcic_free_irq(ab);
++	ath11k_pci_rpm_unprepare(ab_pci);
+ 	ath11k_pci_free_msi(ab_pci);
+ 	ath11k_pci_free_region(ab_pci);
+ 
+@@ -1235,6 +1304,9 @@ static void ath11k_pci_shutdown(struct pci_dev *pdev)
+ 	struct ath11k_base *ab = pci_get_drvdata(pdev);
+ 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
+ 
++	/* for good */
++	ath11k_rpm_get(ab);
++
+ 	ath11k_pci_set_irq_affinity_hint(ab_pci, NULL);
+ 
+ 	spin_lock_bh(&ab->base_lock);
+@@ -1290,9 +1362,29 @@ static irqreturn_t ath11k_pci_drv_wake_handler(int irq, void *data)
+ 	struct ath11k_base *ab = data;
+ 
+ 	ath11k_dbg(ab, ATH11K_DBG_PCI, "wake msi\n");
++	ath11k_rpm_wake_irq(ab);
+ 	return IRQ_HANDLED;
+ }
+ 
++/* Returns the interrupt, now requested, or a negative error code */
++static int ath11k_pci_request_wake_irq(struct ath11k_base *ab)
++{
++	u32 data, base;
++	int num, irq, ret;
++
++	ret = ath11k_pcic_get_user_msi_assignment(ab, "WAKE", &num, &data, &base);
++	if (ret)
++		return ret;
++
++	irq = pci_irq_vector(ath11k_pci_priv(ab)->pdev, base);
++	if (irq < 0)
++		return irq;
++
++	ret = request_irq(irq, ath11k_pci_drv_wake_handler, 0, "ath11k_wake", ab);
++
++	return ret ? ret : irq;
++}
++
+ static void ath11k_pci_drv_wake_arm(struct ath11k_base *ab)
+ {
+ 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
+@@ -1306,21 +1398,12 @@ static void ath11k_pci_drv_wake_arm(struct ath11k_base *ab)
+ 	 * system (freed again at resume_early).
+ 	 */
+ 	ab_pci->drv_wake_irq = 0;
+-	{
+-		u32 data, base;
+-		int num;
+-
+-		if (!ath11k_pcic_get_user_msi_assignment(ab, "WAKE", &num, &data,
+-							 &base)) {
+-			irq = pci_irq_vector(pdev, base);
+-			ret = irq < 0 ? irq :
+-			      request_irq(irq, ath11k_pci_drv_wake_handler, 0,
+-					  "ath11k_wake", ab);
+-			if (ret)
+-				ath11k_warn(ab, "DRV: no wake MSI: %d\n", ret);
+-			else
+-				ab_pci->drv_wake_irq = irq;
+-		}
++	if (!ab_pci->rpm_wake_irq) {
++		irq = ath11k_pci_request_wake_irq(ab);
++		if (irq < 0)
++			ath11k_warn(ab, "DRV: no wake MSI: %d\n", irq);
++		else
++			ab_pci->drv_wake_irq = irq;
+ 	}
+ 
+ 	for (i = 0; i < 32; i++) {
+@@ -1391,12 +1474,54 @@ static __maybe_unused int ath11k_pci_pm_resume_early(struct device *dev)
+ 	return ret;
+ }
+ 
++static __maybe_unused int ath11k_pci_pm_runtime_suspend(struct device *dev)
++{
++	struct ath11k_base *ab = dev_get_drvdata(dev);
++	struct pci_dev *pdev = to_pci_dev(dev);
++	int ret;
++
++	if (!ab->rpm.capable)
++		return -EBUSY;
++
++	ret = ath11k_rpm_suspend(ab);
++	if (ret)
++		return ret;
++
++	/* The firmware goes on: no D3hot, not for the Root Port either */
++	pci_save_state(pdev);
++	pdev->runtime_d0 = true;
++
++	return 0;
++}
++
++static __maybe_unused int ath11k_pci_pm_runtime_resume(struct device *dev)
++{
++	ath11k_rpm_resume(dev_get_drvdata(dev));
++
++	return 0;
++}
++
+ static const struct dev_pm_ops __maybe_unused ath11k_pci_pm_ops = {
+ 	SET_SYSTEM_SLEEP_PM_OPS(ath11k_pci_pm_suspend,
+ 				ath11k_pci_pm_resume)
+ 	SET_LATE_SYSTEM_SLEEP_PM_OPS(ath11k_pci_pm_suspend_late,
+ 				     ath11k_pci_pm_resume_early)
++	SET_RUNTIME_PM_OPS(ath11k_pci_pm_runtime_suspend,
++			   ath11k_pci_pm_runtime_resume, NULL)
++};
++
++static ssize_t runtime_pm_stats_show(struct device *dev,
++				     struct device_attribute *attr, char *buf)
++{
++	return ath11k_rpm_stats(dev_get_drvdata(dev), buf);
++}
++static DEVICE_ATTR_RO(runtime_pm_stats);
++
++static struct attribute *ath11k_pci_attrs[] = {
++	&dev_attr_runtime_pm_stats.attr,
++	NULL,
+ };
++ATTRIBUTE_GROUPS(ath11k_pci);
+ 
+ static struct pci_driver ath11k_pci_driver = {
+ 	.name = "ath11k_pci",
+@@ -1404,6 +1529,7 @@ static struct pci_driver ath11k_pci_driver = {
+ 	.probe = ath11k_pci_probe,
+ 	.remove = ath11k_pci_remove,
+ 	.shutdown = ath11k_pci_shutdown,
++	.driver.dev_groups = ath11k_pci_groups,
+ #ifdef CONFIG_PM
+ 	.driver.pm = &ath11k_pci_pm_ops,
+ #endif
+diff --git a/drivers/net/wireless/ath/ath11k/pci.h b/drivers/net/wireless/ath/ath11k/pci.h
+index 2e0fed036acc170a278ca931d41d0b1584b2be3b..0c67b2e8c89aa0bd1ac0249b8ce8dec29495e781 100644
+--- a/drivers/net/wireless/ath/ath11k/pci.h
++++ b/drivers/net/wireless/ath/ath11k/pci.h
+@@ -80,6 +80,8 @@ struct ath11k_pci {
+ 	u32 drv_wake_armed;
+ 	/* the firmware's wake MSI, requested for a DRV sleep */
+ 	int drv_wake_irq;
++	/* the same, requested from probe on for runtime PM */
++	int rpm_wake_irq;
+ };
+ 
+ static inline struct ath11k_pci *ath11k_pci_priv(struct ath11k_base *ab)
+diff --git a/drivers/net/wireless/ath/ath11k/pcic.c b/drivers/net/wireless/ath/ath11k/pcic.c
+index 2259adc3bbdc67e6c2488ec4bd8c139fff0a9c11..56796f34bfd8c9e6f8bb3ef6d5d88b18e08c7d32 100644
+--- a/drivers/net/wireless/ath/ath11k/pcic.c
++++ b/drivers/net/wireless/ath/ath11k/pcic.c
+@@ -176,6 +176,9 @@ void ath11k_pcic_write32(struct ath11k_base *ab, u32 offset, u32 value)
+ 	int ret = 0;
+ 	bool wakeup_required;
+ 
++	if (ath11k_rpm_reg_blocked(ab, offset))
++		return;
++
+ 	/* for offset beyond BAR + 4K - 32, may
+ 	 * need to wakeup the device to access.
+ 	 */
+@@ -209,6 +212,9 @@ u32 ath11k_pcic_read32(struct ath11k_base *ab, u32 offset)
+ 	u32 val;
+ 	bool wakeup_required;
+ 
++	if (ath11k_rpm_reg_blocked(ab, offset))
++		return ~0;
++
+ 	/* for offset beyond BAR + 4K - 32, may
+ 	 * need to wakeup the device to access.
+ 	 */
+@@ -233,6 +239,9 @@ int ath11k_pcic_read(struct ath11k_base *ab, void *buf, u32 start, u32 end)
+ 	u32 *data = buf;
+ 	u32 i;
+ 
++	if (ath11k_rpm_reg_blocked(ab, start))
++		return -EBUSY;
++
+ 	/* for offset beyond BAR + 4K - 32, may
+ 	 * need to wakeup the device to access.
+ 	 */
+diff --git a/drivers/net/wireless/ath/ath11k/rpm.c b/drivers/net/wireless/ath/ath11k/rpm.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..312e158215b5aae71947d05b2d065b9d69a9a63f
+--- /dev/null
++++ b/drivers/net/wireless/ath/ath11k/rpm.c
+@@ -0,0 +1,493 @@
++// SPDX-License-Identifier: BSD-3-Clause-Clear
++/*
++ * Runtime PM of an associated, idle PCIe device
++ *
++ * While the system is awake and nothing is sent or received the host needs no
++ * access to the device. Its firmware stays associated in WoW, as in a system
++ * sleep with drv_sleep, the host side of MHI is suspended and the device is left
++ * in D0. The PCIe controller may then leave the link to another processor and
++ * drop its clocks and power domains (pcie_qcom.drv_runtime).
++ *
++ * Back to work:
++ *  - a frame for us or an event of the connection: the firmware raises its wake
++ *    MSI (or an MHI one), the handler requests a resume
++ *  - a frame to send: kept in a list, sent at the end of the resume
++ *  - a command to the firmware, an operation of mac80211: takes a reference and
++ *    waits for the resume
++ *
++ * The callbacks take no lock a caller of ath11k_rpm_get() may hold: only
++ * conf_mutex, and that with a trylock. The commands they send themselves are
++ * told apart by the task.
++ */
++
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/sched.h>
++#include <linux/sysfs.h>
++
++#include "core.h"
++#include "debug.h"
++#include "dp_rx.h"
++#include "hif.h"
++#include "mac.h"
++#include "wow.h"
++
++#define ATH11K_RPM_MAX_FAILURES		3
++
++static bool runtime_pm;
++module_param(runtime_pm, bool, 0644);
++MODULE_PARM_DESC(runtime_pm,
++		 "Runtime suspend an idle, associated device (needs drv_sleep); read at probe, then switched by power/control of the device (default: off)");
++
++bool ath11k_rpm_wanted(void)
++{
++	return READ_ONCE(runtime_pm);
++}
++EXPORT_SYMBOL(ath11k_rpm_wanted);
++
++void ath11k_rpm_init(struct ath11k_base *ab)
++{
++	spin_lock_init(&ab->rpm.tx_lock);
++	skb_queue_head_init(&ab->rpm.txq);
++}
++
++static bool ath11k_rpm_own_context(struct ath11k_base *ab)
++{
++	return READ_ONCE(ab->rpm.owner) == current;
++}
++
++/* May sleep. Always takes the reference: a failed resume starts a recovery */
++void ath11k_rpm_get(struct ath11k_base *ab)
++{
++	if (!ab->rpm.capable || ath11k_rpm_own_context(ab))
++		return;
++
++	pm_runtime_get_sync(ab->dev);
++}
++EXPORT_SYMBOL(ath11k_rpm_get);
++
++void ath11k_rpm_put(struct ath11k_base *ab)
++{
++	if (!ab->rpm.capable || ath11k_rpm_own_context(ab))
++		return;
++
++	pm_runtime_mark_last_busy(ab->dev);
++	pm_runtime_put_autosuspend(ab->dev);
++}
++EXPORT_SYMBOL(ath11k_rpm_put);
++
++/* Traffic: start the autosuspend delay again. For any context */
++void ath11k_rpm_busy(struct ath11k_base *ab)
++{
++	if (ab->rpm.capable)
++		pm_runtime_mark_last_busy(ab->dev);
++}
++
++void ath11k_rpm_wake_irq(struct ath11k_base *ab)
++{
++	if (!ab->rpm.capable)
++		return;
++
++	atomic_inc(&ab->rpm.wake_irqs);
++	pm_request_resume(ab->dev);
++}
++EXPORT_SYMBOL(ath11k_rpm_wake_irq);
++
++/*
++ * The last guard: an access over a link whose clocks are off resets the system.
++ * Nothing should get here. A lost write of a ring pointer is made good by the
++ * next one, which has the pointer's then current value.
++ */
++bool ath11k_rpm_reg_blocked(struct ath11k_base *ab, u32 offset)
++{
++	if (likely(!test_bit(ATH11K_FLAG_LINK_SUSPENDED, &ab->dev_flags)))
++		return false;
++
++	if (atomic_inc_return(&ab->rpm.reg_blocked) == 1)
++		ath11k_warn(ab, "register 0x%x accessed while runtime suspended\n",
++			    offset);
++	pm_request_resume(ab->dev);
++	return true;
++}
++
++/* mac80211 asks for statistics every few seconds: not worth a resume */
++bool ath11k_rpm_suspended(struct ath11k_base *ab)
++{
++	return ab->rpm.capable && READ_ONCE(ab->rpm.blocked);
++}
++
++/* Called with the RCU read lock held, which ath11k_rpm_suspend() waits for */
++bool ath11k_rpm_defer_tx(struct ath11k *ar, struct sk_buff *skb)
++{
++	struct ath11k_rpm *rpm = &ar->ab->rpm;
++
++	if (!rpm->capable)
++		return false;
++
++	pm_runtime_mark_last_busy(ar->ab->dev);
++
++	if (likely(!READ_ONCE(rpm->blocked)))
++		return false;
++
++	scoped_guard(spinlock_bh, &rpm->tx_lock) {
++		if (!rpm->blocked)
++			return false;
++		__skb_queue_tail(&rpm->txq, skb);
++	}
++
++	atomic_inc(&rpm->tx_deferred);
++	pm_request_resume(ar->ab->dev);
++	return true;
++}
++
++/* Send what was kept, then open the data path, in this order */
++static void ath11k_rpm_open_tx(struct ath11k *ar)
++{
++	struct ath11k_rpm *rpm = &ar->ab->rpm;
++	struct sk_buff *skb;
++
++	for (;;) {
++		spin_lock_bh(&rpm->tx_lock);
++		skb = __skb_dequeue(&rpm->txq);
++		if (!skb)
++			WRITE_ONCE(rpm->blocked, false);
++		spin_unlock_bh(&rpm->tx_lock);
++		if (!skb)
++			return;
++		ath11k_mac_tx_deferred(ar, skb);
++	}
++}
++
++static bool ath11k_rpm_device_ready(struct ath11k_base *ab)
++{
++	return test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags) &&
++	       !test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags) &&
++	       !test_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags) &&
++	       !test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags) &&
++	       !test_bit(ATH11K_FLAG_QMI_FAIL, &ab->dev_flags) &&
++	       test_bit(ATH11K_FLAG_CE_IRQ_ENABLED, &ab->dev_flags) &&
++	       test_bit(ATH11K_FLAG_EXT_IRQ_ENABLED, &ab->dev_flags) &&
++	       !ab->is_reset && !READ_ONCE(ab->bg_resume_pending) &&
++	       ab->fw_qcom_caps && ab->num_radios == 1 && ab->pdevs[0].ar;
++}
++
++/*
++ * One associated station and nothing else, or no interface at all: 0.
++ * -EBUSY: soon perhaps; -EPERM: not before mac80211 changes something, which
++ * takes a reference and so starts the autosuspend delay again.
++ */
++static int ath11k_rpm_mac_idle(struct ath11k *ar)
++{
++	struct ath11k_vif *arvif;
++	int up = 0;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	if (ar->state == ATH11K_STATE_OFF)
++		return list_empty(&ar->arvifs) ? 0 : -EPERM;
++
++	if (ar->state != ATH11K_STATE_ON ||
++	    test_bit(ATH11K_CAC_RUNNING, &ar->dev_flags) ||
++	    test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags) ||
++	    test_bit(ATH11K_FLAG_MONITOR_CONF_ENABLED, &ar->monitor_flags))
++		return -EPERM;
++
++	scoped_guard(spinlock_bh, &ar->data_lock)
++		if (ar->scan.state != ATH11K_SCAN_IDLE)
++			return -EBUSY;
++
++	list_for_each_entry(arvif, &ar->arvifs, list) {
++		if (arvif->vdev_type != WMI_VDEV_TYPE_STA)
++			return -EPERM;
++		if (arvif->is_up)
++			up++;
++	}
++
++	return up == 1 ? 0 : -EPERM;
++}
++
++static bool ath11k_rpm_tx_pending(struct ath11k *ar)
++{
++	return atomic_read(&ar->dp.num_tx_pending) ||
++	       atomic_read(&ar->num_pending_mgmt_tx) ||
++	       !skb_queue_empty_lockless(&ar->wmi_mgmt_tx_queue);
++}
++
++static bool ath11k_rpm_ring_pending(struct ath11k_base *ab, u32 ring_id)
++{
++	struct hal_srng *srng = &ab->hal.srng_list[ring_id];
++
++	guard(spinlock_bh)(&srng->lock);
++	return srng->initialized &&
++	       ath11k_hal_srng_dst_num_free(ab, srng, true);
++}
++
++/* Frames or events in rings whose interrupts are off by now? Reads memory only */
++static bool ath11k_rpm_rx_pending(struct ath11k_base *ab)
++{
++	struct ath11k_ce_pipe *pipe;
++	int i;
++
++	for (i = 0; i < DP_REO_DST_RING_MAX; i++)
++		if (ath11k_rpm_ring_pending(ab, ab->dp.reo_dst_ring[i].ring_id))
++			return true;
++
++	if (ath11k_rpm_ring_pending(ab, ab->dp.rx_rel_ring.ring_id) ||
++	    ath11k_rpm_ring_pending(ab, ab->dp.reo_except_ring.ring_id))
++		return true;
++
++	for (i = 0; i < ab->hw_params.ce_count; i++) {
++		pipe = &ab->ce.ce_pipe[i];
++		if (ath11k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR ||
++		    !pipe->status_ring)
++			continue;
++		if (ath11k_rpm_ring_pending(ab, pipe->status_ring->hal_ring_id))
++			return true;
++	}
++
++	return false;
++}
++
++static int ath11k_rpm_refuse(struct ath11k_base *ab, enum ath11k_rpm_refusal why)
++{
++	ab->rpm.refused[why]++;
++
++	/* With a new expiry time the PM core tries again by itself */
++	if (why != ATH11K_RPM_REFUSED_DEVICE && why != ATH11K_RPM_REFUSED_MAC &&
++	    why != ATH11K_RPM_REFUSED_BROKEN)
++		pm_runtime_mark_last_busy(ab->dev);
++
++	return -EBUSY;
++}
++
++static bool ath11k_rpm_broken(struct ath11k_base *ab)
++{
++	return ab->rpm.failures >= ATH11K_RPM_MAX_FAILURES ||
++	       ab->rpm.resume_failures >= ATH11K_RPM_MAX_FAILURES;
++}
++
++static void ath11k_rpm_failed(struct ath11k_base *ab, const char *what, int ret)
++{
++	ab->rpm.failures++;
++	if (ath11k_rpm_broken(ab))
++		ath11k_warn(ab, "runtime suspend: %s: %d, not tried again\n", what, ret);
++	else
++		ath11k_warn(ab, "runtime suspend: %s: %d\n", what, ret);
++}
++
++/* The firmware does not answer: as after a crash. Waits for our callback */
++static void ath11k_rpm_reset_device(struct ath11k_base *ab)
++{
++	ab->rpm.configured = false;
++
++	guard(spinlock_bh)(&ab->base_lock);
++	if (!test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags))
++		queue_work(ab->workqueue_aux, &ab->reset_work);
++}
++
++static void ath11k_rpm_irqs(struct ath11k_base *ab, bool enable)
++{
++	if (enable) {
++		ath11k_hif_ce_irq_enable(ab);
++		ath11k_hif_irq_enable(ab);
++	} else {
++		ath11k_hif_irq_disable(ab);
++		ath11k_hif_ce_irq_disable(ab);
++	}
++}
++
++/*
++ * The runtime suspend callback. An error is always -EBUSY, with the device
++ * working as before: the PM core gives up for good on any other.
++ */
++int ath11k_rpm_suspend(struct ath11k_base *ab)
++{
++	enum ath11k_rpm_refusal why = ATH11K_RPM_REFUSED_FW;
++	struct ath11k_rpm *rpm = &ab->rpm;
++	ktime_t start = ktime_get();
++	struct ath11k *ar;
++	int ret;
++
++	if (ath11k_rpm_broken(ab))
++		return ath11k_rpm_refuse(ab, ATH11K_RPM_REFUSED_BROKEN);
++
++	if (!ath11k_rpm_device_ready(ab))
++		return ath11k_rpm_refuse(ab, ATH11K_RPM_REFUSED_DEVICE);
++
++	ar = ab->pdevs[0].ar;
++
++	/* The holder may be waiting for this suspend to finish */
++	if (!mutex_trylock(&ar->conf_mutex))
++		return ath11k_rpm_refuse(ab, ATH11K_RPM_REFUSED_LOCKED);
++
++	ret = ath11k_rpm_mac_idle(ar);
++	if (ret) {
++		mutex_unlock(&ar->conf_mutex);
++		return ath11k_rpm_refuse(ab, ret == -EBUSY ?
++					 ATH11K_RPM_REFUSED_LOCKED :
++					 ATH11K_RPM_REFUSED_MAC);
++	}
++
++	WRITE_ONCE(rpm->owner, current);
++
++	scoped_guard(spinlock_bh, &rpm->tx_lock)
++		WRITE_ONCE(rpm->blocked, true);
++	synchronize_net();
++
++	if (ath11k_rpm_tx_pending(ar)) {
++		why = ATH11K_RPM_REFUSED_TX;
++		goto open_tx;
++	}
++
++	ret = ath11k_dp_rx_pktlog_stop(ab, true);
++	if (ret)
++		goto start_pktlog;
++
++	if (ar->state == ATH11K_STATE_ON && !rpm->configured) {
++		ret = ath11k_wow_runtime_config(ar);
++		if (ret) {
++			ath11k_rpm_failed(ab, "wakeup events", ret);
++			goto start_pktlog;
++		}
++		rpm->configured = true;
++	}
++
++	rpm->entering = true;
++
++	/* -EAGAIN: the firmware is busy */
++	ret = ath11k_wow_try_enable(ab);
++	if (ret) {
++		if (ret != -EAGAIN)
++			ath11k_rpm_failed(ab, "wow", ret);
++		/* It may still go to WoW, with nobody to wake it */
++		if (ret == -ETIMEDOUT)
++			ath11k_rpm_reset_device(ab);
++		goto entered;
++	}
++
++	ath11k_dp_rx_pktlog_stop(ab, false);
++	ath11k_ce_stop_shadow_timers(ab);
++	ath11k_dp_stop_shadow_timers(ab);
++	ath11k_rpm_irqs(ab, false);
++
++	/* What came before the firmware went to WoW raises no wake MSI */
++	if (ath11k_rpm_rx_pending(ab)) {
++		why = ATH11K_RPM_REFUSED_RX;
++		goto wakeup;
++	}
++
++	ret = ath11k_hif_suspend(ab);
++	if (ret) {
++		if (ret != -EBUSY)
++			ath11k_rpm_failed(ab, "mhi", ret);
++		goto wakeup;
++	}
++
++	set_bit(ATH11K_FLAG_LINK_SUSPENDED, &ab->dev_flags);
++	rpm->entering = false;
++	rpm->suspends++;
++	rpm->last_suspend_us = ktime_us_delta(ktime_get(), start);
++
++	WRITE_ONCE(rpm->owner, NULL);
++	mutex_unlock(&ar->conf_mutex);
++	return 0;
++
++wakeup:
++	ath11k_rpm_irqs(ab, true);
++	ret = ath11k_wow_wakeup(ab);
++	if (ret) {
++		ath11k_rpm_failed(ab, "wakeup after refusal", ret);
++		ath11k_rpm_reset_device(ab);
++	}
++entered:
++	rpm->entering = false;
++start_pktlog:
++	ath11k_dp_rx_pktlog_start(ab);
++open_tx:
++	ath11k_rpm_open_tx(ar);
++	WRITE_ONCE(rpm->owner, NULL);
++	mutex_unlock(&ar->conf_mutex);
++	return ath11k_rpm_refuse(ab, why);
++}
++EXPORT_SYMBOL(ath11k_rpm_suspend);
++
++/*
++ * The runtime resume callback; the link is back. No conf_mutex: the caller of
++ * ath11k_rpm_get() may hold it. No error either, the PM core would refuse every
++ * later resume: a device that does not come back is reset like a crashed one.
++ */
++void ath11k_rpm_resume(struct ath11k_base *ab)
++{
++	struct ath11k_rpm *rpm = &ab->rpm;
++	ktime_t start = ktime_get();
++	int ret;
++
++	WRITE_ONCE(rpm->owner, current);
++	clear_bit(ATH11K_FLAG_LINK_SUSPENDED, &ab->dev_flags);
++
++	ret = ath11k_hif_resume(ab);
++	/* also after an error: the recovery disables them once more */
++	ath11k_rpm_irqs(ab, true);
++	if (!ret)
++		ret = ath11k_wow_wakeup(ab);
++
++	if (ret) {
++		rpm->resume_failures++;
++		ath11k_rpm_failed(ab, "no resume, resetting the device", ret);
++		ath11k_rpm_reset_device(ab);
++	} else {
++		rpm->failures = 0;
++		ath11k_dp_rx_pktlog_start(ab);
++	}
++
++	ath11k_rpm_open_tx(ab->pdevs[0].ar);
++
++	rpm->resumes++;
++	rpm->last_resume_us = ktime_us_delta(ktime_get(), start);
++	rpm->max_resume_us = max(rpm->max_resume_us, rpm->last_resume_us);
++	WRITE_ONCE(rpm->owner, NULL);
++}
++EXPORT_SYMBOL(ath11k_rpm_resume);
++
++/* System sleep starts from a resumed device and keeps its own way */
++void ath11k_rpm_sleep_prepare(struct ath11k_base *ab, bool prepare)
++{
++	if (prepare == ab->rpm.sleep_ref)
++		return;
++
++	ab->rpm.sleep_ref = prepare;
++	if (prepare)
++		ath11k_rpm_get(ab);
++	else
++		ath11k_rpm_put(ab);
++}
++
++ssize_t ath11k_rpm_stats(struct ath11k_base *ab, char *buf)
++{
++	static const char * const why[ATH11K_RPM_REFUSED_MAX] = {
++		[ATH11K_RPM_REFUSED_DEVICE] = "device",
++		[ATH11K_RPM_REFUSED_LOCKED] = "locked",
++		[ATH11K_RPM_REFUSED_MAC] = "mac",
++		[ATH11K_RPM_REFUSED_TX] = "tx",
++		[ATH11K_RPM_REFUSED_RX] = "rx",
++		[ATH11K_RPM_REFUSED_FW] = "firmware",
++		[ATH11K_RPM_REFUSED_BROKEN] = "broken",
++	};
++	struct ath11k_rpm *rpm = &ab->rpm;
++	int i, len;
++
++	len = sysfs_emit(buf,
++			 "capable %d\nsuspends %u\nresumes %u\nresume_failures %u\nfailures %u\nlast_suspend_us %u\nlast_resume_us %u\nmax_resume_us %u\nwake_irqs %d\ntx_deferred %d\nreg_blocked %d\n",
++			 rpm->capable, rpm->suspends, rpm->resumes,
++			 rpm->resume_failures, rpm->failures,
++			 rpm->last_suspend_us, rpm->last_resume_us,
++			 rpm->max_resume_us, atomic_read(&rpm->wake_irqs),
++			 atomic_read(&rpm->tx_deferred),
++			 atomic_read(&rpm->reg_blocked));
++	for (i = 0; i < ATH11K_RPM_REFUSED_MAX; i++)
++		len += sysfs_emit_at(buf, len, "refused_%s %u\n", why[i],
++				     rpm->refused[i]);
++
++	return len;
++}
++EXPORT_SYMBOL(ath11k_rpm_stats);
+diff --git a/drivers/net/wireless/ath/ath11k/rpm.h b/drivers/net/wireless/ath/ath11k/rpm.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..6b92303bdf0eeae9baacee414d53d57b8b66d1e7
+--- /dev/null
++++ b/drivers/net/wireless/ath/ath11k/rpm.h
+@@ -0,0 +1,82 @@
++/* SPDX-License-Identifier: BSD-3-Clause-Clear */
++/*
++ * Runtime PM of an associated, idle PCIe device, see rpm.c
++ */
++
++#ifndef ATH11K_RPM_H
++#define ATH11K_RPM_H
++
++#include <linux/cleanup.h>
++#include <linux/skbuff.h>
++#include <linux/spinlock.h>
++#include <linux/types.h>
++
++struct ath11k;
++struct ath11k_base;
++struct task_struct;
++
++/* cnss2 uses the same delay */
++#define ATH11K_RPM_AUTOSUSPEND_MS	500
++
++enum ath11k_rpm_refusal {
++	ATH11K_RPM_REFUSED_DEVICE,	/* starting, recovering, not ready */
++	ATH11K_RPM_REFUSED_LOCKED,	/* mac80211 is configuring, a scan */
++	ATH11K_RPM_REFUSED_MAC,		/* AP, monitor, not associated */
++	ATH11K_RPM_REFUSED_TX,
++	ATH11K_RPM_REFUSED_RX,
++	ATH11K_RPM_REFUSED_FW,		/* the firmware or MHI said no */
++	ATH11K_RPM_REFUSED_BROKEN,	/* gave up after failures */
++	ATH11K_RPM_REFUSED_MAX,
++};
++
++struct ath11k_rpm {
++	/* set once at probe; if false nothing below is used */
++	bool capable;
++
++	/* the suspend callback is on its way: marks WoW and MHI as ours */
++	bool entering;
++	/* wakeup events and patterns are in the firmware */
++	bool configured;
++	/* the PM notifier holds a reference through a system sleep */
++	bool sleep_ref;
++	/* the task in our callbacks; its own commands take no reference */
++	struct task_struct *owner;
++	unsigned int failures;
++
++	/* frames sent while suspended; tx_lock also orders blocked */
++	spinlock_t tx_lock;
++	bool blocked;
++	struct sk_buff_head txq;
++
++	/* for reading, see ath11k_rpm_stats() */
++	u32 suspends;
++	u32 resumes;
++	u32 resume_failures;
++	u32 refused[ATH11K_RPM_REFUSED_MAX];
++	u32 last_suspend_us;
++	u32 last_resume_us;
++	u32 max_resume_us;
++	atomic_t wake_irqs;
++	atomic_t tx_deferred;
++	atomic_t reg_blocked;
++};
++
++bool ath11k_rpm_wanted(void);
++void ath11k_rpm_init(struct ath11k_base *ab);
++void ath11k_rpm_get(struct ath11k_base *ab);
++void ath11k_rpm_put(struct ath11k_base *ab);
++void ath11k_rpm_busy(struct ath11k_base *ab);
++void ath11k_rpm_wake_irq(struct ath11k_base *ab);
++bool ath11k_rpm_reg_blocked(struct ath11k_base *ab, u32 offset);
++bool ath11k_rpm_defer_tx(struct ath11k *ar, struct sk_buff *skb);
++bool ath11k_rpm_suspended(struct ath11k_base *ab);
++void ath11k_rpm_sleep_prepare(struct ath11k_base *ab, bool prepare);
++int ath11k_rpm_suspend(struct ath11k_base *ab);
++void ath11k_rpm_resume(struct ath11k_base *ab);
++ssize_t ath11k_rpm_stats(struct ath11k_base *ab, char *buf);
++
++/* Keep the device awake for the rest of the scope */
++DEFINE_GUARD(ath11k_awake, struct ath11k_base *,
++	     ath11k_rpm_get(_T), ath11k_rpm_put(_T))
++
++#endif
+diff --git a/drivers/net/wireless/ath/ath11k/wmi.c b/drivers/net/wireless/ath/ath11k/wmi.c
+index 755926603d75e2d89504564545a3c4c86a0aa886..69808711d10cc61768a554efc15742231175c218 100644
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -312,6 +312,8 @@ int ath11k_wmi_cmd_send(struct ath11k_pdev_wmi *wmi, struct sk_buff *skb,
+ 
+ 	might_sleep();
+ 
++	guard(ath11k_awake)(ab);
++
+ 	if (ab->hw_params.credit_flow) {
+ 		wait_event_timeout(wmi_ab->tx_credits_wq, ({
+ 			ret = ath11k_wmi_cmd_send_nowait(wmi, skb, cmd_id);
+@@ -9420,6 +9422,8 @@ int ath11k_wmi_wow_enable(struct ath11k *ar)
+ 	/* DRV sleep: WMI_WOW_FLAG_ENABLE_DRV_PCIE_L1SS_SLEEP and _SYSTEM_SUSPEND_WOW */
+ 	if (ar->ab->drv_sleep)
+ 		cmd->flags = BIT(4) | BIT(5);
++	else if (ar->ab->rpm.entering)
++		cmd->flags = BIT(4);
+ 	ath11k_dbg(ar->ab, ATH11K_DBG_WMI, "tlv wow enable flags %#x\n", cmd->flags);
+ 
+ 	ret = ath11k_wmi_cmd_send(ar->wmi, skb, WMI_WOW_ENABLE_CMDID);
+diff --git a/drivers/net/wireless/ath/ath11k/wow.c b/drivers/net/wireless/ath/ath11k/wow.c
+index 1cde779bb34dd9fdf791ce4a19b86e0b32899b45..83356c0253de2fa0e149205acea0bb7f17df72d5 100644
+--- a/drivers/net/wireless/ath/ath11k/wow.c
++++ b/drivers/net/wireless/ath/ath11k/wow.c
+@@ -26,32 +26,40 @@ static const struct wiphy_wowlan_support ath11k_wowlan_support = {
+ 	.max_pkt_offset = WOW_MAX_PKT_OFFSET,
+ };
+ 
+-int ath11k_wow_enable(struct ath11k_base *ab)
++/* One attempt, -EAGAIN if the firmware refuses */
++int ath11k_wow_try_enable(struct ath11k_base *ab)
+ {
+ 	struct ath11k *ar = ath11k_ab_to_ar(ab, 0);
+-	int i, ret;
++	int ret;
+ 
+ 	clear_bit(ATH11K_FLAG_HTC_SUSPEND_COMPLETE, &ab->dev_flags);
++	reinit_completion(&ab->htc_suspend);
+ 
+-	for (i = 0; i < ATH11K_WOW_RETRY_NUM; i++) {
+-		reinit_completion(&ab->htc_suspend);
++	ret = ath11k_wmi_wow_enable(ar);
++	if (ret) {
++		ath11k_warn(ab, "failed to issue wow enable: %d\n", ret);
++		return ret;
++	}
+ 
+-		ret = ath11k_wmi_wow_enable(ar);
+-		if (ret) {
+-			ath11k_warn(ab, "failed to issue wow enable: %d\n", ret);
+-			return ret;
+-		}
++	ret = wait_for_completion_timeout(&ab->htc_suspend, 3 * HZ);
++	if (ret == 0) {
++		ath11k_warn(ab,
++			    "timed out while waiting for htc suspend completion\n");
++		return -ETIMEDOUT;
++	}
+ 
+-		ret = wait_for_completion_timeout(&ab->htc_suspend, 3 * HZ);
+-		if (ret == 0) {
+-			ath11k_warn(ab,
+-				    "timed out while waiting for htc suspend completion\n");
+-			return -ETIMEDOUT;
+-		}
++	return test_bit(ATH11K_FLAG_HTC_SUSPEND_COMPLETE, &ab->dev_flags) ?
++	       0 : -EAGAIN;
++}
++
++int ath11k_wow_enable(struct ath11k_base *ab)
++{
++	int i, ret;
+ 
+-		if (test_bit(ATH11K_FLAG_HTC_SUSPEND_COMPLETE, &ab->dev_flags))
+-			/* success, suspend complete received */
+-			return 0;
++	for (i = 0; i < ATH11K_WOW_RETRY_NUM; i++) {
++		ret = ath11k_wow_try_enable(ab);
++		if (ret != -EAGAIN)
++			return ret;
+ 
+ 		ath11k_warn(ab, "htc suspend not complete, retrying (try %d)\n",
+ 			    i);
+@@ -126,6 +134,8 @@ static int ath11k_wow_cleanup(struct ath11k *ar)
+ 
+ 	lockdep_assert_held(&ar->conf_mutex);
+ 
++	ar->ab->rpm.configured = false;
++
+ 	list_for_each_entry(arvif, &ar->arvifs, list) {
+ 		ret = ath11k_wow_vif_cleanup(arvif);
+ 		if (ret) {
+@@ -671,6 +681,69 @@ static int ath11k_wow_set_keepalive(struct ath11k *ar,
+ 	return 0;
+ }
+ 
++/*
++ * What ends a runtime suspend (rpm.c): every data frame that passes the address
++ * filter of a station, and the end of the connection. Nothing is filtered or
++ * answered by the firmware, the user is awake. The events and patterns have no
++ * effect until WoW is enabled and stay for the next time.
++ */
++int ath11k_wow_runtime_config(struct ath11k *ar)
++{
++	/* ath11k_wow_convert_8023_to_80211() reads a whole Ethernet header */
++	u8 addr[][ETH_HLEN] = {
++		{ },					/* our address */
++		{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
++		{ 0x01, 0x00, 0x5e },			/* IPv4 multicast */
++		{ 0x33, 0x33 },				/* IPv6 multicast */
++		{ 0x01, 0x80, 0xc2 },			/* link local */
++	};
++	static const u8 len[] = { ETH_ALEN, ETH_ALEN, 3, 2, 3 };
++	struct cfg80211_pkt_pattern patterns[ARRAY_SIZE(addr)] = {};
++	struct cfg80211_wowlan wowlan = {
++		.disconnect = true,
++		.patterns = patterns,
++		.n_patterns = ARRAY_SIZE(patterns),
++	};
++	u8 mask[ARRAY_SIZE(addr)];
++	struct ath11k_vif *arvif;
++	int i, ret;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	if (ar->wmi->wmi_ab->wlan_resource_config.rx_decap_mode !=
++	    ATH11K_HW_TXRX_NATIVE_WIFI)
++		return -EOPNOTSUPP;
++
++	for (i = 0; i < ARRAY_SIZE(patterns); i++) {
++		mask[i] = GENMASK(len[i] - 1, 0);
++		patterns[i].pattern = addr[i];
++		patterns[i].pattern_len = len[i];
++		patterns[i].mask = &mask[i];
++	}
++
++	ret = ath11k_wow_cleanup(ar);
++	if (ret)
++		return ret;
++
++	list_for_each_entry(arvif, &ar->arvifs, list) {
++		if (!arvif->is_up)
++			continue;
++
++		ether_addr_copy(addr[0], arvif->vif->addr);
++		ret = ath11k_vif_wow_set_wakeups(arvif, &wowlan);
++		if (ret)
++			return ret;
++
++		ret = ath11k_mac_vif_set_keepalive(arvif,
++						   WMI_STA_KEEPALIVE_METHOD_NULL_FRAME,
++						   WMI_STA_KEEPALIVE_INTERVAL_DEFAULT);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
+ int ath11k_wow_op_suspend(struct ieee80211_hw *hw,
+ 			  struct cfg80211_wowlan *wowlan)
+ {
+diff --git a/drivers/net/wireless/ath/ath11k/wow.h b/drivers/net/wireless/ath/ath11k/wow.h
+index 13dbcfec922715a1f7e18d67cd99d1650098abb5..1a53db51d8eeb58d614aaf7868a9fa454958949a 100644
+--- a/drivers/net/wireless/ath/ath11k/wow.h
++++ b/drivers/net/wireless/ath/ath11k/wow.h
+@@ -32,8 +32,10 @@ int ath11k_wow_op_suspend(struct ieee80211_hw *hw,
+ 			  struct cfg80211_wowlan *wowlan);
+ int ath11k_wow_op_resume(struct ieee80211_hw *hw);
+ void ath11k_wow_op_set_wakeup(struct ieee80211_hw *hw, bool enabled);
++int ath11k_wow_try_enable(struct ath11k_base *ab);
+ int ath11k_wow_enable(struct ath11k_base *ab);
+ int ath11k_wow_wakeup(struct ath11k_base *ab);
++int ath11k_wow_runtime_config(struct ath11k *ar);
+ 
+ #else
+ 
+@@ -42,6 +44,16 @@ static inline int ath11k_wow_init(struct ath11k *ar)
+ 	return 0;
+ }
+ 
++static inline int ath11k_wow_try_enable(struct ath11k_base *ab)
++{
++	return -EOPNOTSUPP;
++}
++
++static inline int ath11k_wow_runtime_config(struct ath11k *ar)
++{
++	return -EOPNOTSUPP;
++}
++
+ static inline int ath11k_wow_enable(struct ath11k_base *ab)
+ {
+ 	return 0;

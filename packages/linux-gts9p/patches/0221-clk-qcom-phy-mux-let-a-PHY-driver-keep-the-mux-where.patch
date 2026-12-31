@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] clk: qcom: phy-mux: let a PHY driver keep the mux where it is
+
+Disabling the source mux of a PCIe pipe clock parks it on the reference
+clock. While another processor serves a PCIe link that stays up (Qualcomm
+DRV) the host drops its vote on the pipe clock, but the mux, one register
+for all processors, has to stay on the PHY.
+
+So far the QMP PCIe PHY driver holds the mux clock enabled for that. In
+system sleep that is enough. While awake it is not: a prepared clock keeps
+the clock controller runtime active, and its power domain, CX, voted.
+
+Add a flag that makes disabling leave the mux alone, and a function to set
+it. Nothing uses it yet.
+
+Not verified on hardware.
+---
+ drivers/clk/qcom/clk-regmap-phy-mux.c | 58 +++++++++++++++++++++++++++
+ drivers/clk/qcom/clk-regmap-phy-mux.h |  6 +++
+ include/linux/clk/qcom.h              |  8 ++++
+ 3 files changed, 72 insertions(+)
+
+diff --git a/drivers/clk/qcom/clk-regmap-phy-mux.c b/drivers/clk/qcom/clk-regmap-phy-mux.c
+index 7b7243b7107dcd72eefdee972152181942631a8b..4c76400d9134c63d4d6550778d51ef37d531077d 100644
+--- a/drivers/clk/qcom/clk-regmap-phy-mux.c
++++ b/drivers/clk/qcom/clk-regmap-phy-mux.c
+@@ -3,8 +3,11 @@
+  * Copyright (c) 2022, Linaro Ltd.
+  */
+ 
++#include <linux/clk.h>
+ #include <linux/clk-provider.h>
++#include <linux/clk/qcom.h>
+ #include <linux/bitfield.h>
++#include <linux/mutex.h>
+ #include <linux/regmap.h>
+ #include <linux/export.h>
+ 
+@@ -15,6 +18,9 @@
+ #define PHY_MUX_PHY_SRC		0
+ #define PHY_MUX_REF_SRC		2
+ 
++static LIST_HEAD(phy_mux_list);
++static DEFINE_MUTEX(phy_mux_lock);
++
+ static inline struct clk_regmap_phy_mux *to_clk_regmap_phy_mux(struct clk_regmap *clkr)
+ {
+ 	return container_of(clkr, struct clk_regmap_phy_mux, clkr);
+@@ -49,12 +55,64 @@ static void phy_mux_disable(struct clk_hw *hw)
+ 	struct clk_regmap *clkr = to_clk_regmap(hw);
+ 	struct clk_regmap_phy_mux *phy_mux = to_clk_regmap_phy_mux(clkr);
+ 
++	if (READ_ONCE(phy_mux->keep))
++		return;
++
+ 	regmap_update_bits(clkr->regmap, phy_mux->reg,
+ 			   PHY_MUX_MASK,
+ 			   FIELD_PREP(PHY_MUX_MASK, PHY_MUX_REF_SRC));
+ }
+ 
++static int phy_mux_init(struct clk_hw *hw)
++{
++	struct clk_regmap_phy_mux *phy_mux = to_clk_regmap_phy_mux(to_clk_regmap(hw));
++
++	guard(mutex)(&phy_mux_lock);
++	phy_mux->keep = false;
++	list_add(&phy_mux->node, &phy_mux_list);
++
++	return 0;
++}
++
++static void phy_mux_terminate(struct clk_hw *hw)
++{
++	struct clk_regmap_phy_mux *phy_mux = to_clk_regmap_phy_mux(to_clk_regmap(hw));
++
++	guard(mutex)(&phy_mux_lock);
++	list_del(&phy_mux->node);
++}
++
++/**
++ * qcom_clk_phy_mux_keep - Leave a PHY clock mux alone when its clock is disabled
++ * @clk: A PHY mux clock, usually the parent of the PHY's pipe clock branch
++ * @keep: true to leave the mux where it is on disable, false for the default
++ *
++ * Disabling the clock parks its mux on the reference clock. That must not
++ * happen under a link that stays up and is served by another processor. Holding
++ * the clock enabled instead would also hold the clock controller's power domain.
++ *
++ * Return: 0, or -EINVAL if @clk is no such mux
++ */
++int qcom_clk_phy_mux_keep(struct clk *clk, bool keep)
++{
++	struct clk_regmap_phy_mux *phy_mux;
++	struct clk_hw *hw = __clk_get_hw(clk);
++
++	guard(mutex)(&phy_mux_lock);
++	list_for_each_entry(phy_mux, &phy_mux_list, node) {
++		if (&phy_mux->clkr.hw != hw)
++			continue;
++		WRITE_ONCE(phy_mux->keep, keep);
++		return 0;
++	}
++
++	return -EINVAL;
++}
++EXPORT_SYMBOL_GPL(qcom_clk_phy_mux_keep);
++
+ const struct clk_ops clk_regmap_phy_mux_ops = {
++	.init = phy_mux_init,
++	.terminate = phy_mux_terminate,
+ 	.enable = phy_mux_enable,
+ 	.disable = phy_mux_disable,
+ 	.is_enabled = phy_mux_is_enabled,
+diff --git a/drivers/clk/qcom/clk-regmap-phy-mux.h b/drivers/clk/qcom/clk-regmap-phy-mux.h
+index 614dd384695caf8e6e80e9bd055d3a64b9af955e..31e172c412f0d1ea0eadc3fee7fe6048cb2dc40e 100644
+--- a/drivers/clk/qcom/clk-regmap-phy-mux.h
++++ b/drivers/clk/qcom/clk-regmap-phy-mux.h
+@@ -6,6 +6,8 @@
+ #ifndef __QCOM_CLK_REGMAP_PHY_MUX_H__
+ #define __QCOM_CLK_REGMAP_PHY_MUX_H__
+ 
++#include <linux/list.h>
++
+ #include "clk-regmap.h"
+ 
+ /*
+@@ -26,6 +28,10 @@
+ struct clk_regmap_phy_mux {
+ 	u32			reg;
+ 	struct clk_regmap	clkr;
++
++	/* private: see qcom_clk_phy_mux_keep() */
++	struct list_head	node;
++	bool			keep;
+ };
+ 
+ extern const struct clk_ops clk_regmap_phy_mux_ops;
+diff --git a/include/linux/clk/qcom.h b/include/linux/clk/qcom.h
+index 11ac2d42ff9e15f1fcc08b2547bf00fe850bbada..d96d30e81edaeb46165dd860e95bfd89c5b79f37 100644
+--- a/include/linux/clk/qcom.h
++++ b/include/linux/clk/qcom.h
+@@ -12,6 +12,7 @@
+ #include <linux/regmap.h>
+ #include <linux/types.h>
+ 
++struct clk;
+ struct device;
+ struct platform_device;
+ struct regulator_bulk_data;
+@@ -51,6 +52,8 @@ int qcom_clk_ref_probe(struct platform_device *pdev,
+ 		       const struct qcom_clk_ref_desc * const *descs,
+ 		       size_t num_clk_refs);
+ 
++int qcom_clk_phy_mux_keep(struct clk *clk, bool keep);
++
+ #else
+ 
+ static inline int
+@@ -62,6 +65,11 @@ qcom_clk_ref_probe(struct platform_device *pdev,
+ 	return -EOPNOTSUPP;
+ }
+ 
++static inline int qcom_clk_phy_mux_keep(struct clk *clk, bool keep)
++{
++	return -EOPNOTSUPP;
++}
++
+ #endif
+ 
+ #endif

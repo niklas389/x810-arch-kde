@@ -1,0 +1,204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] phy: qcom: qmp-pcie: runtime PM, and DRV while the system is
+ awake
+
+The PHY of a PCIe link has a GDSC of its own, a child of CX in the clock
+controller. The driver had no runtime PM, so the domain was on from probe
+to system sleep and with it the vote on CX, also with the PHY's clocks off.
+
+Enable runtime PM. The PHY core holds a reference from phy_power_on() to
+phy_power_off(), so nothing changes for a PHY in use. In system sleep
+runtime PM is disabled, the PHY core then skips its references on both
+sides, and genpd's noirq callbacks work as before.
+
+Give qcom_qmp_pcie_drv_suspend() a mode for the hand-over of a link while
+the system is awake: it drops that reference too, and has the pipe clock
+mux kept by the clock driver and not by a prepared clock. "Off" is only a
+vote: the GDSC is PWRSTS_RET_ON, the driver never collapses it, and the
+link needs it.
+
+pci-msm keeps the vote of the PHY's GDSC when it hands a link over; its
+parent is MXA there and CX in mainline.
+
+The caller passes false so far. Not verified on hardware.
+---
+ drivers/pci/controller/dwc/pcie-qcom.c   |  2 +-
+ drivers/phy/qualcomm/phy-qcom-qmp-pcie.c | 58 ++++++++++++++++++++++--
+ include/linux/phy/qcom-qmp-pcie-drv.h    | 10 ++--
+ 3 files changed, 62 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+index 20963ab4e882f2d5f1f71fe6f0cb78a938cd027c..c869564791612c4740cb2c4a05ee3351f24cfe28 100644
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -2737,7 +2737,7 @@ static void qcom_pcie_drv_phys(struct qcom_pcie *pcie, bool suspend,
+ 		if (!port->phy)
+ 			continue;
+ 		if (suspend)
+-			qcom_qmp_pcie_drv_suspend(port->phy);
++			qcom_qmp_pcie_drv_suspend(port->phy, false);
+ 		else
+ 			qcom_qmp_pcie_drv_resume(port->phy, mux_parked);
+ 	}
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c b/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
+index e0eab2d3f438884abd5d4fbcc8bf293669b6c590..44889538da8754c8a4964b3a77f5c3a90c19da0d 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
+@@ -5,6 +5,7 @@
+ 
+ #include <linux/clk.h>
+ #include <linux/clk-provider.h>
++#include <linux/clk/qcom.h>
+ #include <linux/delay.h>
+ #include <linux/err.h>
+ #include <linux/io.h>
+@@ -15,8 +16,10 @@
+ #include <linux/of.h>
+ #include <linux/of_address.h>
+ #include <linux/phy/pcie.h>
++#include <linux/phy/qcom-qmp-pcie-drv.h>
+ #include <linux/phy/phy.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
+ #include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/reset.h>
+@@ -4077,6 +4080,7 @@ struct qmp_pcie {
+ 	struct clk_bulk_data pipe_clks[2];
+ 	int num_pipe_clks;
+ 	struct clk *drv_pipe_mux;
++	bool drv_runtime;
+ 
+ 	struct reset_control_bulk_data *resets;
+ 	struct reset_control *nocsr_reset;
+@@ -5956,27 +5960,48 @@ static int qmp_pcie_set_mode(struct phy *phy, enum phy_mode mode, int submode)
+ 	return 0;
+ }
+ 
+-/* DRV: drop the host's clock votes with the link kept up. */
+-int qcom_qmp_pcie_drv_suspend(struct phy *phy)
++/*
++ * DRV: drop the host's clock votes with the link kept up.
++ *
++ * @runtime: the system is awake. Then the PHY's runtime PM reference goes as
++ * well, and with it the vote of the PHY's GDSC on its parent rail. The GDSC
++ * itself stays as it is (PWRSTS_RET_ON).
++ */
++int qcom_qmp_pcie_drv_suspend(struct phy *phy, bool runtime)
+ {
+ 	struct qmp_pcie *qmp = phy_get_drvdata(phy);
+-	int i;
++	int i, ret;
+ 
+ 	/*
+ 	 * The mux of the pipe clock is parked on the reference clock when
+ 	 * the pipe clock loses its last user.  This link is up and now the
+ 	 * ADSP's, and it does not survive that: hold the mux where it is, as
+ 	 * pci-msm does.
++	 *
++	 * In system sleep an enabled clock does that. It also keeps the clock
++	 * controller runtime active and CX voted, which system sleep overrides
++	 * and runtime PM does not: there, tell the mux to stay.
+ 	 */
+ 	qmp->drv_pipe_mux = clk_get_parent(qmp->pipe_clks[0].clk);
+-	if (qmp->drv_pipe_mux && clk_prepare_enable(qmp->drv_pipe_mux))
++	if (runtime) {
++		if (!qmp->drv_pipe_mux)
++			return -ENODEV;
++		ret = qcom_clk_phy_mux_keep(qmp->drv_pipe_mux, true);
++		if (ret)
++			return ret;
++	} else if (qmp->drv_pipe_mux && clk_prepare_enable(qmp->drv_pipe_mux)) {
+ 		qmp->drv_pipe_mux = NULL;
++	}
++	qmp->drv_runtime = runtime;
+ 
+ 	clk_bulk_disable_unprepare(qmp->num_pipe_clks, qmp->pipe_clks);
+ 	for (i = ARRAY_SIZE(qmp_pciephy_clk_l) - 1; i >= 0; i--)
+ 		if (strcmp(qmp->clks[i].id, "ref"))
+ 			clk_disable_unprepare(qmp->clks[i].clk);
+ 
++	if (runtime)
++		phy_pm_runtime_put_sync(phy);
++
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(qcom_qmp_pcie_drv_suspend);
+@@ -5990,6 +6015,12 @@ int qcom_qmp_pcie_drv_resume(struct phy *phy, bool mux_parked)
+ 	struct qmp_pcie *qmp = phy_get_drvdata(phy);
+ 	int i, ret;
+ 
++	if (qmp->drv_runtime) {
++		ret = phy_pm_runtime_get_sync(phy);
++		if (ret < 0 && ret != -ENOTSUPP)
++			dev_err(qmp->dev, "DRV: failed to resume: %d\n", ret);
++	}
++
+ 	for (i = 0; i < ARRAY_SIZE(qmp_pciephy_clk_l); i++) {
+ 		if (!strcmp(qmp->clks[i].id, "ref"))
+ 			continue;
+@@ -5998,6 +6029,16 @@ int qcom_qmp_pcie_drv_resume(struct phy *phy, bool mux_parked)
+ 			dev_err(qmp->dev, "DRV: failed to enable %s clock: %d\n",
+ 				qmp->clks[i].id, ret);
+ 	}
++	if (qmp->drv_runtime) {
++		/* Enabling the pipe clock selects it again, parked or not */
++		ret = clk_bulk_prepare_enable(qmp->num_pipe_clks, qmp->pipe_clks);
++		if (ret)
++			dev_err(qmp->dev, "DRV: failed to enable pipe clock: %d\n", ret);
++		qcom_clk_phy_mux_keep(qmp->drv_pipe_mux, false);
++		qmp->drv_pipe_mux = NULL;
++		qmp->drv_runtime = false;
++		return ret;
++	}
+ 	if (mux_parked && qmp->drv_pipe_mux) {
+ 		clk_disable_unprepare(qmp->drv_pipe_mux);
+ 		qmp->drv_pipe_mux = NULL;
+@@ -6432,6 +6473,15 @@ static int qmp_pcie_probe(struct platform_device *pdev)
+ 
+ 	qmp->mode = PHY_MODE_PCIE_RC;
+ 
++	/*
++	 * The PHY core holds a reference while the PHY is powered on. Enabled
++	 * after the clocks were registered: preparing the pipe clock needs no
++	 * access to the PHY and must not keep it active.
++	 */
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		goto err_node_put;
++
+ 	qmp->phy = devm_phy_create(dev, np, &qmp_pcie_phy_ops);
+ 	if (IS_ERR(qmp->phy)) {
+ 		ret = PTR_ERR(qmp->phy);
+diff --git a/include/linux/phy/qcom-qmp-pcie-drv.h b/include/linux/phy/qcom-qmp-pcie-drv.h
+index badcaa309dfae1807ed999fe99e901e3e2d98fd4..4bad574c4e554647595aaf353303629faeed7830 100644
+--- a/include/linux/phy/qcom-qmp-pcie-drv.h
++++ b/include/linux/phy/qcom-qmp-pcie-drv.h
+@@ -3,7 +3,8 @@
+  * Qualcomm DRV: while the ADSP keeps a PCIe link in L1ss through system
+  * sleep, the host drops its own votes on the QMP PHY's clocks (all but the
+  * refclk enable, which Qualcomm marks "suppressible"), without resetting
+- * the PHY.
++ * the PHY.  The same is done for an idle link while the system is awake
++ * (@runtime), where the PHY is runtime suspended as well.
+  */
+ #ifndef __PHY_QCOM_QMP_PCIE_DRV_H
+ #define __PHY_QCOM_QMP_PCIE_DRV_H
+@@ -11,10 +12,13 @@
+ struct phy;
+ 
+ #if IS_BUILTIN(CONFIG_PHY_QCOM_QMP_PCIE)
+-int qcom_qmp_pcie_drv_suspend(struct phy *phy);
++int qcom_qmp_pcie_drv_suspend(struct phy *phy, bool runtime);
+ int qcom_qmp_pcie_drv_resume(struct phy *phy, bool mux_parked);
+ #else
+-static inline int qcom_qmp_pcie_drv_suspend(struct phy *phy) { return -EOPNOTSUPP; }
++static inline int qcom_qmp_pcie_drv_suspend(struct phy *phy, bool runtime)
++{
++	return -EOPNOTSUPP;
++}
+ 
+ static inline int qcom_qmp_pcie_drv_resume(struct phy *phy, bool mux_parked)
+ {

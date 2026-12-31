@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: 2a7cd9fd2ca21d14267fc224800e9417f1fa017c
+# tree: 34b758aca302b272f8e5622b17f3909de39bbd83
 #
 # 1. The port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased to v7.4
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -246,3 +246,18 @@
 0210-drm-msm-dp-hold-one-runtime-PM-reference-for-a-plugg.patch
 0211-drm-panel-samsung-ana38407-ways-to-change-the-drive-.patch
 0212-drm-msm-dpu-idle-refresh-a-time-after-the-sync-and-t.patch
+0213-serial-qcom-geni-Set-UPSTAT_AUTOCTS-for-hardware-flo.patch
+0214-serial-qcom-geni-Select-the-sleep-state-before-reque.patch
+0215-Bluetooth-hci_qca-Reset-the-in-band-sleep-state-on-p.patch
+0216-serdev-let-a-driver-release-an-idle-port.patch
+0217-serial-qcom-geni-power-down-an-idle-serdev-port.patch
+0218-serial-qcom-geni-wake-the-system-only-if-asked-to.patch
+0219-Bluetooth-hci_qca-let-the-UART-power-down-while-both.patch
+0220-arm64-dts-qcom-sm8550-samsung-gts9pwifi-wakeup-inter.patch
+0221-clk-qcom-phy-mux-let-a-PHY-driver-keep-the-mux-where.patch
+0222-phy-qcom-qmp-pcie-runtime-PM-and-DRV-while-the-syste.patch
+0223-PCI-PM-let-a-driver-leave-its-device-running-in-D0-i.patch
+0224-PCI-qcom-DRV-hand-an-idle-link-over-while-the-system.patch
+0225-wifi-ath11k-let-the-shadow-timers-start-again-after-.patch
+0226-wifi-ath11k-runtime-PM-for-an-idle-associated-device.patch
+0227-bus-mhi-host-look-at-the-device-after-an-interrupt-i.patch

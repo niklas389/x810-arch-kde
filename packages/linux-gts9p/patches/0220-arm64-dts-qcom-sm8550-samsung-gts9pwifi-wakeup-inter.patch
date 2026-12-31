@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] arm64: dts: qcom: sm8550-samsung-gts9pwifi: wakeup interrupt
+ for Bluetooth
+
+Give the UART of the Bluetooth controller its second interrupt, the falling
+edge on RX (GPIO79, routed through the PDC), and a sleep state in which RX
+is a GPIO. With them the port can be powered down while Bluetooth is on and
+idle.
+
+The vendor's tree has the same: the interrupt, and a sleep state that
+changes RX only. It pulls RX down in sleep; keep the pull-up that the pin
+has today, which cannot cause an edge when the controller is powered off.
+
+The other boards with this interrupt turn all four pins into GPIOs and rely
+on their pulls. Here TX, CTS and RTS stay with the serial engine, as in the
+vendor's tree.
+
+The interrupt is no wakeup source of the system: nothing changes about what
+wakes the tablet from sleep.
+---
+ .../dts/qcom/sm8550-samsung-gts9pwifi.dts     | 30 +++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+index 3ab389aa2237699afcc7a0174566b0e9c4c5051c..1db6a43c7a6408211e955f83e4e8c7c424a8fbfb 100644
+--- a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
++++ b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+@@ -1271,6 +1271,25 @@ tdm0_dout_active: tdm0-dout-active-state {
+ 		drive-strength = <2>;
+ 		bias-disable;
+ 	};
++
++	/*
++	 * As in the vendor's tree only RX leaves the serial engine in sleep:
++	 * TX stays high, and RTS stays asserted, or the controller could not
++	 * send the byte that wakes the port.
++	 */
++	uart14_sleep_tx: uart14-sleep-tx-state {
++		pins = "gpio78";
++		function = "qup2_se6";
++		drive-strength = <2>;
++		bias-pull-up;
++	};
++
++	uart14_sleep_rx: uart14-sleep-rx-state {
++		pins = "gpio79";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-up;
++	};
+ };
+ 
+ &qupv3_id_0 {
+@@ -1871,6 +1890,17 @@ &uart7 {
+  * the upstream WCN6855 boards (sc8280xp-lenovo-thinkpad-x13s).
+  */
+ &uart14 {
++	/delete-property/ interrupts;
++	/*
++	 * The falling edge on RX resumes the port while Bluetooth is idle.
++	 * There is no wakeup-source here: Bluetooth does not wake the tablet
++	 * from system sleep.
++	 */
++	interrupts-extended = <&intc GIC_SPI 461 IRQ_TYPE_LEVEL_HIGH 0>,
++			      <&tlmm 79 IRQ_TYPE_EDGE_FALLING>;
++	pinctrl-1 = <&uart14_sleep_tx>, <&uart14_sleep_rx>,
++		    <&qup_uart14_cts_rts>;
++	pinctrl-names = "default", "sleep";
+ 	status = "okay";
+ 
+ 	bluetooth {

@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] PCI/PM: let a driver leave its device running in D0 in
+ runtime suspend
+
+A driver can keep the PCI core from choosing a low power state by saving
+the config space itself. For a device that goes on working by itself, with
+DMA to host memory, that is not enough:
+
+ - the bridges above are put in D3hot, where they do not forward memory
+   requests. System sleep has skip_bus_pm for this, runtime PM nothing
+ - the resume restores the config space, which disables the MSIs of the
+   running device for a moment. An MSI sent then is lost
+
+Add a flag that the driver's runtime_suspend() sets. Bridges with such a
+device below stay in D0 as well, and the config space is restored for none
+of them. Whoever finds that the link was lost meanwhile can clear the flag
+before the devices are resumed, to have it restored.
+
+No driver sets it yet.
+
+Not verified on hardware.
+---
+ drivers/pci/pci-driver.c | 38 +++++++++++++++++++++++++++++++++++++-
+ include/linux/pci.h      |  2 ++
+ 2 files changed, 39 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/pci/pci-driver.c b/drivers/pci/pci-driver.c
+index 7efe808cdf0cc399f2ac84b557a1fb6ca40a297a..50cde54770d64ad4d93df64d804ff688298df19d 100644
+--- a/drivers/pci/pci-driver.c
++++ b/drivers/pci/pci-driver.c
+@@ -1374,6 +1374,26 @@ static int pci_pm_restore(struct device *dev)
+ 
+ #ifdef CONFIG_PM
+ 
++/*
++ * A bridge in D3hot forwards no memory requests of the devices below it. If the
++ * driver of one of them left it running in D0, keep the bridge in D0 as well,
++ * as pci_pm_suspend_noirq() does with skip_bus_pm.
++ */
++static bool pci_bridge_runtime_d0(struct pci_dev *bridge)
++{
++	struct pci_dev *child;
++
++	if (!bridge->subordinate)
++		return false;
++
++	guard(rwsem_read)(&pci_bus_sem);
++	list_for_each_entry(child, &bridge->subordinate->devices, bus_list)
++		if (child->runtime_d0)
++			return true;
++
++	return false;
++}
++
+ static int pci_pm_runtime_suspend(struct device *dev)
+ {
+ 	struct pci_dev *pci_dev = to_pci_dev(dev);
+@@ -1414,6 +1434,15 @@ static int pci_pm_runtime_suspend(struct device *dev)
+ 
+ 	pci_fixup_device(pci_fixup_suspend, pci_dev);
+ 
++	if (pci_is_bridge(pci_dev))
++		pci_dev->runtime_d0 = pci_bridge_runtime_d0(pci_dev);
++	if (pci_dev->runtime_d0) {
++		/* In case the link is lost and the config space with it */
++		if (!pci_dev->state_saved)
++			pci_save_state(pci_dev);
++		return 0;
++	}
++
+ 	if (pm && pm->runtime_suspend
+ 	    && !pci_dev->state_saved && pci_dev->current_state != PCI_D0
+ 	    && pci_dev->current_state != PCI_UNKNOWN) {
+@@ -1436,14 +1465,21 @@ static int pci_pm_runtime_resume(struct device *dev)
+ 	struct pci_dev *pci_dev = to_pci_dev(dev);
+ 	const struct dev_pm_ops *pm = dev->driver ? dev->driver->pm : NULL;
+ 	pci_power_t prev_state = pci_dev->current_state;
++	bool runtime_d0 = pci_dev->runtime_d0;
+ 	int error = 0;
+ 
++	pci_dev->runtime_d0 = false;
++
+ 	/*
+ 	 * Restoring config space is necessary even if the device is not bound
+ 	 * to a driver because although we left it in D0, it may have gone to
+ 	 * D3cold when the bridge above it runtime suspended.
++	 *
++	 * Not so for a device that stayed in D0 with its bridges: it is
++	 * running, and restoring would disable its MSIs for a moment.
+ 	 */
+-	pci_pm_default_resume_early(pci_dev);
++	if (!runtime_d0)
++		pci_pm_default_resume_early(pci_dev);
+ 	pci_resume_ptm(pci_dev);
+ 
+ 	if (!pci_dev->driver)
+diff --git a/include/linux/pci.h b/include/linux/pci.h
+index 4c1b1e557a60762b7095f05d83605200ad7a8a01..da077f91f2a66341c985cd66eadb328cf6e1147f 100644
+--- a/include/linux/pci.h
++++ b/include/linux/pci.h
+@@ -426,6 +426,8 @@ struct pci_dev {
+ 	unsigned int	mmio_always_on:1;	/* Disallow turning off io/mem
+ 						   decoding during BAR sizing */
+ 	unsigned int	wakeup_prepared:1;
++	bool		runtime_d0;	/* Left running in D0 while runtime
++					   suspended, by runtime_suspend() */
+ 	unsigned int	skip_bus_pm:1;	/* Internal: Skip bus-level PM */
+ 	unsigned int	ignore_hotplug:1;	/* Ignore hotplug events */
+ 	unsigned int	hotplug_user_indicators:1; /* SlotCtl indicators

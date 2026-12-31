@@ -37,7 +37,8 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
       once (2026-12-31). What remains is Steam, see below.
 - [ ] Fingerprint light: the rest of the screen still changes slightly.
 - [ ] Real 60 Hz drive on a still picture without a visible change: compare the ways in -62.
-- [ ] `linux-gts9p` -62 on the tablet: no display hardware left on after a monitor, the panel at 60 Hz on a still picture, a lower
+- [ ] Wi-Fi link handed over while awake (0221 to 0227) and Bluetooth's port off when idle (0213 to 0220): try step by step, measure, then decide about storage.
+- [ ] `linux-gts9p` -63 on the tablet: no display hardware left on after a monitor, the panel at 60 Hz on a still picture, a lower
       display controller clock, the USB/DisplayPort PHY off without a cable, the charger
       read less often, memory clock module. Built, not installed.
 - [ ] Storage PHY and encryption engine off in idle: patches exist, left out until the Wi-Fi

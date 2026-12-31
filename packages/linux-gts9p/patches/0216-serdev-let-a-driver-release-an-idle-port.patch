@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] serdev: let a driver release an idle port
+
+An open port keeps its controller runtime active, so the serial port under
+it is never powered down. When this was added, the idea was that a driver
+which can handle more gives the reference back and takes it again before
+the close. For a driver whose port is closed by another layer, such as
+hci_uart, that means keeping track of a reference across code that does not
+know about it, and a miss is a usage count underflow.
+
+Keep track of it here: serdev_device_set_idle() drops and takes the
+reference, does nothing for a port that is not open, and the close brings
+the port back up first. As a consequence the reference is now dropped after
+the port has been closed, not just before.
+
+Nothing uses it yet. For all other drivers the port stays active while it
+is open.
+---
+ drivers/tty/serdev/core.c | 58 ++++++++++++++++++++++++++++++++++++++-
+ include/linux/serdev.h    | 11 ++++++++
+ 2 files changed, 68 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/tty/serdev/core.c b/drivers/tty/serdev/core.c
+index 7500efcdfc218b0f14bfa6bf44105950ee6a8bd1..083614217b01b015527e8f4ff37c2d88abaac5db 100644
+--- a/drivers/tty/serdev/core.c
++++ b/drivers/tty/serdev/core.c
+@@ -164,6 +164,11 @@ int serdev_device_open(struct serdev_device *serdev)
+ 		goto err_close;
+ 	}
+ 
++	scoped_guard(mutex, &serdev->pm_lock) {
++		serdev->opened = true;
++		serdev->idle = false;
++	}
++
+ 	return 0;
+ 
+ err_close:
+@@ -181,12 +186,62 @@ void serdev_device_close(struct serdev_device *serdev)
+ 	if (!ctrl || !ctrl->ops->close)
+ 		return;
+ 
+-	pm_runtime_put(&ctrl->dev);
++	scoped_guard(mutex, &serdev->pm_lock) {
++		/* Take back what serdev_device_set_idle() gave away */
++		if (serdev->idle)
++			pm_runtime_get_sync(&ctrl->dev);
++		serdev->opened = false;
++		serdev->idle = false;
++	}
+ 
+ 	ctrl->ops->close(ctrl);
++
++	pm_runtime_put(&ctrl->dev);
+ }
+ EXPORT_SYMBOL_GPL(serdev_device_close);
+ 
++/**
++ * serdev_device_set_idle() - let the port be powered down while it is open
++ * @serdev:	serdev device
++ * @idle:	true if neither side is going to send without a wakeup
++ *
++ * An open port is kept runtime active, so that nothing that the device sends
++ * is lost. A driver that has agreed with its device on a protocol for sleeping
++ * and waking up can give that up while both sides sleep. Whether the port is
++ * powered down then, and how it notices that the device sends again, is up to
++ * the serial driver. What arrives first may be lost or garbled.
++ *
++ * When called with @idle false, the port is active on return. Data written
++ * to an idle port resumes it as well. The state does not outlast a close, and
++ * calls for a port that is not open are ignored.
++ *
++ * Context: may sleep.
++ * Return: 0 on success, or a negative errno if the port could not be resumed.
++ */
++int serdev_device_set_idle(struct serdev_device *serdev, bool idle)
++{
++	struct serdev_controller *ctrl = serdev->ctrl;
++	int ret;
++
++	guard(mutex)(&serdev->pm_lock);
++
++	if (!serdev->opened || serdev->idle == idle)
++		return 0;
++
++	if (idle) {
++		pm_runtime_put(&ctrl->dev);
++	} else {
++		ret = pm_runtime_resume_and_get(&ctrl->dev);
++		if (ret < 0)
++			return ret;
++	}
++
++	serdev->idle = idle;
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(serdev_device_set_idle);
++
+ static void devm_serdev_device_close(void *serdev)
+ {
+ 	serdev_device_close(serdev);
+@@ -454,6 +509,7 @@ struct serdev_device *serdev_device_alloc(struct serdev_controller *ctrl)
+ 	serdev->dev.type = &serdev_device_type;
+ 	init_completion(&serdev->write_comp);
+ 	mutex_init(&serdev->write_lock);
++	mutex_init(&serdev->pm_lock);
+ 	return serdev;
+ }
+ EXPORT_SYMBOL_GPL(serdev_device_alloc);
+diff --git a/include/linux/serdev.h b/include/linux/serdev.h
+index b6c3d957ec1558321be244818c6222c45f77f263..d4eea916cee652802262017d5f0f07dc58be465d 100644
+--- a/include/linux/serdev.h
++++ b/include/linux/serdev.h
+@@ -39,6 +39,9 @@ struct serdev_device_ops {
+  * @ops:	Device operations.
+  * @write_comp:	Completion used by serdev_device_write() internally
+  * @write_lock:	Lock to serialize access when writing data
++ * @pm_lock:	Protects @opened and @idle
++ * @opened:	The port is open
++ * @idle:	The driver allows the open port to be powered down
+  */
+ struct serdev_device {
+ 	struct device dev;
+@@ -47,6 +50,9 @@ struct serdev_device {
+ 	const struct serdev_device_ops *ops;
+ 	struct completion write_comp;
+ 	struct mutex write_lock;
++	struct mutex pm_lock;
++	bool opened;
++	bool idle;
+ };
+ 
+ #define to_serdev_device(d) container_of_const(d, struct serdev_device, dev)
+@@ -193,6 +199,7 @@ static inline size_t serdev_controller_receive_buf(struct serdev_controller *ctr
+ 
+ int serdev_device_open(struct serdev_device *);
+ void serdev_device_close(struct serdev_device *);
++int serdev_device_set_idle(struct serdev_device *serdev, bool idle);
+ int devm_serdev_device_open(struct device *, struct serdev_device *);
+ unsigned int serdev_device_set_baudrate(struct serdev_device *, unsigned int);
+ void serdev_device_set_flow_control(struct serdev_device *, bool);
+@@ -233,6 +240,10 @@ static inline int serdev_device_open(struct serdev_device *sdev)
+ 	return -ENODEV;
+ }
+ static inline void serdev_device_close(struct serdev_device *sdev) {}
++static inline int serdev_device_set_idle(struct serdev_device *serdev, bool idle)
++{
++	return -ENODEV;
++}
+ static inline unsigned int serdev_device_set_baudrate(struct serdev_device *sdev, unsigned int baudrate)
+ {
+ 	return 0;

@@ -1,0 +1,257 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Bluetooth: hci_qca: let the UART power down while both sides
+ sleep
+
+The in-band sleep protocol (IBS) votes for the serial clock whenever host
+or controller is awake, but nothing has ever listened to the votes: the two
+functions that would switch the clock are empty, with a TODO. So the UART
+stays up as long as Bluetooth is on.
+
+Pass the votes on to the serial port with serdev_device_set_idle(). With a
+port that has a wakeup interrupt on RX the sequence is:
+
+ - the host sends its sleep indication 2 s after its last packet, the
+   controller sends its own; the last vote goes and the UART may go down,
+ - to send, the host resumes the UART before its wake indication, as the
+   votes were always placed,
+ - the controller starts with a wake indication. Its start bit raises the
+   interrupt, and the byte is lost. The controller repeats it until the
+   host acknowledges it, and sends no data before that.
+
+Keep the UART up whenever the protocol is not in use or cannot be relied
+on: during the setup with its baud rate changes and the firmware download,
+while a crash dump is requested and collected, after a power off, and until
+the controller has sent a sleep indication for the first time.
+
+A UART that is resumed in the middle of a repeated wake indication receives
+the rest of it as a different byte (0xff). Skip bytes that cannot start a
+packet after the UART was allowed to go down, up to the first one that can.
+Otherwise the frame reassembly gives up on the whole buffer, including a
+complete indication that follows.
+
+The vendor's stack does the same from user space with an ioctl, and its
+serial driver drops everything up to the wake indication after a wakeup.
+
+That the controller repeats its wake indication is known from there and
+from system sleep, where hci_qca ignores it until the resume. How soon it
+does that is not known and adds to the latency of the first event after a
+pause.
+
+hci_uart.qca_idle_uart=1 switches it on. It is off by default until it has
+been tried on the tablet, and can be changed at runtime.
+---
+ drivers/bluetooth/hci_qca.c | 97 ++++++++++++++++++++++++++++++-------
+ 1 file changed, 79 insertions(+), 18 deletions(-)
+
+diff --git a/drivers/bluetooth/hci_qca.c b/drivers/bluetooth/hci_qca.c
+index 4286e1f5639bc096a927d698428ffa599b23f03e..0ac3190e8b19816a8eb4b4859d80f478e39b4db5 100644
+--- a/drivers/bluetooth/hci_qca.c
++++ b/drivers/bluetooth/hci_qca.c
+@@ -70,6 +70,11 @@
+ #define QCA_CRASHBYTE_PACKET_LEN	1096
+ #define QCA_MEMDUMP_BYTE		0xFB
+ 
++static bool qca_idle_uart;
++module_param(qca_idle_uart, bool, 0644);
++MODULE_PARM_DESC(qca_idle_uart,
++		 "Let the UART power down while host and controller sleep (default: N)");
++
+ enum qca_flags {
+ 	QCA_IBS_DISABLED,
+ 	QCA_DROP_VENDOR_EVENT,
+@@ -80,6 +85,8 @@ enum qca_flags {
+ 	QCA_BT_OFF,
+ 	QCA_ROM_FW,
+ 	QCA_DEBUGFS_CREATED,
++	QCA_RX_SLEPT,		/* controller has sent a sleep indication */
++	QCA_RX_RESYNC,		/* next byte may be a remnant of a wakeup */
+ };
+ 
+ enum qca_capabilities {
+@@ -148,6 +155,7 @@ struct qca_data {
+ 	u8 rx_ibs_state;	/* HCI_IBS receive side power state */
+ 	bool tx_vote;		/* Clock must be on for TX */
+ 	bool rx_vote;		/* Clock must be on for RX */
++	struct mutex uart_lock;	/* votes and flags against the UART's state */
+ 	struct timer_list tx_idle_timer;
+ 	u32 tx_idle_delay;
+ 	struct timer_list wake_retrans_timer;
+@@ -276,23 +284,37 @@ static const char *qca_get_rampatch_name(struct hci_uart *hu)
+ 	}
+ }
+ 
+-static void __serial_clock_on(struct tty_struct *tty)
++/* Keep the UART up, or let it power down if nobody needs it: neither side is
++ * awake in the in-band sleep (IBS) protocol, the protocol is in use, and the
++ * controller has shown that it follows it. After that the controller starts
++ * with a wake indication, which it repeats until it is acknowledged, so that
++ * the UART may lose the first one.
++ */
++static void qca_update_uart(struct hci_uart *hu)
+ {
+-	/* TODO: Some chipset requires to enable UART clock on client
+-	 * side to save power consumption or manual work is required.
+-	 * Please put your code to control UART clock here if needed
+-	 */
+-}
++	struct qca_data *qca = hu->priv;
++	bool idle;
++	int err;
+ 
+-static void __serial_clock_off(struct tty_struct *tty)
+-{
+-	/* TODO: Some chipset requires to disable UART clock on client
+-	 * side to save power consumption or manual work is required.
+-	 * Please put your code to control UART clock off here if needed
+-	 */
++	if (!hu->serdev)
++		return;
++
++	guard(mutex)(&qca->uart_lock);
++
++	idle = READ_ONCE(qca_idle_uart) && !qca->tx_vote && !qca->rx_vote &&
++	       test_bit(QCA_RX_SLEPT, &qca->flags) &&
++	       !test_bit(QCA_IBS_DISABLED, &qca->flags) &&
++	       !test_bit(QCA_SSR_TRIGGERED, &qca->flags);
++
++	if (idle)
++		set_bit(QCA_RX_RESYNC, &qca->flags);
++
++	err = serdev_device_set_idle(hu->serdev, idle);
++	if (err)
++		BT_ERR("Failed to resume the UART: %d", err);
+ }
+ 
+-/* serial_clock_vote needs to be called with the ibs lock held */
++/* serial_clock_vote may sleep */
+ static void serial_clock_vote(unsigned long vote, struct hci_uart *hu)
+ {
+ 	struct qca_data *qca = hu->priv;
+@@ -339,10 +361,7 @@ static void serial_clock_vote(unsigned long vote, struct hci_uart *hu)
+ 	new_vote = qca->rx_vote | qca->tx_vote;
+ 
+ 	if (new_vote != old_vote) {
+-		if (new_vote)
+-			__serial_clock_on(hu->tty);
+-		else
+-			__serial_clock_off(hu->tty);
++		qca_update_uart(hu);
+ 
+ 		BT_DBG("Vote serial clock %s(%s)", str_true_false(new_vote),
+ 		       str_true_false(vote));
+@@ -427,6 +446,9 @@ static void qca_wq_awake_rx(struct work_struct *work)
+ 
+ 	serial_clock_vote(HCI_IBS_RX_VOTE_CLOCK_ON, hu);
+ 
++	/* A valid indication has arrived, data follows after the answer */
++	clear_bit(QCA_RX_RESYNC, &qca->flags);
++
+ 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
+ 	qca->rx_ibs_state = HCI_IBS_RX_AWAKE;
+ 
+@@ -592,6 +614,7 @@ static int qca_open(struct hci_uart *hu)
+ 	skb_queue_head_init(&qca->rx_memdump_q);
+ 	spin_lock_init(&qca->hci_ibs_lock);
+ 	mutex_init(&qca->hci_memdump_lock);
++	mutex_init(&qca->uart_lock);
+ 	qca->workqueue = alloc_ordered_workqueue("qca_wq", 0);
+ 	if (!qca->workqueue) {
+ 		BT_ERR("QCA Workqueue not initialized properly");
+@@ -818,6 +841,7 @@ static void device_want_to_sleep(struct hci_uart *hu)
+ 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
+ 
+ 	qca->ibs_recv_slps++;
++	set_bit(QCA_RX_SLEPT, &qca->flags);
+ 
+ 	switch (qca->rx_ibs_state) {
+ 	case HCI_IBS_RX_AWAKE:
+@@ -1087,6 +1111,7 @@ static void qca_controller_memdump(struct work_struct *work)
+ 			 */
+ 			set_bit(QCA_IBS_DISABLED, &qca->flags);
+ 			set_bit(QCA_MEMDUMP_COLLECTION, &qca->flags);
++			qca_update_uart(hu);
+ 			dump = (void *) skb->data;
+ 			qca_memdump->ram_dump_size = __le32_to_cpu(dump->dump_size);
+ 			if (!(qca_memdump->ram_dump_size)) {
+@@ -1283,14 +1308,42 @@ static const struct h4_recv_pkt qca_recv_pkts[] = {
+ 	{ QCA_IBS_SLEEP_IND_EVENT, .recv = qca_ibs_sleep_ind },
+ };
+ 
++/* A UART that is resumed in the middle of a wake indication receives the rest
++ * of it as another byte. Drop what cannot start a packet, so that the
++ * indication after it is not lost along with it.
++ */
++static int qca_skip_garbage(struct qca_data *qca, const u8 *data, int count)
++{
++	int i, j;
++
++	if (!test_bit(QCA_RX_RESYNC, &qca->flags) || qca->rx_skb)
++		return 0;
++
++	for (i = 0; i < count; i++) {
++		for (j = 0; j < ARRAY_SIZE(qca_recv_pkts); j++) {
++			if (data[i] == qca_recv_pkts[j].type) {
++				clear_bit(QCA_RX_RESYNC, &qca->flags);
++				return i;
++			}
++		}
++	}
++
++	return count;
++}
++
+ static int qca_recv(struct hci_uart *hu, const void *data, int count)
+ {
+ 	struct qca_data *qca = hu->priv;
++	int skip;
+ 
+ 	if (!test_bit(HCI_UART_REGISTERED, &hu->flags))
+ 		return -EUNATCH;
+ 
+-	qca->rx_skb = h4_recv_buf(hu, qca->rx_skb, data, count,
++	skip = qca_skip_garbage(qca, data, count);
++	if (skip == count)
++		return count;
++
++	qca->rx_skb = h4_recv_buf(hu, qca->rx_skb, data + skip, count - skip,
+ 				  qca_recv_pkts, ARRAY_SIZE(qca_recv_pkts));
+ 	if (IS_ERR(qca->rx_skb)) {
+ 		int err = PTR_ERR(qca->rx_skb);
+@@ -1631,6 +1684,7 @@ static void qca_hw_error(struct hci_dev *hdev, u8 code)
+ 
+ 	set_bit(QCA_SSR_TRIGGERED, &qca->flags);
+ 	set_bit(QCA_HW_ERROR_EVENT, &qca->flags);
++	qca_update_uart(hu);
+ 	bt_dev_info(hdev, "mem_dump_status: %d", qca->memdump_state);
+ 
+ 	if (qca->memdump_state == QCA_MEMDUMP_IDLE) {
+@@ -1712,6 +1766,7 @@ static void qca_reset(struct hci_dev *hdev)
+ 	struct qca_data *qca = hu->priv;
+ 
+ 	set_bit(QCA_SSR_TRIGGERED, &qca->flags);
++	qca_update_uart(hu);
+ 	if (qca->memdump_state == QCA_MEMDUMP_IDLE) {
+ 		set_bit(QCA_MEMDUMP_COLLECTION, &qca->flags);
+ 		qca_send_crashbuffer(hu);
+@@ -1964,6 +2019,7 @@ static int qca_setup(struct hci_uart *hu)
+ 	clear_bit(QCA_ROM_FW, &qca->flags);
+ 	/* Patch downloading has to be done without IBS mode */
+ 	set_bit(QCA_IBS_DISABLED, &qca->flags);
++	qca_update_uart(hu);
+ 
+ 	/* Enable controller to do both LE scan and BR/EDR inquiry
+ 	 * simultaneously.
+@@ -2284,6 +2340,11 @@ static void qca_power_off(struct hci_uart *hu)
+ 	qca->rx_ibs_state = HCI_IBS_RX_ASLEEP;
+ 	spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+ 
++	/* The next session starts with the UART up */
++	qca_update_uart(hu);
++	clear_bit(QCA_RX_SLEPT, &qca->flags);
++	clear_bit(QCA_RX_RESYNC, &qca->flags);
++
+ 	/* Non-serdev device usually is powered by external power
+ 	 * and don't need additional action in driver for power down
+ 	 */

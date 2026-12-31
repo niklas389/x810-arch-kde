@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] serial: qcom-geni: wake the system only if asked to
+
+A port with a wakeup interrupt is made a wakeup source of the system at
+probe. The interrupt now has a second use: it resumes an open port that is
+idle. On a tablet that is asleep in a bag, a Bluetooth device in range must
+not become able to wake it just because the UART learned to power down.
+
+Leave the wakeup disabled unless the device tree says "wakeup-source". It
+can be enabled at any time in the port's power/wakeup.
+
+This changes the default for boards that have the interrupt and not the
+property, so it is not meant for upstream as it is.
+---
+ drivers/tty/serial/qcom_geni_serial.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_geni_serial.c
+index c38c8e96e9896038223b547bbea49085ba25dad3..f8d72cfec0c44e1256a109ad6317619d4d5163b4 100644
+--- a/drivers/tty/serial/qcom_geni_serial.c
++++ b/drivers/tty/serial/qcom_geni_serial.c
+@@ -2076,7 +2076,14 @@ static int qcom_geni_serial_probe(struct platform_device *pdev)
+ 		if (ret)
+ 			goto error;
+ 
+-		device_init_wakeup(&pdev->dev, true);
++		/*
++		 * The interrupt also resumes an idle port. Whether it wakes
++		 * the system as well is up to the board and to user space.
++		 */
++		device_set_wakeup_capable(&pdev->dev, true);
++		device_set_wakeup_enable(&pdev->dev,
++					 device_property_read_bool(&pdev->dev,
++								   "wakeup-source"));
+ 		ret = dev_pm_set_dedicated_wake_irq(&pdev->dev,
+ 						port->wakeup_irq);
+ 		if (ret) {

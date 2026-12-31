@@ -1,0 +1,403 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] PCI: qcom: DRV: hand an idle link over while the system is
+ awake
+
+As in system sleep, the ADSP can look after a link in L1ss while the
+system is awake. The vendor kernel does so whenever Wi-Fi was idle for half
+a second: the WLAN driver is runtime suspended with its firmware in WoW,
+and msm_pcie_pm_control() hands the link over.
+
+Make it the runtime suspend of the controller. That gives the order that is
+needed: the endpoint and the Root Port are suspended first and resumed
+last, config accesses from user space resume the controller, and genpd
+drops the votes on CX when the controller and the PHY are suspended. The
+messages to the ADSP are those of the system sleep.
+
+It is refused unless an endpoint was left running in D0 for it, the ADSP's
+service is there and the link is up. The global interrupt is off meanwhile:
+the L1 substate timeout is unmasked for the ADSP and the handler would touch
+registers without clocks. Config accesses are refused as a last guard. If
+the ADSP goes away the link is taken back. A link that was lost is trained
+again as after a system sleep, and the config space restored.
+
+Off by default, twice: the parameter drv_runtime, and power/control of the
+controller, which takes the place of the reference held since probe.
+drv_runtime_count and drv_runtime_refused tell what happened.
+
+System sleep is unchanged. The PCI core resumes the endpoint before it; if
+it did not, the sleep is refused.
+
+Not verified on hardware.
+---
+ .../pci/controller/dwc/pcie-designware-host.c |   7 +-
+ drivers/pci/controller/dwc/pcie-designware.h  |   2 +
+ drivers/pci/controller/dwc/pcie-qcom.c        | 191 ++++++++++++++++--
+ 3 files changed, 183 insertions(+), 17 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-designware-host.c b/drivers/pci/controller/dwc/pcie-designware-host.c
+index bbb02458af58f60eca75c4bbac57259f66f5acbf..3a88d664e496cba43c808db44da54998a1c2b45f 100644
+--- a/drivers/pci/controller/dwc/pcie-designware-host.c
++++ b/drivers/pci/controller/dwc/pcie-designware-host.c
+@@ -744,7 +744,7 @@ static void __iomem *dw_pcie_other_conf_map_bus(struct pci_bus *bus,
+ 	 * the system from triggering an SError if the link goes down
+ 	 * after this check is performed.
+ 	 */
+-	if (!dw_pcie_link_up(pci))
++	if (READ_ONCE(pp->cfg_blocked) || !dw_pcie_link_up(pci))
+ 		return NULL;
+ 
+ 	busdev = ATU_BUS(bus->number) | ATU_DEV(PCI_SLOT(devfn)) |
+@@ -830,7 +830,7 @@ void __iomem *dw_pcie_own_conf_map_bus(struct pci_bus *bus, unsigned int devfn,
+ 	struct dw_pcie_rp *pp = bus->sysdata;
+ 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+ 
+-	if (PCI_SLOT(devfn) > 0)
++	if (PCI_SLOT(devfn) > 0 || READ_ONCE(pp->cfg_blocked))
+ 		return NULL;
+ 
+ 	return pci->dbi_base + where;
+@@ -844,6 +844,9 @@ static void __iomem *dw_pcie_ecam_conf_map_bus(struct pci_bus *bus, unsigned int
+ 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+ 	unsigned int busn = bus->number;
+ 
++	if (READ_ONCE(pp->cfg_blocked))
++		return NULL;
++
+ 	if (busn > 0)
+ 		return pci_ecam_map_bus(bus, devfn, where);
+ 
+diff --git a/drivers/pci/controller/dwc/pcie-designware.h b/drivers/pci/controller/dwc/pcie-designware.h
+index 6d788aa000117c8f7a4acbfcc5ccf75cd8440aad..b9882cfced64b7928205397893d5d75f91c2b5dc 100644
+--- a/drivers/pci/controller/dwc/pcie-designware.h
++++ b/drivers/pci/controller/dwc/pcie-designware.h
+@@ -470,6 +470,8 @@ struct dw_pcie_rp {
+ 	bool			bypass_ob_mem_iatu;
+ 	bool                    skip_l23_ready;
+ 	bool			skip_pwrctrl_off;
++	/* Another processor serves the link: no register access */
++	bool			cfg_blocked;
+ 	/* Set if the RC loses power during suspend */
+ 	bool                    suspend_poweroff;
+ };
+diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+index c869564791612c4740cb2c4a05ee3351f24cfe28..2a0514c5366dfbba399e20e42f12836afc5d5a30 100644
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -1955,6 +1955,11 @@ static int qcom_pcie_link_transition_count(struct seq_file *s, void *data)
+ {
+ 	struct qcom_pcie *pcie = (struct qcom_pcie *)dev_get_drvdata(s->private);
+ 
++	/* The clocks of these registers are off while the ADSP has the link */
++	PM_RUNTIME_ACQUIRE(s->private, pm);
++	if (PM_RUNTIME_ACQUIRE_ERR(&pm))
++		return -ENXIO;
++
+ 	seq_printf(s, "L0s transition count: %u\n",
+ 		   readl_relaxed(pcie->mhi + PARF_DEBUG_CNT_PM_LINKST_IN_L0S));
+ 
+@@ -2297,6 +2302,8 @@ static void qcom_pcie_setup_wake(struct qcom_pcie *pcie)
+ 	dev_info(dev, "WAKE# on IRQ %d (system wakeup off until enabled)\n", irq);
+ }
+ 
++static bool qcom_pcie_drv_capable(struct qcom_pcie *pcie);
++
+ static int qcom_pcie_probe(struct platform_device *pdev)
+ {
+ 	struct qcom_pcie_perst *perst, *tmp_perst;
+@@ -2489,6 +2496,15 @@ static int qcom_pcie_probe(struct platform_device *pdev)
+ 
+ 	qcom_pcie_setup_wake(pcie);
+ 
++	/*
++	 * Trade the reference held so far for the one of power/control = on,
++	 * which user space can drop. See qcom_pcie_runtime_suspend().
++	 */
++	if (qcom_pcie_drv_capable(pcie)) {
++		pm_runtime_forbid(dev);
++		pm_runtime_put(dev);
++	}
++
+ 	return 0;
+ 
+ err_host_deinit:
+@@ -2555,6 +2571,7 @@ struct qcom_pcie_drv_msg {
+ static struct {
+ 	struct mutex lock;		/* one command at a time */
+ 	struct rpmsg_device *rpdev;
++	struct device *user;		/* runtime suspended controller */
+ 	struct completion ack;
+ 	u16 seq;
+ 	u16 expect;
+@@ -2701,6 +2718,9 @@ static void qcom_pcie_drv_rpmsg_remove(struct rpmsg_device *rpdev)
+ {
+ 	mutex_lock(&qcom_pcie_drv.lock);
+ 	qcom_pcie_drv.rpdev = NULL;
++	/* Nobody serves the link any more: take it back, as pci-msm does */
++	if (qcom_pcie_drv.user)
++		pm_request_resume(qcom_pcie_drv.user);
+ 	mutex_unlock(&qcom_pcie_drv.lock);
+ }
+ 
+@@ -2728,19 +2748,25 @@ static bool qcom_pcie_drv_capable(struct qcom_pcie *pcie)
+ 	return pcie->cfg->ops->get_resources == qcom_pcie_get_resources_2_7_0;
+ }
+ 
+-static void qcom_pcie_drv_phys(struct qcom_pcie *pcie, bool suspend,
+-			       bool mux_parked)
++static int qcom_pcie_drv_phys(struct qcom_pcie *pcie, bool suspend,
++			      bool mux_parked, bool runtime)
+ {
+ 	struct qcom_pcie_port *port;
++	int ret;
+ 
+ 	list_for_each_entry(port, &pcie->ports, list) {
+ 		if (!port->phy)
+ 			continue;
+ 		if (suspend)
+-			qcom_qmp_pcie_drv_suspend(port->phy, false);
++			ret = qcom_qmp_pcie_drv_suspend(port->phy, runtime);
+ 		else
+-			qcom_qmp_pcie_drv_resume(port->phy, mux_parked);
++			ret = qcom_qmp_pcie_drv_resume(port->phy, mux_parked);
++		/* There is one port; a system sleep goes on in any case */
++		if (ret && runtime)
++			return ret;
+ 	}
++
++	return 0;
+ }
+ 
+ static int qcom_pcie_drv_endpoint_in_d0(struct pci_dev *pdev, void *data)
+@@ -2792,7 +2818,7 @@ static void qcom_pcie_drv_l1sub_timeout_event(struct qcom_pcie *pcie, bool on)
+ 			       pcie->parf + PARF_INT_ALL_CLEAR);
+ }
+ 
+-static int qcom_pcie_drv_suspend(struct qcom_pcie *pcie)
++static int qcom_pcie_drv_suspend(struct qcom_pcie *pcie, bool runtime)
+ {
+ 	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
+ 	struct device *dev = pcie->pci->dev;
+@@ -2808,7 +2834,15 @@ static int qcom_pcie_drv_suspend(struct qcom_pcie *pcie)
+ 	}
+ 
+ 	clk_bulk_disable_unprepare(res->num_clks, res->clks);
+-	qcom_pcie_drv_phys(pcie, true, false);
++	ret = qcom_pcie_drv_phys(pcie, true, false, runtime);
++	if (ret) {
++		dev_err(dev, "DRV: PHY cannot be left to the ADSP: %d\n", ret);
++		if (clk_bulk_prepare_enable(res->num_clks, res->clks))
++			dev_err(dev, "DRV: failed to enable clocks\n");
++		qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_DISABLE, 0);
++		qcom_pcie_drv_l1sub_timeout_event(pcie, false);
++		return ret;
++	}
+ 	icc_disable(pcie->icc_mem);
+ 	icc_disable(pcie->icc_cpu);
+ 	if (pcie->use_pm_opp)
+@@ -2818,8 +2852,9 @@ static int qcom_pcie_drv_suspend(struct qcom_pcie *pcie)
+ 	ret = qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_ENABLE_L1SS_SLEEP,
+ 				 QCOM_PCIE_DRV_L1SS_TIMEOUT_MS);
+ 	pcie->drv_l1ss = !ret;
+-	dev_info(dev, "DRV: link handed to the ADSP for sleep%s\n",
+-		 pcie->drv_l1ss ? "" : " (no L1ss sleep)");
++	if (!runtime)
++		dev_info(dev, "DRV: link handed to the ADSP for sleep%s\n",
++			 pcie->drv_l1ss ? "" : " (no L1ss sleep)");
+ 	return 0;
+ }
+ 
+@@ -2852,7 +2887,7 @@ static void qcom_pcie_drv_relink(struct qcom_pcie *pcie)
+ 		 dw_pcie_link_up(pci) ? "up" : "DOWN");
+ }
+ 
+-static void qcom_pcie_drv_resume(struct qcom_pcie *pcie)
++static void qcom_pcie_drv_resume(struct qcom_pcie *pcie, bool runtime)
+ {
+ 	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
+ 	struct device *dev = pcie->pci->dev;
+@@ -2870,7 +2905,7 @@ static void qcom_pcie_drv_resume(struct qcom_pcie *pcie)
+ 		dev_err(dev, "DRV: failed to enable clocks: %d\n", ret);
+ 	qcom_pcie_drv_phys(pcie, false,
+ 			   readl(pcie->parf + PARF_CLKREQ_OVERRIDE) &
+-			   PARF_CLKREQ_IN_ENABLE);
++			   PARF_CLKREQ_IN_ENABLE, runtime);
+ 
+ 	qcom_pcie_drv_dump(pcie, "resume");
+ 	qcom_pcie_drv_clear_clkreq_override(pcie);
+@@ -2878,13 +2913,132 @@ static void qcom_pcie_drv_resume(struct qcom_pcie *pcie)
+ 	ret = qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_DISABLE, 0);
+ 	qcom_pcie_drv_l1sub_timeout_event(pcie, false);
+ 	pcie->drv_active = false;
+-	dev_info(dev, "DRV: link back from the ADSP%s, link %s\n",
+-		 ret ? " (no answer)" : "",
+-		 dw_pcie_link_up(pcie->pci) ? "up" : "DOWN");
++	if (!runtime || ret || !dw_pcie_link_up(pcie->pci))
++		dev_info(dev, "DRV: link back from the ADSP%s, link %s\n",
++			 ret ? " (no answer)" : "",
++			 dw_pcie_link_up(pcie->pci) ? "up" : "DOWN");
+ 	if (!dw_pcie_link_up(pcie->pci) || READ_ONCE(drv_test_relink))
+ 		qcom_pcie_drv_relink(pcie);
+ }
+ 
++/*
++ * The same hand-over while the system is awake, as the runtime suspend of the
++ * controller. The hierarchy does the rest: it can only run once the endpoint and
++ * the Root Port are runtime suspended, config accesses resume the controller
++ * first (pci_config_pm_runtime_get()), and the link is back before anything
++ * below the controller is resumed. Afterwards genpd and the device links drop
++ * what clocks alone do not: the votes of the GDSCs on CX.
++ *
++ * Two switches, both off: this parameter, and power/control of the controller.
++ */
++static bool drv_runtime;
++module_param(drv_runtime, bool, 0644);
++MODULE_PARM_DESC(drv_runtime,
++		 "Hand the link of a runtime suspended endpoint left in D0 to the ADSP while awake; also needs power/control = auto (default: off)");
++
++static unsigned int drv_runtime_count;
++module_param(drv_runtime_count, uint, 0444);
++MODULE_PARM_DESC(drv_runtime_count, "Links handed over while awake");
++
++static unsigned int drv_runtime_refused;
++module_param(drv_runtime_refused, uint, 0444);
++MODULE_PARM_DESC(drv_runtime_refused, "Hand-overs while awake that failed or were refused");
++
++static int qcom_pcie_drv_endpoint_runtime_d0(struct pci_dev *pdev, void *data)
++{
++	bool *runtime_d0 = data;
++
++	if (!pci_is_bridge(pdev) && pdev->runtime_d0)
++		*runtime_d0 = true;
++	return 0;
++}
++
++static int qcom_pcie_drv_restore_config(struct pci_dev *pdev, void *data)
++{
++	pdev->runtime_d0 = false;
++	return 0;
++}
++
++static void qcom_pcie_drv_set_user(struct device *dev)
++{
++	mutex_lock(&qcom_pcie_drv.lock);
++	qcom_pcie_drv.user = dev;
++	/* Went away since the hand-over */
++	if (dev && !qcom_pcie_drv.rpdev)
++		pm_request_resume(dev);
++	mutex_unlock(&qcom_pcie_drv.lock);
++}
++
++static int qcom_pcie_runtime_suspend(struct device *dev)
++{
++	struct qcom_pcie *pcie = dev_get_drvdata(dev);
++	struct pci_host_bridge *bridge;
++	bool runtime_d0 = false;
++
++	if (!pcie || !READ_ONCE(drv_runtime) || !qcom_pcie_drv_capable(pcie))
++		return -EBUSY;
++
++	bridge = pcie->pci->pp.bridge;
++	if (!bridge || !bridge->bus || pcie->pci->suspended ||
++	    !READ_ONCE(qcom_pcie_drv.rpdev))
++		goto refused;
++
++	/* Only for an endpoint whose driver left it running for this */
++	pci_walk_bus(bridge->bus, qcom_pcie_drv_endpoint_runtime_d0, &runtime_d0);
++	if (!runtime_d0 || !dw_pcie_link_up(pcie->pci))
++		goto refused;
++
++	/*
++	 * The L1 substate timeout is unmasked for the ADSP and would run the
++	 * handler, which touches registers whose clocks are off. Config
++	 * accesses are not expected, see above, but one without clocks resets
++	 * the system: refuse them, and wait for those under way.
++	 */
++	if (pcie->global_irq)
++		disable_irq(pcie->global_irq);
++	WRITE_ONCE(pcie->pci->pp.cfg_blocked, true);
++	synchronize_rcu();
++
++	if (qcom_pcie_drv_suspend(pcie, true)) {
++		WRITE_ONCE(pcie->pci->pp.cfg_blocked, false);
++		if (pcie->global_irq)
++			enable_irq(pcie->global_irq);
++		goto refused;
++	}
++
++	drv_runtime_count++;
++	qcom_pcie_drv_set_user(dev);
++	return 0;
++
++refused:
++	drv_runtime_refused++;
++	return -EBUSY;
++}
++
++static int qcom_pcie_runtime_resume(struct device *dev)
++{
++	struct qcom_pcie *pcie = dev_get_drvdata(dev);
++	unsigned int relinks = drv_relinks;
++
++	/* Nothing to take back at the resume of the probe */
++	if (!pcie || !pcie->drv_active)
++		return 0;
++
++	qcom_pcie_drv_set_user(NULL);
++	qcom_pcie_drv_resume(pcie, true);
++	qcom_pcie_icc_opp_update(pcie);
++	WRITE_ONCE(pcie->pci->pp.cfg_blocked, false);
++	if (pcie->global_irq)
++		enable_irq(pcie->global_irq);
++
++	/* The link was lost: have the PCI core restore the config space */
++	if (relinks != drv_relinks)
++		pci_walk_bus(pcie->pci->pp.bridge->bus,
++			     qcom_pcie_drv_restore_config, NULL);
++
++	return 0;
++}
++
+ static int qcom_pcie_suspend_noirq(struct device *dev)
+ {
+ 	struct qcom_pcie *pcie;
+@@ -2898,6 +3052,12 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
+ 	if (!pcie)
+ 		return 0;
+ 
++	/* The PCI core has resumed the endpoint, and so the controller, by now */
++	if (pcie->drv_active) {
++		dev_err(dev, "DRV: link still handed over from before the sleep\n");
++		return -EBUSY;
++	}
++
+ 	/* without a link there is nothing to keep */
+ 	if (READ_ONCE(d3cold_in_suspend) || !dw_pcie_link_up(pcie->pci)) {
+ 		ret = dw_pcie_suspend_noirq(pcie->pci);
+@@ -2906,7 +3066,7 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
+ 	}
+ 
+ 	if (!pcie->pci->suspended && qcom_pcie_drv_wanted(pcie) &&
+-	    !qcom_pcie_drv_suspend(pcie))
++	    !qcom_pcie_drv_suspend(pcie, false))
+ 		return 0;
+ 
+ 	if (pcie->pci->suspended) {
+@@ -2968,7 +3128,7 @@ static int qcom_pcie_resume_noirq(struct device *dev)
+ 		return 0;
+ 
+ 	if (pcie->drv_active) {
+-		qcom_pcie_drv_resume(pcie);
++		qcom_pcie_drv_resume(pcie, false);
+ 		qcom_pcie_icc_opp_update(pcie);
+ 		return 0;
+ 	}
+@@ -3077,6 +3237,7 @@ DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1001, qcom_fixup_class);
+ 
+ static const struct dev_pm_ops qcom_pcie_pm_ops = {
+ 	NOIRQ_SYSTEM_SLEEP_PM_OPS(qcom_pcie_suspend_noirq, qcom_pcie_resume_noirq)
++	RUNTIME_PM_OPS(qcom_pcie_runtime_suspend, qcom_pcie_runtime_resume, NULL)
+ };
+ 
+ static struct platform_driver qcom_pcie_driver = {
