@@ -27,7 +27,8 @@ from galaxy_companion import spen_info, touch_sensitivity, usb_data, wifi_sleep
 from galaxy_companion.fingerprint_state import FingerprintState
 from galaxy_companion.hardware import HardwareState
 
-from galaxy_companion_kde import battery_bridge, boot_check, dualboot_bridge, encryption_bridge
+from galaxy_companion_kde import background_apps_bridge, battery_bridge, boot_check
+from galaxy_companion_kde import dualboot_bridge, encryption_bridge
 from galaxy_companion_kde import fingerprint_bridge
 from galaxy_companion_kde.settings_bridge import SCHEMA
 
@@ -388,6 +389,8 @@ class FakeTablet:
         self.encryption_command = root / "gts9p-encryption"
         self.encryption_command.touch()
         self.finger_names = root / "config/fingerprint-names.json"
+        self.freeze_service = root / "gts9p-app-freeze"
+        self.freeze_service.touch(mode=0o755)
         patches = (
             (battery_info, "read", partial(battery_info.read, root=root / "power_supply")),
             (charge_limit, "load", partial(charge_limit.load, path=self.limit_state)),
@@ -433,13 +436,15 @@ class FakeTablet:
             (encryption_bridge, "STATE_HELPER", str(root / "companion-state")),
             (encryption_bridge, "REQUEST_HELPER", str(root / "companion")),
             (boot_check, "RESULT", str(root / "boot-check.result")),
+            (background_apps_bridge, "SERVICE", str(self.freeze_service)),
             # Not the names whoever runs the tests gave their own fingers.
             (fingerprint_bridge, "names_file", lambda: self.finger_names),
         )
         for module, name, replacement in patches:
             self._stack.enter_context(mock.patch.object(module, name, replacement))
         self._stack.enter_context(mock.patch.dict(
-            "os.environ", {"XDG_CONFIG_HOME": str(root / "config")}))
+            "os.environ", {"XDG_CONFIG_HOME": str(root / "config"),
+                           "XDG_STATE_HOME": str(root / "local-state")}))
         return self
 
     def __exit__(self, *exc):

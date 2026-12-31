@@ -32,7 +32,7 @@ the logic.
 The bridges are QML singletons of the module `GalaxyCompanion`: `App`,
 `Preferences`, `Hardware`, `Actions`, `Home`, `Pen`, `CoverKeyboard`, `Sound`,
 `SpeakerProtection`, `System`, `Dualboot`, `Fingerprint`, `Battery`, `Sensors`,
-`Developer`, `Encryption`.
+`Developer`, `Encryption`, `BackgroundApps`.
 
 Upstream's logic answers through GLib's main loop (GSettings, D-Bus proxies,
 `GLib.idle_add`, `Gio.Subprocess`). Qt runs that loop on Linux, so the modules
@@ -91,6 +91,7 @@ pages say so when it does not run, and what does not work without it.
 | System | Torch and its brightness, an action for a double press and a hold of each hardware button, USB data |
 | Dualboot | The saved systems with "On next restart" / "Restart now" / "Keep this system", the storage shares, restart into recovery or Download mode, switching without the password, factory reset |
 | Fingerprint | The fingers fprintd has, adding one (it becomes "Fingerprint N"; progress, cancel), an optional name of one's own for each, testing, deleting, the diagnostics log |
+| Background apps | Which applications stand still while the screen is off. Not a page of upstream's; shown when `/usr/libexec/gts9p-app-freeze` is there. See below |
 | Encryption | Whether the tablet is encrypted, by what, the boot PIN, the recovery key, the copy of the header, what the next start is asked for and what came of the last PIN; asking for a new boot PIN or for the encryption at the next start, taking that back, Plasma's restart screen; the commands for what needs a key typed; a warning while the storage is not encrypted, when a locked tablet switches off, and what the check at the start found. Not a page of upstream's; shown when `/usr/bin/gts9p-encryption` (`packages/linux-gts9p`) is there. See below |
 | Battery | Level and readings, charger, fast charging, charge limit, Wi-Fi in sleep, details |
 | Sensors | Compass, accelerometer, gyroscope, magnetometer and ambient light, read while the page is on screen |
@@ -121,6 +122,31 @@ the cover keyboard's diagnostics window, and the S Pen and cover lines of
 upstream's About window (the two pages show the same). From upstream 1.1.0:
 the bug report and the panel's refresh rate on the Developer page, and the
 fingerprint data warning with its Developer options.
+
+## The Background apps page
+
+Applications chosen here stand still while the screen is off. Steam is chosen
+from the start. Not a page of upstream's.
+
+- **The service.** `gts9p-app-freeze` (`app_freeze.py`, without Qt) runs in the
+  session. Once every connected screen has been off for 30 seconds it watches
+  the chosen applications for 10, and has systemd freeze those that do nothing
+  (`systemctl --user freeze`). When a screen is on again it thaws them, within
+  about a second; also when it ends, and at its start what an earlier run left
+  frozen.
+- **Left alone**, and looked at again every 30 seconds: an application that
+  plays or records sound, runs a Steam game, moves more than 16 KiB/s over TCP,
+  writes more than 64 KiB/s, or uses more than 15 % of a core. A download over
+  UDP (HTTP/3) shows as writing.
+- **What a frozen application misses.** Messages and notifications, until the
+  screen is on. Servers may have closed its connections by then.
+- **The choice** is `~/.config/galaxy-companion-kde/frozen-apps.json`; the
+  service reads it each time.
+- **The list.** Applications are recognised by their systemd unit
+  (`app-NAME@….service`, `app-NAME-….scope`) and stay listed after they are
+  closed. The service notes once a minute what runs while the screen is on, the
+  page at once, in `~/.local/state/galaxy-companion-kde/seen-apps.json`. One that
+  is uninstalled is no longer shown.
 
 ## The Encryption page
 

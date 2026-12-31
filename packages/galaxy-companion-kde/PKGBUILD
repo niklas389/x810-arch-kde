@@ -3,14 +3,15 @@
 # Galaxy Companion logic.  It is taken from the checkout, which the builder
 # has at /x810 (docs/BUILDING.md); X810_REPO names another place.
 pkgname=galaxy-companion-kde
-pkgver=0.4.7
+pkgver=0.5.1
 pkgrel=1
 pkgdesc="Galaxy Companion for KDE Plasma: S Pen, battery, sound, dual boot and fingerprint settings"
 arch=('any')
 url='https://github.com/niklas389/x810-arch-kde'
 license=('MIT')
 depends=('galaxy-companion-gts9p>=1.1.0.166-1' 'python' 'pyside6' 'qt6-declarative' 'kirigami' 'kirigami-addons'
-         'qqc2-desktop-style' 'breeze-icons' 'python-gobject' 'glib2' 'dconf' 'polkit')
+         'qqc2-desktop-style' 'breeze-icons' 'python-gobject' 'glib2' 'dconf' 'polkit'
+         'iproute2' 'libpulse')
 optdepends=('gts9p-display-calibration: Vivid/Natural screen colours on the System page'
             'linux-gts9p: the Encryption page')
 options=('!strip' '!debug' '!zipman')
@@ -26,5 +27,9 @@ package() {
     "$from"/galaxy_companion_kde/*.py
   install -Dm644 -t "$pkgdir/usr/share/galaxy-companion-kde/qml" "$from"/qml/*.qml
   install -Dm644 -t "$pkgdir/usr/share/applications" "$from/galaxy-companion-kde.desktop"
+  install -Dm755 -t "$pkgdir/usr/libexec" "$from/gts9p-app-freeze"
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/user" "$from/gts9p-app-freeze.service"
+  install -d "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
+  ln -s ../gts9p-app-freeze.service "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/"
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" "$_repo/LICENSE"
 }

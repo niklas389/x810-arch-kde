@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication
 from . import VERSION
 from .actions_bridge import ActionsBridge
 from .app_bridge import AppBridge
+from .background_apps_bridge import BackgroundAppsBridge
 from .battery_bridge import BatteryBridge
 from .developer_bridge import DeveloperBridge
 from .display_bridge import DisplayBridge
@@ -93,6 +94,7 @@ def main(argv):
         "Fingerprint": FingerprintBridge(application),
         "Encryption": EncryptionBridge(application),
         "Battery": BatteryBridge(application),
+        "BackgroundApps": BackgroundAppsBridge(application),
         "Sensors": SensorsBridge(application),
         "Developer": DeveloperBridge(application),
     })

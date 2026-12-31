@@ -1,0 +1,529 @@
+From ea4e464a509467afec3b40587459400562a574fa Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 31 Dec 2026 16:27:35 +0100
+Subject: [PATCH 14/15] sensor: add state sensors for device orientation and
+ motion
+
+The sensor core works out on its own which way up the device is held
+("device_orient") and whether it moves at all ("amd"), from the
+accelerometer it samples anyway, and reports only changes. A client that
+only wants to know the orientation of the screen can use these instead of
+an accelerometer stream that wakes the application processor for every
+sample.
+
+Both send one enumerated value under a message ID of their own (776 and
+772; sns_device_orient.proto and sns_amd.proto in Qualcomm's published
+sensinghub repository), so one class serves both. They send no
+configuration update and may stay silent for hours after they were
+enabled; opening them is therefore complete with the reply to the request.
+An error event is passed on as a signal, so that the caller can go back to
+the accelerometer.
+
+They default to non-wakeup delivery like the streams they stand for.
+
+Seen with a simulated sensor core only; neither sensor is known to exist
+on every device.
+---
+ data/meson.build            |   1 +
+ data/ssc-sensor-state.proto |  28 +++++
+ libssc.map                  |   8 ++
+ src/libssc-client.c         |   5 +-
+ src/libssc-common-private.h |   2 +
+ src/libssc-sensor-state.c   | 203 ++++++++++++++++++++++++++++++++++++
+ src/libssc-sensor-state.h   |  67 ++++++++++++
+ src/libssc-sensor.c         |  38 +++++++
+ src/libssc.h                |   1 +
+ src/meson.build             |   2 +
+ tests/delivery.c            |   2 +-
+ 11 files changed, 355 insertions(+), 2 deletions(-)
+ create mode 100644 data/ssc-sensor-state.proto
+ create mode 100644 src/libssc-sensor-state.c
+ create mode 100644 src/libssc-sensor-state.h
+
+diff --git a/data/meson.build b/data/meson.build
+index 76dc22b..4e910ff 100644
+--- a/data/meson.build
++++ b/data/meson.build
+@@ -27,6 +27,7 @@ msgs = [
+   'sensor-magnetometer',
+   'sensor-rotationvector',
+   'sensor-gyroscope',
++  'sensor-state',
+ ]
+ sources_gen = []
+ headers_gen = []
+diff --git a/data/ssc-sensor-state.proto b/data/ssc-sensor-state.proto
+new file mode 100644
+index 0000000..2a5f9ed
+--- /dev/null
++++ b/data/ssc-sensor-state.proto
+@@ -0,0 +1,28 @@
++/*
++ * libssc: Library to expose Qualcomm Sensor Core sensors
++ * Copyright (C) 2022-2026 Dylan Van Assche
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published
++ * by the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <https://www.gnu.org/licenses/>.
++ */
++syntax = "proto2";
++
++/*
++ * Event of a sensor that reports one state when it changes: device
++ * orientation (sns_device_orient.proto, message 776) and absolute motion
++ * detection (sns_amd.proto, message 772).
++ * @state: see the enumerations in libssc-sensor-state.h.
++ */
++message SscStateResponse {
++	required int32 state = 1;
++}
+diff --git a/libssc.map b/libssc.map
+index d5a2ee2..7ae27d3 100644
+--- a/libssc.map
++++ b/libssc.map
+@@ -74,3 +74,11 @@ LIBSSC_0.4.0 {
+ 	local:
+ 		*;
+ };
++
++LIBSSC_0.4.4_STATE {
++	global:
++		ssc_sensor_state_new_sync;
++		ssc_sensor_state_open_sync;
++		ssc_sensor_state_close_sync;
++		ssc_sensor_state_get_type;
++} LIBSSC_0.4.0;
+diff --git a/src/libssc-client.c b/src/libssc-client.c
+index c1cbfb6..ba11c2f 100644
+--- a/src/libssc-client.c
++++ b/src/libssc-client.c
+@@ -216,7 +216,8 @@ ssc_client_delivery_config_from_env (SSCDeliveryConfig *config)
+ /*
+  * Motion and orientation streams: the accelerometer, gyroscope, magnetometer
+  * and rotation vector sample continuously, and their samples are only of use
+- * to a reader that is awake anyway (screen rotation, compass). Asking for
++ * to a reader that is awake anyway (screen rotation, compass). The same goes
++ * for the orientation and motion states derived from them. Asking for
+  * wake-up delivery makes the SSC signal the application processor for every
+  * sample, as for an Android wake-up sensor. Every other type keeps wake-up
+  * delivery: proximity and the event sensors (significant motion, hall,
+@@ -228,6 +229,8 @@ static const gchar * const no_wakeup_data_types[] = {
+ 	"gyro",
+ 	"mag",
+ 	"rotv",
++	"device_orient",
++	"amd",
+ };
+ 
+ gint32
+diff --git a/src/libssc-common-private.h b/src/libssc-common-private.h
+index 2a4c69e..5259782 100644
+--- a/src/libssc-common-private.h
++++ b/src/libssc-common-private.h
+@@ -45,6 +45,8 @@
+ #define SSC_ERROR_INVALID_VALUE			5
+ #define SSC_ERROR_NOT_AVAILABLE			6
+ #define SSC_ERROR_POLICY				7
++#define SSC_MSG_REPORT_MOTION				772
++#define SSC_MSG_REPORT_DEVICE_ORIENT			776
+ 
+ #define SSC_ACCURACY_UNRELIABLE				0
+ #define SSC_ACCURACY_LOW				1
+diff --git a/src/libssc-sensor-state.c b/src/libssc-sensor-state.c
+new file mode 100644
+index 0000000..a8bd06a
+--- /dev/null
++++ b/src/libssc-sensor-state.c
+@@ -0,0 +1,203 @@
++/*
++ * libssc: Library to expose Qualcomm Sensor Core sensors
++ * Copyright (C) 2022-2026 Dylan Van Assche
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published
++ * by the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#include "libssc-client-private.h"
++#include "libssc-common-private.h"
++#include "ssc-common.pb-c.h"
++#include "ssc-sensor-state.pb-c.h"
++#include "libssc-sensor-state.h"
++
++enum {
++	SIGNAL_STATE,
++	SIGNAL_FAILED,
++	N_SIGNALS
++};
++static guint signals[N_SIGNALS];
++
++struct _SSCSensorStatePrivate {
++	gulong report_id;
++};
++
++typedef struct _SSCSensorStatePrivate SSCSensorStatePrivate;
++
++G_DEFINE_TYPE_WITH_CODE (SSCSensorState, ssc_sensor_state, SSC_TYPE_SENSOR,
++			 G_ADD_PRIVATE (SSCSensorState))
++
++/*****************************************************************************/
++
++static guint32
++event_id (const gchar *data_type)
++{
++	if (g_strcmp0 (data_type, SSC_SENSOR_STATE_DEVICE_ORIENT) == 0)
++		return SSC_MSG_REPORT_DEVICE_ORIENT;
++	if (g_strcmp0 (data_type, SSC_SENSOR_STATE_MOTION) == 0)
++		return SSC_MSG_REPORT_MOTION;
++	return 0;
++}
++
++static void
++report_received (SSCClient *client, guint32 msg_id, guint64 uid_high, guint64 uid_low, GArray *buf, gpointer user_data)
++{
++	SSCSensorState *self = SSC_SENSOR_STATE (user_data);
++	g_autofree gchar *data_type = NULL;
++	guint64 own_high;
++	guint64 own_low;
++
++	g_object_get (self,
++		      SSC_SENSOR_UID_HIGH, &own_high,
++		      SSC_SENSOR_UID_LOW, &own_low,
++		      SSC_SENSOR_DATA_TYPE, &data_type,
++		      NULL);
++
++	if (own_high != uid_high || own_low != uid_low)
++		return;
++
++	if (msg_id == event_id (data_type)) {
++		SscStateResponse *msg = ssc_state_response__unpack (NULL, buf->len, (const uint8_t *) buf->data);
++
++		if (msg == NULL) {
++			g_warning ("Failed to unpack state message of '%s'", data_type);
++			return;
++		}
++
++		g_signal_emit (self, signals[SIGNAL_STATE], 0, msg->state);
++		ssc_state_response__free_unpacked (msg, NULL);
++	} else if (msg_id == SSC_MSG_EVENT_ERROR) {
++		SscErrorEvent *msg = ssc_error_event__unpack (NULL, buf->len, (const uint8_t *) buf->data);
++		guint error = msg ? msg->error : 0;
++
++		if (msg)
++			ssc_error_event__free_unpacked (msg, NULL);
++
++		g_debug ("'%s' sensor failed: %u", data_type, error);
++		g_signal_emit (self, signals[SIGNAL_FAILED], 0, error);
++	}
++}
++
++static void
++stop_listening (SSCSensorState *self)
++{
++	SSCSensorStatePrivate *priv = ssc_sensor_state_get_instance_private (self);
++	g_autoptr (GObject) client = NULL;
++
++	g_object_get (self, SSC_SENSOR_CLIENT, &client, NULL);
++	if (client)
++		g_clear_signal_handler (&priv->report_id, client);
++}
++
++/*****************************************************************************/
++
++gboolean
++ssc_sensor_state_open_sync (SSCSensorState *self, GCancellable *cancellable, GError **error)
++{
++	SSCSensorStatePrivate *priv = ssc_sensor_state_get_instance_private (self);
++	g_autoptr (GObject) client = NULL;
++	gboolean success;
++	SyncContext ctx;
++
++	stop_listening (self);
++	g_object_get (self, SSC_SENSOR_CLIENT, &client, NULL);
++	priv->report_id = g_signal_connect (client, "report", G_CALLBACK (report_received), self);
++
++	ssc_common_init_sync_context (&ctx);
++	ssc_sensor_open (SSC_SENSOR (self), cancellable, ssc_common_callback_sync_context, &ctx);
++	ssc_common_wait_sync_context (&ctx);
++	success = ssc_sensor_open_finish (SSC_SENSOR (self), ctx.result, error);
++	ssc_common_clear_sync_context (&ctx);
++
++	if (!success)
++		stop_listening (self);
++
++	return success;
++}
++
++gboolean
++ssc_sensor_state_close_sync (SSCSensorState *self, GCancellable *cancellable, GError **error)
++{
++	gboolean success;
++	SyncContext ctx;
++
++	stop_listening (self);
++
++	ssc_common_init_sync_context (&ctx);
++	ssc_sensor_close (SSC_SENSOR (self), cancellable, ssc_common_callback_sync_context, &ctx);
++	ssc_common_wait_sync_context (&ctx);
++	success = ssc_sensor_close_finish (SSC_SENSOR (self), ctx.result, error);
++	ssc_common_clear_sync_context (&ctx);
++
++	return success;
++}
++
++/*****************************************************************************/
++
++static void
++ssc_sensor_state_dispose (GObject *object)
++{
++	stop_listening (SSC_SENSOR_STATE (object));
++
++	G_OBJECT_CLASS (ssc_sensor_state_parent_class)->dispose (object);
++}
++
++static void
++ssc_sensor_state_class_init (SSCSensorStateClass *klass)
++{
++	G_OBJECT_CLASS (klass)->dispose = ssc_sensor_state_dispose;
++
++	signals[SIGNAL_STATE] = g_signal_new ("state",
++		G_TYPE_FROM_CLASS (klass),
++		G_SIGNAL_RUN_FIRST,
++		0, NULL, NULL, NULL,
++		G_TYPE_NONE,
++		1, G_TYPE_INT);
++	signals[SIGNAL_FAILED] = g_signal_new ("failed",
++		G_TYPE_FROM_CLASS (klass),
++		G_SIGNAL_RUN_FIRST,
++		0, NULL, NULL, NULL,
++		G_TYPE_NONE,
++		1, G_TYPE_UINT);
++}
++
++static void
++ssc_sensor_state_init (SSCSensorState *self)
++{
++}
++
++SSCSensorState *
++ssc_sensor_state_new_sync (const gchar *data_type, GCancellable *cancellable, GError **error)
++{
++	g_autoptr (GObject) source = NULL;
++	GObject *sensor;
++	SyncContext ctx;
++
++	g_return_val_if_fail (event_id (data_type) != 0, NULL);
++
++	ssc_common_init_sync_context (&ctx);
++	g_async_initable_new_async (SSC_TYPE_SENSOR_STATE,
++				    G_PRIORITY_DEFAULT,
++				    cancellable,
++				    ssc_common_callback_sync_context,
++				    &ctx,
++				    SSC_SENSOR_DATA_TYPE, data_type,
++				    NULL);
++	ssc_common_wait_sync_context (&ctx);
++	source = g_async_result_get_source_object (ctx.result);
++	sensor = g_async_initable_new_finish (G_ASYNC_INITABLE (source), ctx.result, error);
++	ssc_common_clear_sync_context (&ctx);
++
++	return sensor ? SSC_SENSOR_STATE (sensor) : NULL;
++}
+diff --git a/src/libssc-sensor-state.h b/src/libssc-sensor-state.h
+new file mode 100644
+index 0000000..2b508dd
+--- /dev/null
++++ b/src/libssc-sensor-state.h
+@@ -0,0 +1,67 @@
++/*
++ * libssc: Library to expose Qualcomm Sensor Core sensors
++ * Copyright (C) 2022-2026 Dylan Van Assche
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published
++ * by the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#ifndef _LIBSSC_SENSOR_STATE_H_
++#define _LIBSSC_SENSOR_STATE_H_
++
++#include <glib.h>
++#include <gio/gio.h>
++#include "libssc-sensor.h"
++
++/* Data types this sensor can be created for */
++#define SSC_SENSOR_STATE_DEVICE_ORIENT	"device_orient"
++#define SSC_SENSOR_STATE_MOTION		"amd"
++
++/* States of "device_orient": which axis of the sensor frame points up */
++typedef enum {
++	SSC_DEVICE_ORIENT_UNKNOWN = -1,
++	SSC_DEVICE_ORIENT_Y_UP = 0,
++	SSC_DEVICE_ORIENT_X_UP = 1,
++	SSC_DEVICE_ORIENT_Y_DOWN = 2,
++	SSC_DEVICE_ORIENT_X_DOWN = 3,
++} SSCDeviceOrient;
++
++/* States of "amd" */
++typedef enum {
++	SSC_MOTION_UNKNOWN = 0,
++	SSC_MOTION_STATIONARY = 1,
++	SSC_MOTION_MOVING = 2,
++} SSCMotion;
++
++#define SSC_TYPE_SENSOR_STATE (ssc_sensor_state_get_type())
++
++typedef struct _SSCSensorState {
++	SSCSensor parent;
++} SSCSensorState;
++
++G_DECLARE_FINAL_TYPE (SSCSensorState, ssc_sensor_state, SSC, SENSOR_STATE, SSCSensor);
++
++/*
++ * Signals:
++ *   "state" (gint state): the sensor reported a state.
++ *   "failed" (guint error): the sensor core rejected the request or gave up
++ *                           on the sensor; no further states will arrive.
++ *
++ * Opening succeeds when the sensor core has accepted the request. Whether a
++ * first state follows at once is up to the firmware.
++ */
++SSCSensorState	*ssc_sensor_state_new_sync (const gchar *data_type, GCancellable *cancellable, GError **error);
++gboolean	 ssc_sensor_state_open_sync (SSCSensorState *self, GCancellable *cancellable, GError **error);
++gboolean	 ssc_sensor_state_close_sync (SSCSensorState *self, GCancellable *cancellable, GError **error);
++
++#endif /* _LIBSSC_SENSOR_STATE_H_ */
+diff --git a/src/libssc-sensor.c b/src/libssc-sensor.c
+index be051f3..2909b50 100644
+--- a/src/libssc-sensor.c
++++ b/src/libssc-sensor.c
+@@ -21,6 +21,7 @@
+ #include "ssc-common.pb-c.h"
+ #include "ssc-sensor-suid.pb-c.h"
+ #include "libssc-sensor.h"
++#include "libssc-sensor-state.h"
+ 
+ #define MAX_RETRIES 100
+ #define SENSOR_SERVICE_TIMEOUT_S 30
+@@ -166,6 +167,30 @@ sensor_open_finish (SSCSensor *self, GAsyncResult *result, GError **error)
+ 	return g_task_propagate_boolean (G_TASK (result), error);
+ }
+ 
++/*
++ * State sensors report when something happens, which may be hours after they
++ * were enabled, and send no configuration update. Opening them is complete
++ * when the request has been accepted.
++ */
++static gboolean
++opens_on_reply (const gchar *data_type)
++{
++	return g_strcmp0 (data_type, SSC_SENSOR_STATE_DEVICE_ORIENT) == 0 ||
++	       g_strcmp0 (data_type, SSC_SENSOR_STATE_MOTION) == 0;
++}
++
++static void
++sensor_open_reply_ready (SSCClient *self, GAsyncResult *result, gpointer user_data)
++{
++	g_autoptr (GTask) task = G_TASK (user_data);
++	GError *error = NULL;
++
++	if (!ssc_client_send_finish (self, result, &error))
++		g_task_return_error (task, error);
++	else
++		g_task_return_boolean (task, TRUE);
++}
++
+ static void
+ sensor_open_ready (SSCClient *self, GAsyncResult *result, gpointer user_data)
+ {
+@@ -206,6 +231,19 @@ sensor_open (SSCSensor *self, GCancellable *cancellable, GAsyncReadyCallback cal
+ 
+ 	g_info ("Enabling sensor (%" G_GUINT64_FORMAT " %" G_GUINT64_FORMAT ") in '%s' mode", priv->uid_high, priv->uid_low, priv->stream_type == SSC_STREAM_TYPE_CONTINUOUS? "continuous" : "on-change");
+ 
++	if (opens_on_reply (priv->data_type)) {
++		ssc_client_send_for_sensor (priv->client,
++					    priv->data_type,
++					    priv->uid_high,
++					    priv->uid_low,
++					    SSC_MSG_REQUEST_ENABLE_REPORT_ON_CHANGE,
++					    NULL,
++					    g_task_get_cancellable (task),
++					    (GAsyncReadyCallback)sensor_open_reply_ready,
++					    task);
++		return;
++	}
++
+ 	/*
+ 	 * Sensors which support continuous streaming need a sample rate,
+ 	 * on-change sensors do not have a message payload
+diff --git a/src/libssc.h b/src/libssc.h
+index 4b42241..4de111a 100644
+--- a/src/libssc.h
++++ b/src/libssc.h
+@@ -25,5 +25,6 @@
+ #include <libssc-sensor-light.h>
+ #include <libssc-sensor-proximity.h>
+ #include <libssc-sensor-gyroscope.h>
++#include <libssc-sensor-state.h>
+ 
+ #endif /* _LIBSSC_H_ */
+diff --git a/src/meson.build b/src/meson.build
+index 5ea1dff..b20b2c7 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -35,6 +35,7 @@ headers += files(
+   'libssc-sensor-magnetometer.h',
+   'libssc-sensor-compass.h',
+   'libssc-sensor-gyroscope.h',
++  'libssc-sensor-state.h',
+ )
+ 
+ install_headers(
+@@ -52,6 +53,7 @@ sources += files(
+   'libssc-sensor-magnetometer.c',
+   'libssc-sensor-compass.c',
+   'libssc-sensor-gyroscope.c',
++  'libssc-sensor-state.c',
+ )
+ 
+ cli_sources = files(
+diff --git a/tests/delivery.c b/tests/delivery.c
+index d54838f..789e670 100644
+--- a/tests/delivery.c
++++ b/tests/delivery.c
+@@ -74,7 +74,7 @@ resolve (const gchar *mode, const gchar *batch, const gchar *flush, const gchar
+ 	ssc_client_delivery_for_sensor (&overrides, data_type, delivery);
+ }
+ 
+-static const gchar * const motion_types[] = { "accel", "gyro", "mag", "rotv" };
++static const gchar * const motion_types[] = { "accel", "gyro", "mag", "rotv", "device_orient", "amd" };
+ static const gchar * const wakeup_types[] = { "proximity", "ambient_light", "sig_motion", "hall", "suid", "" };
+ 
+ static void

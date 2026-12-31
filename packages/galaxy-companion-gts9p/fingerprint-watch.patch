@@ -1,0 +1,106 @@
+--- a/usr/lib/galaxy-companion/galaxy_companion/api.py
++++ b/usr/lib/galaxy-companion/galaxy_companion/api.py
+@@ -312,6 +312,7 @@
+     FALLBACK = "/usr/libexec/galaxy-companion-fingerprint-overlay"
+     SETTINGS_KEY = "fingerprint-target-fallback"
+     POLL_MS = 40
++    QUIET_US = 5_000_000       # the driver writes "active" for 3 s at most
+     PULSE_US = 500_000
+ 
+     def __init__(self, *args):
+@@ -324,6 +325,10 @@
+         self.light_token = 0
+         self.release_token = 0
+         self.poll_id = 0
++        self.poll_until = 0
++        self.parent_watch = None   # a monitor of the directory above RUN
++        self.watch = None          # one of RUN itself, and which RUN that was
++        self.inode = 0
+         self.fallback = None
+         self.fallback_started = 0
+         self.connection = None
+@@ -395,21 +400,65 @@
+             "FallbackEnabled": ("b", self._fallback_enabled()),
+         }
+ 
++    # The driver's files are watched, and read every POLL_MS only from a change
++    # until QUIET_US later, and while a target is visible or a capture runs:
++    # the handshake has a one-second limit.  Without a monitor they are read
++    # all the time while fprintd has its runtime directory.
++
+     def refresh(self):
+-        # Fast polling only while fprintd has its runtime directory: that is
+-        # when a capture can happen, and the handshake has a one-second limit.
+-        if self._available() and os.path.isdir(self.RUN):
+-            if not self.poll_id:
+-                self.poll_id = GLib.timeout_add(self.POLL_MS, self._poll)
++        if self._available():
++            self._watch()
++        self._tick()
++
++    @staticmethod
++    def _monitor(path, handler):
++        try:
++            monitor = Gio.File.new_for_path(path).monitor_directory(
++                Gio.FileMonitorFlags.NONE, None)
++        except GLib.Error as error:
++            print(f"galaxy-companion-hardware: {path}: {error.message}", flush=True)
++            return None
++        monitor.set_rate_limit(0)
++        monitor.connect("changed", handler)
++        return monitor
++
++    def _watch(self):
++        if self.parent_watch is None:
++            self.parent_watch = self._monitor(os.path.dirname(self.RUN), self._parent_changed)
++        try:
++            inode = os.stat(self.RUN).st_ino
++        except OSError:
++            inode = 0
++        if inode == self.inode:
++            return
++        if self.watch is not None:
++            self.watch.cancel()
++        self.inode = inode
++        self.watch = self._monitor(self.RUN, self._changed) if inode else None
++        if inode:
++            self._wake()
++
++    def _parent_changed(self, _monitor, file, _other, _event):
++        if file.get_path() == self.RUN:
++            self._watch()
++
++    def _changed(self, *_args):
++        self._wake()
+         self._tick()
+ 
++    def _wake(self):
++        self.poll_until = self._now_us() + self.QUIET_US
++        if not self.poll_id:
++            self.poll_id = GLib.timeout_add(self.POLL_MS, self._poll)
++
+     def _poll(self):
+-        if not os.path.isdir(self.RUN):
+-            self.poll_id = 0
+-            self._tick()
+-            return GLib.SOURCE_REMOVE
+         self._tick()
+-        return GLib.SOURCE_CONTINUE
++        if os.path.isdir(self.RUN) and (
++                self.watch is None or self.visible or self._now_us() < self.poll_until
++                or self._last.get("Active", ("b", False))[1]):
++            return GLib.SOURCE_CONTINUE
++        self.poll_id = 0
++        return GLib.SOURCE_REMOVE
+ 
+     def _tick(self):
+         super().refresh()
+@@ -530,6 +579,8 @@
+             invocation.return_value(None)
+         elif method == "SetTargetVisible":
+             self.visible = bool(params.unpack()[0])
++            if self.visible:
++                self._wake()
+             self._pulse(self.visible)
+             invocation.return_value(None)
+         elif method == "Presented":

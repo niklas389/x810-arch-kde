@@ -1,0 +1,47 @@
+--- a/usr/libexec/galaxy-companion-hardware
++++ b/usr/libexec/galaxy-companion-hardware
+@@ -2169,7 +2169,28 @@
+         if self.sample_id:
+             GLib.source_remove(self.sample_id)
+         self.sample_id = GLib.timeout_add_seconds(
+-            1 if self.display_on else self.SCREEN_OFF_SECONDS, self.sample)
++            1 if self.display_on else self.SCREEN_OFF_SECONDS,
++            self.sample if self.panel is None else self._panel_tick)
++
++    # Without Mutter nobody announces the display's state here.  The kernel's
++    # file is read instead: every second while it is on, along with the
++    # sample, and every PANEL_OFF_SECONDS while it is off, without a sample
++    # until SCREEN_OFF_SECONDS have gone by.
++    PANEL_OFF_SECONDS = 2
++    panel = None
++
++    def _panel_tick(self):
++        on = read_text(self.panel) != "Off"
++        now = time.monotonic()
++        if on or now - self.sampled >= self.SCREEN_OFF_SECONDS:
++            self.sampled = now
++            self.sample()
++        if on == self.display_on:
++            return GLib.SOURCE_CONTINUE
++        self.display_on = on
++        self.sample_id = GLib.timeout_add_seconds(
++            1 if on else self.PANEL_OFF_SECONDS, self._panel_tick)
++        return GLib.SOURCE_REMOVE
+ 
+     def _set_display_on(self, on):
+         if on == self.display_on:
+@@ -2183,7 +2204,13 @@
+         try:
+             mode = connection.call_finish(result).unpack()[0]
+         except GLib.Error:
+-            return  # no Mutter: stay at 1 s
++            # no Mutter: ask the kernel, or stay at 1 s
++            panels = sorted(glob("/sys/class/drm/card*-DSI-1/dpms"))
++            if panels:
++                self.panel = Path(panels[0])
++                self.sampled = time.monotonic()
++                self._schedule_sample()
++            return
+         self._set_display_on(mode <= 0)
+ 
+     def _display_changed(self, _connection, _sender, _path, _interface, _signal, params):

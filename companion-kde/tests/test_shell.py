@@ -21,6 +21,7 @@ from tests.fake_tablet import (FakeBoot, FakeEncryption, FakeFingerprintManager,
                                FakeHardwareClient, FakeLight, FakeTablet, application, pause,
                                sensor_stream, settle, wait_for, wait_until)
 from tests import upstream_source
+from tests.test_app_freeze import details
 from tests.test_display import FakeBrightness, FakeColour, FakeRefresh
 from tests.test_hardware import DOCKED
 from tests.test_system import FakeTorchService
@@ -33,6 +34,8 @@ from galaxy_companion.hardware import HardwareState
 from galaxy_companion_kde import boot_check, hardware_service, helper, i18n, main, pages
 from galaxy_companion_kde.actions_bridge import BREEZE_ICONS, ActionsBridge
 from galaxy_companion_kde.app_bridge import AppBridge
+from galaxy_companion_kde import app_freeze
+from galaxy_companion_kde.background_apps_bridge import BackgroundAppsBridge
 from galaxy_companion_kde.battery_bridge import BatteryBridge
 from galaxy_companion_kde.developer_bridge import DeveloperBridge
 from galaxy_companion_kde.display_bridge import DisplayBridge
@@ -67,7 +70,8 @@ class Pages(unittest.TestCase):
         with FakeTablet():
             names = [page.name for page in pages.available(device.current())]
         self.assertEqual(names, ["home", "pen", "keyboard", "sound", "display", "system", "dualboot",
-                                 "fingerprint", "encryption", "battery", "sensors", "developer"])
+                                 "fingerprint", "encryption", "battery", "background-apps",
+                                 "sensors", "developer"])
 
     def test_no_dual_boot_page_without_a_saved_android(self):
         with FakeTablet(), mock.patch.object(boot_core, "set_ids", lambda: ["ubuntu"]):
@@ -225,6 +229,8 @@ class Window(unittest.TestCase):
             hardware = HardwareService(app, client=cls.client)
         cls.app_bridge = AppBridge(app)
         cls.battery = BatteryBridge(app, privileged=cls.tablet.privileged)
+        cls.background_apps = BackgroundAppsBridge(app, present=lambda: {"steam", "firefox"},
+                                                   details=details)
         cls.speakers = SpeakerProtectionBridge(app)
         cls.developer = DeveloperBridge(app, privileged=cls.tablet.privileged)
         cls.dualboot = DualbootBridge(app, boot=cls.boot, privileged=cls.tablet.privileged)
@@ -262,6 +268,7 @@ class Window(unittest.TestCase):
             "Fingerprint": cls.fingerprint,
             "Encryption": cls.encryption,
             "Battery": cls.battery,
+            "BackgroundApps": cls.background_apps,
             "Sensors": cls.sensors,
             "Developer": cls.developer,
         })
@@ -276,7 +283,7 @@ class Window(unittest.TestCase):
     @classmethod
     def close(cls):
         for polled in (cls.battery, cls.speakers, cls.developer, cls.sensors, cls.pen,
-                       cls.encryption):
+                       cls.encryption, cls.background_apps):
             polled.active = False
         cls.window.close()
         settle()
@@ -375,6 +382,19 @@ class Window(unittest.TestCase):
                          "bass-boost")
         self.assertTrue(self.control("Bass boost").property("checked"))
         self.assertFalse(self.control("Balanced").property("checked"))
+        self.assert_no_messages()
+
+    def test_choosing_an_app_to_pause(self):
+        self.show("background-apps")
+        self.assertTrue(wait_until(lambda: len(self.background_apps.apps) == 2))
+        pause(200)
+        self.assertTrue(self.control("Steam").property("checked"))
+        self.tap(self.control("Firefox"))
+        self.assertEqual(app_freeze.load()["apps"], ["steam", "firefox"])
+        self.assertTrue(self.control("Firefox").property("checked"))
+        self.tap(self.control("Pause chosen apps"))
+        self.assertFalse(app_freeze.load()["enabled"])
+        self.assertFalse(self.control("Firefox").property("enabled"))
         self.assert_no_messages()
 
     def test_tapping_a_switch_runs_the_helper(self):

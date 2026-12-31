@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# The sensor core says when the accelerometer is needed, instead of streaming
+# it as long as the screen is on. "stream", or no such line: as before.
+SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp", ENV{SSC_ACCEL_SOURCE}="auto"

@@ -21,7 +21,7 @@ by kat1ewolf. Its signed RPMs are repacked, or its sources built for Arch.
 | Package | What it is | Origin |
 |---|---|---|
 | `gts9p-device` | Services, firmware from the tablet, sound setup, power, GPS, swap | Port, with our additions |
-| `gts9p-sensors` | Sensor DSP and `iio-sensor-proxy` | Port |
+| `gts9p-sensors` | Sensor DSP and `iio-sensor-proxy` | Port; `libssc` and the proxy built here with patches |
 | `gts9p-camera` | `libcamera` with the tablet's sensors, and its PipeWire part | Port |
 | `gts9p-fingerprint` | `libfprint` and `fprintd` with the reader under the display | Port, changed for One UI 9's firmware |
 | `gts9p-fingerprint-target` | The target on the screen | Ours |

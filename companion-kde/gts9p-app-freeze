@@ -1,0 +1,20 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Session service: the applications chosen on Galaxy Companion's page
+"Background apps" stand still while the screen is off."""
+from functools import partial
+from pathlib import Path
+import signal
+import sys
+
+# Installed, the package is in /usr/lib/galaxy-companion-kde; in a checkout
+# it sits beside this file.
+here = Path(__file__).resolve().parent
+sys.path.insert(0, str(here if (here / "galaxy_companion_kde").is_dir()
+                       else Path("/usr/lib/galaxy-companion-kde")))
+
+from galaxy_companion_kde import app_freeze  # noqa: E402
+
+# So that the end of the session, too, thaws what is frozen.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+app_freeze.Freezer(log=partial(print, flush=True)).run()

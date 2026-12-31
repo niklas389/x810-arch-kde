@@ -190,6 +190,14 @@ Kirigami.ApplicationWindow {
     }
 
     Connections {
+        target: BackgroundApps
+
+        function onChangeFailed(message) {
+            root.showPassiveNotification(message, "long");
+        }
+    }
+
+    Connections {
         target: Encryption
 
         function onChangeFailed(message) {

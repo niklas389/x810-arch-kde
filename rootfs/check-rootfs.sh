@@ -58,6 +58,7 @@ done
 [ -f "$new/usr/lib/systemd/system/bluetooth.service.d/20-gts9p-stop-order.conf" ] || err "bluetooth.service stop order drop-in is missing"
 [ -L "$new/usr/lib/systemd/user/graphical-session.target.wants/gts9p-screen-corners.service" ] && [ -x "$new/usr/bin/qml6" ] && [ -d "$new/usr/lib/qt6/qml/org/kde/layershell" ] || err "screen corners are not set up"
 [ -L "$new/usr/lib/systemd/user/graphical-session.target.wants/gts9p-fingerprint-target.service" ] && [ -f "$new/usr/share/gts9p-fingerprint/animations/to-unlock.json" ] || err "the fingerprint target does not start"
+[ -L "$new/usr/lib/systemd/user/graphical-session.target.wants/gts9p-app-freeze.service" ] && [ -x "$new/usr/libexec/gts9p-app-freeze" ] && [ -x "$new/usr/bin/ss" ] && [ -x "$new/usr/bin/pactl" ] || err "background apps are not paused"
 [ "$(inroot env GTS9P_TARGET_BACKLIGHT=/none /usr/lib/gts9p-fingerprint-target/gts9p-fingerprint-target 2>&1)" = "this kernel does not darken the picture itself: no fingerprint target" ] || err "the fingerprint target does not run"
 [ ! -e "$new/usr/libexec/galaxy-companion-fingerprint-overlay" ] || err "the old fingerprint overlay is in the image"
 [ ! -e "$new/usr/bin/tuned-gui" ] && [ ! -e "$new/usr/share/applications/tuned-gui.desktop" ] || err "tuned-gui is in the image"

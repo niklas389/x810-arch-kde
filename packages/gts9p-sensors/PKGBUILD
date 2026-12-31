@@ -1,29 +1,106 @@
 # SPDX-License-Identifier: MIT
-# Repacks the signed RPMs of kat1ewolf/fedora-galaxy-tab-s9-plus; hashes were
-# taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
+# hexagonrpc and pd-mapper: the signed RPMs of kat1ewolf/fedora-galaxy-tab-s9-plus,
+# repacked; hashes were taken after verifying signature DAC2AEFA5D1814BE
+# (tools/verify-upstream.sh). libssc and iio-sensor-proxy: built here, with that
+# project's patches, fixes from libssc's main branch, delivery and batching from
+# github.com/yzddmr6/libssc (branch erhai) and our own.
 pkgname=gts9p-sensors
 pkgver=0.4.4
-pkgrel=3
+pkgrel=4
 pkgdesc="Sensor DSP stack for SM-X810: hexagonrpc, libssc, pd-mapper and a libssc-enabled iio-sensor-proxy"
 arch=('aarch64')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
 license=('custom')
 depends=('glib2' 'libgudev' 'polkit' 'libqmi' 'libqrtr-glib' 'protobuf-c' 'qrtr' 'xz')
+makedepends=('git' 'meson' 'gobject-introspection' 'vala' 'python-protobuf' 'protobuf')
 provides=('iio-sensor-proxy=3.9' 'libssc=0.4.4' 'libssc.so=2-64' 'hexagonrpc' 'pd-mapper')
 conflicts=('iio-sensor-proxy' 'libssc' 'hexagonrpc' 'pd-mapper')
 options=('!strip' '!debug' '!zipman')
 _base=https://github.com/kat1ewolf/gts9p-fedora-packages/releases/download/fedora-45-aarch64
+noextract=('hexagonrpc-0.4.0-1.gts9p.fc45.aarch64.rpm' 'hexagonrpc-libs-0.4.0-1.gts9p.fc45.aarch64.rpm' 'pd-mapper-1.1-1.gts9p.fc45.aarch64.rpm')
 source=("$_base/hexagonrpc-0.4.0-1.gts9p.fc45.aarch64.rpm"
         "$_base/hexagonrpc-libs-0.4.0-1.gts9p.fc45.aarch64.rpm"
-        "$_base/libssc-0.4.4-2.gts9p.fc45.aarch64.rpm"
         "$_base/pd-mapper-1.1-1.gts9p.fc45.aarch64.rpm"
-        "$_base/iio-sensor-proxy-3.9-3.gts9p1.fc45.aarch64.rpm")
-noextract=('hexagonrpc-0.4.0-1.gts9p.fc45.aarch64.rpm' 'hexagonrpc-libs-0.4.0-1.gts9p.fc45.aarch64.rpm' 'libssc-0.4.4-2.gts9p.fc45.aarch64.rpm' 'pd-mapper-1.1-1.gts9p.fc45.aarch64.rpm' 'iio-sensor-proxy-3.9-3.gts9p1.fc45.aarch64.rpm')
+        "libssc-0.4.4.tar.gz::https://codeberg.org/DylanVanAssche/libssc/archive/v0.4.4.tar.gz"
+        "iio-sensor-proxy::git+https://gitlab.freedesktop.org/hadess/iio-sensor-proxy.git#commit=0085ddf8ecb173a1c5fcf2344aa40e561125354f" # 3.9; the server's archives change
+        'iio-sensor-proxy-0001-Handle-D-Bus-sensor-claims-that-arrive-while-SSC-dis.patch'
+        'iio-sensor-proxy-0002-Announce-the-discovered-sensors-to-every-listener-no.patch'
+        'iio-sensor-proxy-0003-drv-ssc-light-forward-only-the-last-reading-of-a-bat.patch'
+        'iio-sensor-proxy-0004-drv-ssc-accel-let-the-sensor-core-say-when-the-accel.patch'
+        'libssc-0001-sensor-propagate-GError-when-open-close-fails.patch'
+        'libssc-0002-sensor-use-g_autoptr-for-the-task-in-open-close-call.patch'
+        'libssc-0003-sensor-Remove-trailing-whitespace.patch'
+        'libssc-0004-sensor-Use-g_clear_signal_handler.patch'
+        'libssc-0005-sensor-Give-up-when-server-never-becomes-available.patch'
+        'libssc-0006-sensor-fail-pending-task-on-firmware-error-event.patch'
+        'libssc-0007-client-report-nonzero-SSC-status-on-disable.patch'
+        'libssc-0008-Wait-for-the-Sensor-Core-instead-of-spinning-on-it.patch'
+        'libssc-0009-Select-the-light-stream-that-Samsung-s-SM-X910-HAL-a.patch'
+        'libssc-0010-libssc-cli-correct-gyroscope-unit.patch'
+        'libssc-0011-libssc-cli-data-list-the-gyroscope-document-its-unit.patch'
+        'libssc-0012-libssc-select-the-delivery-and-batching-of-streams-a.patch'
+        'libssc-0013-libssc-choose-the-stream-delivery-by-sensor-type.patch'
+        'libssc-0014-sensor-add-state-sensors-for-device-orientation-and-.patch'
+        'libssc-0015-client-allow-batching-the-light-sensor.patch'
+        '63-gts9p-sensor-source.rules'
+        '20-gts9p-delivery.conf')
 sha256sums=('ef053122071b5dd9085fdf9762ffb1b3fc13090e3dd60520293fea0871d8ce53'
             '8aa0f9a641dc2f7ea9eb29df5cf260a24e04aa59940dd84336cee3e13c0c2161'
-            'b27f1255a469e0b95420b5bcd949491942e76fc1a87147c675b74a59eb396ac3'
             '2a504a4fadcea4ffd75fc48dd4f91cfaca085e006e9a687b3a03083fe489ee97'
-            '48519a7e1b55c40b00813a66af8c83229f349391ce90eee93a1ca165b9db4360')
+            '716d6bd6b34d2d753060c6b54c9a87e34fae75b724c763bf9ef487efa3621587'
+            'SKIP'
+            'f985e127feaec6cf20ef281829619bbddb64e90e228ca2cf69a599c3c46e8a21'
+            '1f0d3f12b40ef7b32a7d4794a20b1d9d5cc04a6ca2661c46106315e04ce1401e'
+            '5a73f84ae6300ef1a020c4a75f536ffc317ba8abbc49fd00a8ba5097e2a94d89'
+            '04cac53695a21a1493f5d8627d924e45eef03f1da49c16a170afa13741f1f929'
+            'f248db501657e2af4072137fd6178acc8d9d9d8800431522d9df1c6f974d8f49'
+            '22d61376238c536835462ce3780b5a8f234a8f97ad0733d64265a28614d894c6'
+            '3cf56a2e07fa21c7b428bfbbe198456f9c9940440dc2aee2122f1167ac5aa959'
+            '9fe079b1026ec0e2f70659fe38b8372ffb47a69c2e350a0e2e9700dcc4aab7fa'
+            '085a110307c2ebf6efe22348b6425c5e1169e288105000fa35c61d04cadf2746'
+            '70c891e454865103beb6a7e249576a267cac828523077edcb3b4b646672337f0'
+            '26c7f0ae06a8d417f1f437a073bea98d00d6709aa0cbb36d555bcd828f735b15'
+            'bb9d7665956e44ede8e3110e6cf74354c173ff3b36c71b42922a5f4478dc833c'
+            'b187340565d955ca46c942ef57485d9f8d35e183ccfaf94ff92449b03093b3e6'
+            'a4c7e96c17154e382d7584e634715812dd31e593696f46f21c5fec2ca8e61bed'
+            'e6caba5c8616bef26cae696f8dda4335a87e1abf307213fcb21661adf52419e7'
+            '8239f1ccd957ab25321e4fab667b0fb5381f75261a636e4cba325e1f6d5547ce'
+            'b777a9af7595be319041df960c1e982f2952e133fad5052b335322ed054926ce'
+            'a3e2f1ed1a9227ce798490385511b8ca288e9fe582f372529db13c05039a14d7'
+            '6d158c595886736b5cd09084497160fcf2a1536eadd434c605e4d4441995f3dd'
+            'fcbca95d2e126337f7c514e313c73f4b53d8eccdb15e8cd8973cab84785bac48'
+            '25c93a174053436e9abd3dc83cedce2596d8ad8febe64179d6a0bfde51144233')
+
+prepare() {
+  local p
+  for p in libssc iio-sensor-proxy; do
+    for f in "$srcdir/$p"-0*.patch; do
+      patch -d "$(_dir $p)" -p1 -N -i "$f"
+    done
+  done
+}
+
+_dir() { case $1 in libssc) echo "$srcdir/libssc" ;; *) echo "$srcdir/iio-sensor-proxy" ;; esac; }
+
+build() {
+  # iio-sensor-proxy is linked to the libssc built here, not to an installed one
+  local stage="$srcdir/stage"
+  rm -rf "$stage" build-libssc build-proxy
+  meson setup build-libssc "$(_dir libssc)" --prefix=/usr --buildtype=release
+  meson compile -C build-libssc
+  DESTDIR="$stage" meson install -C build-libssc --no-rebuild
+  sed -i "s,^prefix=.*,prefix=$stage/usr," "$stage/usr/lib/pkgconfig/libssc.pc"
+  PKG_CONFIG_PATH="$stage/usr/lib/pkgconfig" meson setup build-proxy "$(_dir iio-sensor-proxy)" \
+    --prefix=/usr --libexecdir=libexec --buildtype=release \
+    -Dssc-support=enabled -Dgtk-tests=false -Dgtk_doc=false
+  meson compile -C build-proxy
+}
+
+check() {
+  # The other tests of libssc need a QRTR service of their own
+  LD_LIBRARY_PATH=build-libssc/src build-libssc/tests/tests-delivery
+  LD_LIBRARY_PATH=build-libssc/src meson test -C build-proxy
+}
 
 package() {
   local r
@@ -31,5 +108,17 @@ package() {
   # Fedora is lib64; Arch Linux ARM has only /usr/lib
   if [ -d "$pkgdir/usr/lib64" ]; then cp -a "$pkgdir/usr/lib64/." "$pkgdir/usr/lib/"; rm -r "$pkgdir/usr/lib64"; fi
   rm -rf "$pkgdir/usr/lib/.build-id"
+
+  # Of libssc only what runs: no headers, no simulated server
+  install -Dm755 "$srcdir/stage/usr/lib/libssc.so.2" -t "$pkgdir/usr/lib"
+  install -Dm755 "$srcdir/stage/usr/bin/ssccli" -t "$pkgdir/usr/bin"
+  DESTDIR="$pkgdir" meson install -C build-proxy --no-rebuild
+  strip --strip-unneeded "$pkgdir/usr/lib/libssc.so.2" "$pkgdir/usr/bin/"{ssccli,monitor-sensor} \
+    "$pkgdir/usr/libexec/iio-sensor-proxy"
+  install -Dm644 "$(_dir libssc)/LICENSE" -t "$pkgdir/usr/share/licenses/libssc"
+  install -Dm644 "$(_dir iio-sensor-proxy)/COPYING" -t "$pkgdir/usr/share/licenses/iio-sensor-proxy"
+
+  install -Dm644 "$srcdir/63-gts9p-sensor-source.rules" -t "$pkgdir/usr/lib/udev/rules.d"
+  install -Dm644 "$srcdir/20-gts9p-delivery.conf" -t "$pkgdir/usr/lib/systemd/system/iio-sensor-proxy.service.d"
   find "$pkgdir" -name __pycache__ -type d -prune -exec rm -rf {} +
 }

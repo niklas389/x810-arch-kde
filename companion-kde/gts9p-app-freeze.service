@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Chosen applications stand still while the screen is off
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionPathExistsGlob=/sys/class/drm/card*-DSI-1/dpms
+
+[Service]
+ExecStart=/usr/libexec/gts9p-app-freeze
+Restart=on-failure
+RestartSec=5

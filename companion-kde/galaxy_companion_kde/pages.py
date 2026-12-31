@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The pages of the window: upstream's, in upstream's order, each under the
 condition upstream's window (galaxy_companion/window.py, _build) gives it,
-and two of our own, Display & touch and Encryption.
+and three of our own, Display & touch, Encryption and Background apps.
 
 Not here: upstream's GNOME page, which lists GNOME Shell extensions.  The
 pages without a QML file belong to hardware or systems the Arch image for the
@@ -20,7 +20,7 @@ from galaxy_companion import sleep_mode
 from galaxy_companion import subsystems
 from galaxy_companion import update_bundle
 
-from . import display_bridge, encryption_bridge
+from . import background_apps_bridge, display_bridge, encryption_bridge
 from .i18n import _
 
 
@@ -80,6 +80,10 @@ def available(device):
               "EncryptionPage.qml")),
         (has("battery") and battery_info.available(),
          Page("battery", _("Battery"), "battery-good-symbolic", "BatteryPage.qml")),
+        # Ours: applications that stand still while the screen is off.
+        (background_apps_bridge.available(),
+         Page("background-apps", "Background apps", "media-playback-pause-symbolic",
+              "BackgroundAppsPage.qml")),
         (has("sensors") and sensors.available(),
          Page("sensors", _("Sensors"), "find-location-symbolic", "SensorsPage.qml")),
         (_android_apps_shown(), Page("android-apps", _("Android apps"), "phone-symbolic")),

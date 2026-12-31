@@ -3,7 +3,7 @@
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=galaxy-companion-gts9p
 pkgver=1.1.0.166
-pkgrel=28
+pkgrel=30
 pkgdesc="Galaxy Companion: S Pen, battery, dual boot and fingerprint settings for Galaxy tablets"
 arch=('any')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
@@ -17,6 +17,8 @@ _base=https://github.com/kat1ewolf/gts9p-fedora-packages/releases/download/fedor
 install=galaxy-companion-gts9p.install
 source=("$_base/galaxy-companion-1.1.0-166.gitebfd48b.fc45.noarch.rpm"
         'power-menu.patch'
+        'screen-off.patch'
+        'fingerprint-watch.patch'
         'aosp-NOTICE'
         'aosp-fingerprint_dialogue_fingerprint_to_unlock_lottie.json'
         'aosp-fingerprint_dialogue_fingerprint_to_success_lottie.json'
@@ -24,6 +26,8 @@ source=("$_base/galaxy-companion-1.1.0-166.gitebfd48b.fc45.noarch.rpm"
         'aosp-fingerprint_dialogue_error_to_fingerprint_lottie.json')
 noextract=('galaxy-companion-1.1.0-166.gitebfd48b.fc45.noarch.rpm')
 sha256sums=('b98cbe0ed3c913710f8f63ca634fa7c4025be9e61ae61296a9c0b87e9a921d68'
+            'SKIP'
+            'SKIP'
             'SKIP'
             'SKIP'
             '7a8d4808d91760257d5d49be73d9351b1af61aeeea2c5f6e6dd8e09134634e56'
@@ -46,6 +50,12 @@ package() {
   # An action that shows Plasma's shut down / restart screen, and holding the
   # power button does that unless the owner chose something else.
   patch -d "$pkgdir" -Np1 < "$srcdir/power-menu.patch"
+  # The hardware service looks after pen, keyboard and buttons every second and
+  # less often with the display off, but learned that from Mutter only.
+  patch -d "$pkgdir" -Np1 < "$srcdir/screen-off.patch"
+  # It read the fingerprint driver's files every 40 ms as long as fprintd runs,
+  # 25 wakeups a second also in the dark.  Now it is told when they change.
+  patch -d "$pkgdir" -Np1 < "$srcdir/fingerprint-watch.patch"
   install -Dm644 /dev/stdin "$pkgdir/usr/share/glib-2.0/schemas/91_x810-power-menu.gschema.override" <<'OVERRIDE'
 [io.github.agcarbajo.GalaxyCompanion]
 button-power-hold='power-menu'

@@ -1,0 +1,179 @@
+From f8db6b5e70128d9e685df236cfe77d82f4eb1f3e Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 31 Dec 2026 16:28:05 +0100
+Subject: [PATCH 15/15] client: allow batching the light sensor
+
+The light sensor reports on change. On the Galaxy Tab S9 family that was
+about eight readings a second under steady room light (66 in eight
+seconds, noted by the Ubuntu port for the S9 Ultra), each waking the
+application processor. SSC_LIGHT_BATCH_PERIOD_US asks the sensor core to
+collect the readings of "ambient_light" and "auto_brightness" and to
+deliver them together. Unset, nothing changes.
+
+Whether a firmware honours a batch period for an on-change sensor has to
+be measured; it may ignore it.
+
+The note about every stream that is started becomes an informational
+message: a client may start and stop streams often.
+---
+ src/libssc-client-private.h |  5 ++++-
+ src/libssc-client.c         | 29 ++++++++++++++++++++++-------
+ tests/delivery.c            | 36 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 62 insertions(+), 8 deletions(-)
+
+diff --git a/src/libssc-client-private.h b/src/libssc-client-private.h
+index bf4ea61..149a642 100644
+--- a/src/libssc-client-private.h
++++ b/src/libssc-client-private.h
+@@ -63,12 +63,15 @@ typedef enum {
+  * defaults per sensor type (ssc_client_default_suspend_mode); streams are not
+  * batched by default. SSC_SUSPEND_MODE, SSC_BATCH_PERIOD_US and
+  * SSC_FLUSH_PERIOD_US, read once per process, override both for every
+- * streaming request of the process.
++ * streaming request of the process. SSC_LIGHT_BATCH_PERIOD_US batches the
++ * light sensor, which reports on change but on some devices does so several
++ * times a second in steady light.
+  */
+ typedef struct {
+ 	gint32 suspend_mode;
+ 	guint32 batch_period_us;
+ 	guint32 flush_period_us;
++	guint32 light_batch_period_us;
+ } SSCDeliveryConfig;
+ 
+ void
+diff --git a/src/libssc-client.c b/src/libssc-client.c
+index ba11c2f..ed55eb2 100644
+--- a/src/libssc-client.c
++++ b/src/libssc-client.c
+@@ -207,6 +207,7 @@ ssc_client_delivery_config_from_env (SSCDeliveryConfig *config)
+ 
+ 	period_from_env ("SSC_BATCH_PERIOD_US", &config->batch_period_us);
+ 	period_from_env ("SSC_FLUSH_PERIOD_US", &config->flush_period_us);
++	period_from_env ("SSC_LIGHT_BATCH_PERIOD_US", &config->light_batch_period_us);
+ 	if (config->flush_period_us && !config->batch_period_us) {
+ 		g_warning ("Ignoring SSC_FLUSH_PERIOD_US without SSC_BATCH_PERIOD_US");
+ 		config->flush_period_us = 0;
+@@ -249,6 +250,9 @@ ssc_client_delivery_for_sensor (const SSCDeliveryConfig *overrides, const gchar
+ 	*delivery = *overrides;
+ 	if (delivery->suspend_mode == SSC_SUSPEND_MODE_BY_SENSOR_TYPE)
+ 		delivery->suspend_mode = ssc_client_default_suspend_mode (data_type);
++	if (g_strcmp0 (data_type, "ambient_light") != 0 &&
++	    g_strcmp0 (data_type, "auto_brightness") != 0)
++		delivery->light_batch_period_us = 0;
+ }
+ 
+ static const SSCDeliveryConfig *
+@@ -268,7 +272,7 @@ delivery_overrides (void)
+ /*
+  * Only the requests that start a stream carry the configured delivery;
+  * discovery, attribute and disable requests keep wake-up delivery. Batching
+- * applies to continuous streams only.
++ * applies to continuous streams, and to the light sensor if asked for.
+  */
+ GArray *
+ ssc_client_pack_request (const SSCDeliveryConfig *delivery, guint64 uid_high, guint64 uid_low, guint32 message_id, GArray *protobuf)
+@@ -281,6 +285,8 @@ ssc_client_pack_request (const SSCDeliveryConfig *delivery, guint64 uid_high, gu
+ 	SscUid uid_msg;
+ 	gboolean streaming = message_id == SSC_MSG_REQUEST_ENABLE_REPORT_CONTINUOUS ||
+ 			     message_id == SSC_MSG_REQUEST_ENABLE_REPORT_ON_CHANGE;
++	guint32 batch_period_us = 0;
++	guint32 flush_period_us = 0;
+ 
+ 	buf = g_array_new (FALSE, FALSE, 1);
+ 
+@@ -295,12 +301,20 @@ ssc_client_pack_request (const SSCDeliveryConfig *delivery, guint64 uid_high, gu
+ 		body_msg.msg.len = protobuf->len;
+ 	}
+ 
+-	if (message_id == SSC_MSG_REQUEST_ENABLE_REPORT_CONTINUOUS && delivery->batch_period_us) {
++	if (message_id == SSC_MSG_REQUEST_ENABLE_REPORT_CONTINUOUS) {
++		batch_period_us = delivery->batch_period_us;
++		flush_period_us = delivery->flush_period_us;
++	}
++	if (streaming && delivery->light_batch_period_us) {
++		batch_period_us = delivery->light_batch_period_us;
++		flush_period_us = 0;
++	}
++	if (batch_period_us) {
+ 		ssc_batch_spec__init (&batch_msg);
+-		batch_msg.batch_period = delivery->batch_period_us;
+-		if (delivery->flush_period_us) {
++		batch_msg.batch_period = batch_period_us;
++		if (flush_period_us) {
+ 			batch_msg.has_flush_period = true;
+-			batch_msg.flush_period = delivery->flush_period_us;
++			batch_msg.flush_period = flush_period_us;
+ 		}
+ 		body_msg.batching = &batch_msg;
+ 	}
+@@ -392,12 +406,13 @@ ssc_client_send_for_sensor (SSCClient *self, const gchar *data_type, guint64 uid
+ 	ssc_client_delivery_for_sensor (overrides, data_type, &delivery);
+ 	if (message_id == SSC_MSG_REQUEST_ENABLE_REPORT_CONTINUOUS ||
+ 	    message_id == SSC_MSG_REQUEST_ENABLE_REPORT_ON_CHANGE)
+-		g_message ("Streaming '%s' requests: %s delivery (%s), batch period %" G_GUINT32_FORMAT
+-			   " us, flush period %" G_GUINT32_FORMAT " us",
++		g_info ("Streaming '%s' requests: %s delivery (%s), light batch period %" G_GUINT32_FORMAT
++			" us, batch period %" G_GUINT32_FORMAT " us, flush period %" G_GUINT32_FORMAT " us",
+ 			   data_type ? data_type : "unknown",
+ 			   delivery.suspend_mode == SSC_SUSPEND_MODE_NO_WAKEUP ? "no-wakeup" : "wakeup",
+ 			   overrides->suspend_mode == SSC_SUSPEND_MODE_BY_SENSOR_TYPE ?
+ 				"default for the sensor type" : "SSC_SUSPEND_MODE",
++			   delivery.light_batch_period_us,
+ 			   message_id == SSC_MSG_REQUEST_ENABLE_REPORT_CONTINUOUS ? delivery.batch_period_us : 0,
+ 			   message_id == SSC_MSG_REQUEST_ENABLE_REPORT_CONTINUOUS ? delivery.flush_period_us : 0);
+ 
+diff --git a/tests/delivery.c b/tests/delivery.c
+index 789e670..e469cd0 100644
+--- a/tests/delivery.c
++++ b/tests/delivery.c
+@@ -270,6 +270,41 @@ test_batching_applies_to_continuous_streams (void)
+ 	ssc_client_request__free_unpacked (msg, NULL);
+ }
+ 
++static void
++test_light_batching (void)
++{
++	const gchar * const light_types[] = { "ambient_light", "auto_brightness" };
++	SSCDeliveryConfig delivery;
++	SscClientRequest *msg;
++
++	g_setenv ("SSC_LIGHT_BATCH_PERIOD_US", "500000", TRUE);
++
++	for (gsize i = 0; i < G_N_ELEMENTS (light_types); i++) {
++		resolve (NULL, "200000", "400000", light_types[i], &delivery);
++		msg = pack_and_unpack (&delivery, SSC_MSG_REQUEST_ENABLE_REPORT_ON_CHANGE);
++		g_assert_nonnull (msg->request->batching);
++		g_assert_cmpuint (msg->request->batching->batch_period, ==, 500000);
++		g_assert_false (msg->request->batching->has_flush_period);
++		ssc_client_request__free_unpacked (msg, NULL);
++
++		msg = pack_and_unpack (&delivery, SSC_MSG_REQUEST_DISABLE_REPORT);
++		g_assert_null (msg->request->batching);
++		ssc_client_request__free_unpacked (msg, NULL);
++	}
++
++	/* No other sensor is touched */
++	resolve (NULL, "200000", NULL, "accel", &delivery);
++	msg = pack_and_unpack (&delivery, SSC_MSG_REQUEST_ENABLE_REPORT_CONTINUOUS);
++	g_assert_cmpuint (msg->request->batching->batch_period, ==, 200000);
++	ssc_client_request__free_unpacked (msg, NULL);
++	resolve (NULL, NULL, NULL, "proximity", &delivery);
++	msg = pack_and_unpack (&delivery, SSC_MSG_REQUEST_ENABLE_REPORT_ON_CHANGE);
++	g_assert_null (msg->request->batching);
++	ssc_client_request__free_unpacked (msg, NULL);
++
++	g_unsetenv ("SSC_LIGHT_BATCH_PERIOD_US");
++}
++
+ static void
+ test_invalid_values_are_ignored (void)
+ {
+@@ -314,6 +349,7 @@ main (int argc, char *argv[])
+ 	g_test_add_func ("/libssc/delivery/wire", test_wire_encoding);
+ 	g_test_add_func ("/libssc/delivery/override", test_environment_overrides_every_type);
+ 	g_test_add_func ("/libssc/delivery/batching", test_batching_applies_to_continuous_streams);
++	g_test_add_func ("/libssc/delivery/light", test_light_batching);
+ 	g_test_add_func ("/libssc/delivery/invalid", test_invalid_values_are_ignored);
+ 	return g_test_run ();
+ }

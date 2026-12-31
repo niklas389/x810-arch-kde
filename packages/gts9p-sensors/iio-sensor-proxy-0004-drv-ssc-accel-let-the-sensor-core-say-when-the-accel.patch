@@ -1,0 +1,597 @@
+From d1a9916a07957de0c640fc93caaa797a4f432e58 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 31 Dec 2026 16:35:16 +0100
+Subject: [PATCH 4/4] drv-ssc-accel: let the sensor core say when the
+ accelerometer is needed
+
+While a client has the accelerometer claimed, the sensor core streams
+every sample to the application processor: about 30 wakeups a second on a
+Galaxy Tab S9+ with the screen on, for an orientation that changes a few
+times an hour. The stock system has the orientation worked out on the
+sensor core and hears only of changes.
+
+With the udev property SSC_ACCEL_SOURCE on the device:
+
+  orientation  use "device_orient". The accelerometer runs for the first
+               half second after a claim, which answers the claim and gives
+               the orientation at that time; it stops as soon as the sensor
+               core has reported one that the samples confirm. Each report
+               becomes one accelerometer reading of 1 g along that axis, so
+               the mount matrix, the thresholds and the D-Bus interface stay
+               as they are.
+  motion       use "amd": the accelerometer runs only while the device is
+               moved, and half a second longer.
+  auto         the first of the two that exists
+
+Without the property nothing changes. If the sensor is missing, cannot be
+opened or reports an error, the accelerometer streams all the time.
+
+Limits: with "orientation", AccelerometerTilt is not followed between two
+reports; after a claim while lying flat with an orientation reported from
+earlier, the stream goes on until the device is lifted. With "motion", a
+turn too slow for the sensor core to call it motion is noticed only with
+the next motion.
+
+Opening and closing the stream no longer blocks; only a release waits for
+the accelerometer to stop, because a client may do it right before sleep.
+
+Tested with a simulated sensor core only. That "device_orient" or "amd"
+exists on a device, and that its axes are those of the accelerometer, has
+to be seen there; samples that contradict a report keep the stream on.
+---
+ src/drv-ssc-accel.c | 485 ++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 450 insertions(+), 35 deletions(-)
+
+diff --git a/src/drv-ssc-accel.c b/src/drv-ssc-accel.c
+index 4130657..9e6590c 100644
+--- a/src/drv-ssc-accel.c
++++ b/src/drv-ssc-accel.c
+@@ -18,13 +18,79 @@
+ #include <gio/gio.h>
+ #include <libssc-sensor.h>
+ #include <libssc-sensor-accelerometer.h>
++#include <libssc-sensor-state.h>
++#include <math.h>
+ 
+-typedef struct DrvData {
++/*
++ * An accelerometer stream wakes the processor for every sample, although all
++ * that is wanted from it is which way up the device is held. The sensor core
++ * can tell that by itself, or at least when nothing moves:
++ *
++ *   orientation  "device_orient" reports the orientation when it changes. The
++ *                accelerometer runs only for a moment after a claim, for the
++ *                first reading.
++ *   motion       "amd" reports the beginning and the end of motion. The
++ *                accelerometer runs only while the device is being moved.
++ *   auto         the first of the two that the sensor core has
++ *
++ * One of these in the udev property SSC_ACCEL_SOURCE selects it. Without the
++ * property, without such a sensor, or if it fails, the accelerometer streams
++ * all the time as it always did.
++ */
++typedef enum {
++	SOURCE_STREAM,
++	SOURCE_MOTION,
++	SOURCE_ORIENTATION,
++} Source;
++
++/* How long the accelerometer runs after a claim and after the last motion */
++#define SETTLE_MS	500
++/* How long a release waits for the accelerometer to stop */
++#define STOP_WAIT_MS	3000
++#define GRAVITY		9.81
++/* Less gravity than this in the plane of the display: lying flat (20 degrees) */
++#define FLAT_LIMIT	(GRAVITY * 0.34)
++
++typedef enum {
++	STREAM_CLOSED,
++	STREAM_OPENING,
++	STREAM_OPEN,
++	STREAM_CLOSING,
++} StreamState;
++
++/* The accelerometer, started and stopped without blocking. Requests still
++ * under way hold a reference, so it may outlive the device. */
++typedef struct {
+ 	SSCSensorAccelerometer *sensor;
++	StreamState state;
++	gboolean wanted;
++} Stream;
++
++typedef struct DrvData {
++	Stream *stream;
+ 	gulong measurement_id;
+ 	AccelVec3 *mount_matrix;
+ 	AccelLocation location;
+ 	AccelScale scale;
++
++	gboolean polling;
++
++	/* Sensor that says when the accelerometer is needed */
++	Source source;
++	SSCSensorState *state_sensor;
++	gulong state_id;
++	gulong failed_id;
++	gboolean state_opening;
++	gboolean state_open;
++
++	/* Since the last claim */
++	guint settle_id;
++	gboolean settled;		/* the first readings have been taken */
++	gboolean still;			/* no motion */
++	gboolean oriented;		/* an orientation was reported */
++	int unconfirmed;		/* reported, but the samples differ */
++	gboolean have_sample;
++	AccelVec3 sample;		/* in the frame of the sensor */
+ } DrvData;
+ 
+ static gboolean
+@@ -49,28 +115,364 @@ ssc_accelerometer_discover (GUdevDevice *device)
+ }
+ 
+ static void
+-measurement_cb (SSCSensorAccelerometer *sensor, gfloat accel_x, gfloat accel_y, gfloat accel_z, gpointer user_data)
++stream_clear (Stream *stream)
++{
++	g_clear_object (&stream->sensor);
++}
++
++static void
++stream_unref (Stream *stream)
++{
++	g_rc_box_release_full (stream, (GDestroyNotify) stream_clear);
++}
++
++static void stream_update (Stream *stream);
++
++static void
++stream_closed (GObject *source, GAsyncResult *result, gpointer user_data)
++{
++	Stream *stream = user_data;
++	g_autoptr(GError) error = NULL;
++
++	if (!ssc_sensor_accelerometer_close_finish (SSC_SENSOR_ACCELEROMETER (source), result, &error))
++		g_warning ("Closing SSC accelerometer sensor failed: %s", error ? error->message : "unknown error");
++
++	stream->state = STREAM_CLOSED;
++	stream_update (stream);
++	stream_unref (stream);
++}
++
++static void
++stream_opened (GObject *source, GAsyncResult *result, gpointer user_data)
++{
++	Stream *stream = user_data;
++	g_autoptr(GError) error = NULL;
++
++	if (!ssc_sensor_accelerometer_open_finish (SSC_SENSOR_ACCELEROMETER (source), result, &error)) {
++		g_warning ("Opening SSC accelerometer sensor failed: %s", error ? error->message : "unknown error");
++		/* No retry before the next claim. Closing it makes libssc drop
++		 * the listener that opening has set up. */
++		stream->wanted = FALSE;
++	}
++
++	stream->state = STREAM_OPEN;
++	stream_update (stream);
++	stream_unref (stream);
++}
++
++static void
++stream_update (Stream *stream)
++{
++	if (stream->wanted && stream->state == STREAM_CLOSED) {
++		stream->state = STREAM_OPENING;
++		ssc_sensor_accelerometer_open (stream->sensor, NULL, stream_opened,
++					       g_rc_box_acquire (stream));
++	} else if (!stream->wanted && stream->state == STREAM_OPEN) {
++		stream->state = STREAM_CLOSING;
++		ssc_sensor_accelerometer_close (stream->sensor, NULL, stream_closed,
++						g_rc_box_acquire (stream));
++	}
++}
++
++static void
++stream_set_wanted (Stream *stream, gboolean wanted)
++{
++	if (stream->wanted == wanted)
++		return;
++
++	g_debug ("SSC accelerometer: %s", wanted ? "start" : "stop");
++	stream->wanted = wanted;
++	stream_update (stream);
++}
++
++static gboolean
++stop_wait_over (gpointer user_data)
++{
++	*(gboolean *) user_data = TRUE;
++	return G_SOURCE_REMOVE;
++}
++
++/* A client that releases the sensor before a system sleep relies on it being
++ * off when the call returns. A claim that arrives meanwhile ends the wait. */
++static void
++stream_wait_closed (Stream *stream)
++{
++	gboolean over = FALSE;
++	guint id;
++
++	if (stream->state == STREAM_CLOSED)
++		return;
++
++	g_rc_box_acquire (stream);
++	id = g_timeout_add (STOP_WAIT_MS, stop_wait_over, &over);
++	while (!over && !stream->wanted && stream->state != STREAM_CLOSED)
++		g_main_context_iteration (NULL, TRUE);
++	if (over)
++		g_warning ("SSC accelerometer did not stop in time");
++	else
++		g_source_remove (id);
++	stream_unref (stream);
++}
++
++static void
++update_stream (DrvData *drv_data)
++{
++	gboolean wanted;
++
++	if (!drv_data->polling)
++		wanted = FALSE;
++	else if (drv_data->source == SOURCE_ORIENTATION)
++		wanted = !drv_data->oriented &&
++			(!drv_data->settled || drv_data->unconfirmed != SSC_DEVICE_ORIENT_UNKNOWN);
++	else if (drv_data->source == SOURCE_MOTION)
++		wanted = !drv_data->settled || !drv_data->still;
++	else
++		wanted = TRUE;
++
++	stream_set_wanted (drv_data->stream, wanted);
++}
++
++static void
++fall_back_to_stream (DrvData *drv_data)
++{
++	drv_data->source = SOURCE_STREAM;
++	update_stream (drv_data);
++}
++
++static void
++send_reading (SensorDevice *sensor_device, AccelVec3 vec)
+ {
+-	SensorDevice *sensor_device = user_data;
+ 	DrvData *drv_data = (DrvData *) sensor_device->priv;
+ 	AccelReadings readings;
+-	AccelVec3 tmp;
+-
+-	tmp.x = accel_x;
+-	tmp.y = accel_y;
+-	tmp.z = accel_z;
+ 
+-	if (!apply_mount_matrix (drv_data->mount_matrix, &tmp))
++	if (!apply_mount_matrix (drv_data->mount_matrix, &vec))
+ 		g_warning ("Could not apply mount matrix");
+ 
+-	readings.accel_x = tmp.x;
+-	readings.accel_y = tmp.y;
+-	readings.accel_z = tmp.z;
++	readings.accel_x = vec.x;
++	readings.accel_y = vec.y;
++	readings.accel_z = vec.z;
+ 	copy_accel_scale (&readings.scale, drv_data->scale);
+ 
+ 	sensor_device->callback_func (sensor_device, (gpointer) &readings, sensor_device->user_data);
+ }
+ 
++/* Gravity in the plane of the display points the same way, give or take the
++ * 65 degrees at which the sensor core changes its mind */
++static gboolean
++sample_agrees (DrvData *drv_data, const AccelVec3 *vec)
++{
++	const AccelVec3 *sample = &drv_data->sample;
++	double plane = hypot (sample->x, sample->y);
++
++	return drv_data->have_sample && plane >= FLAT_LIMIT &&
++		vec->x * sample->x + vec->y * sample->y >= 0.4 * GRAVITY * plane;
++}
++
++static void
++orientation_changed (SensorDevice *sensor_device, int orientation)
++{
++	DrvData *drv_data = (DrvData *) sensor_device->priv;
++	/* The accelerometer's reading in that orientation: the axis that
++	 * points up reads plus one g. Same frame as its samples, so the mount
++	 * matrix applies to both. */
++	AccelVec3 vec = { 0, 0, 0 };
++
++	switch (orientation) {
++	case SSC_DEVICE_ORIENT_Y_UP:
++		vec.y = GRAVITY;
++		break;
++	case SSC_DEVICE_ORIENT_X_UP:
++		vec.x = GRAVITY;
++		break;
++	case SSC_DEVICE_ORIENT_Y_DOWN:
++		vec.y = -GRAVITY;
++		break;
++	case SSC_DEVICE_ORIENT_X_DOWN:
++		vec.x = -GRAVITY;
++		break;
++	default:
++		g_debug ("SSC device orientation unknown (%d)", orientation);
++		return;
++	}
++
++	/* The first report after a claim may be one from an earlier time, and
++	 * the axes are the firmware's word. So the accelerometer, which is
++	 * running at this point, has to agree before it is stopped; until
++	 * then its samples are used. */
++	if (!drv_data->oriented && drv_data->stream->wanted &&
++	    !sample_agrees (drv_data, &vec)) {
++		if (drv_data->unconfirmed != orientation)
++			g_debug ("SSC device orientation %d not confirmed yet", orientation);
++		drv_data->unconfirmed = orientation;
++		return;
++	}
++
++	g_debug ("SSC device orientation %d", orientation);
++	drv_data->oriented = TRUE;
++	drv_data->unconfirmed = SSC_DEVICE_ORIENT_UNKNOWN;
++	update_stream (drv_data);
++	send_reading (sensor_device, vec);
++}
++
++static gboolean
++settle_cb (gpointer user_data)
++{
++	DrvData *drv_data = user_data;
++
++	/* Claims are answered with the first sample: wait for it */
++	if (!drv_data->have_sample && drv_data->stream->wanted)
++		return G_SOURCE_CONTINUE;
++
++	drv_data->settle_id = 0;
++	drv_data->settled = TRUE;
++	update_stream (drv_data);
++	return G_SOURCE_REMOVE;
++}
++
++static void
++start_settling (DrvData *drv_data)
++{
++	g_clear_handle_id (&drv_data->settle_id, g_source_remove);
++	drv_data->settled = FALSE;
++	drv_data->settle_id = g_timeout_add (SETTLE_MS, settle_cb, drv_data);
++}
++
++static void
++state_cb (SSCSensorState *sensor, gint state, gpointer user_data)
++{
++	SensorDevice *sensor_device = user_data;
++	DrvData *drv_data = (DrvData *) sensor_device->priv;
++
++	if (!drv_data->polling)
++		return;
++
++	if (drv_data->source == SOURCE_ORIENTATION) {
++		orientation_changed (sensor_device, state);
++	} else if (drv_data->source == SOURCE_MOTION) {
++		g_debug ("SSC motion state %d", state);
++		drv_data->still = state == SSC_MOTION_STATIONARY;
++		/* The last samples may still be on their way */
++		if (drv_data->still)
++			start_settling (drv_data);
++		update_stream (drv_data);
++	}
++}
++
++static void
++failed_cb (SSCSensorState *sensor, guint error, gpointer user_data)
++{
++	SensorDevice *sensor_device = user_data;
++	DrvData *drv_data = (DrvData *) sensor_device->priv;
++
++	if (drv_data->source == SOURCE_STREAM)
++		return;
++
++	g_warning ("SSC %s sensor failed (%u), using the accelerometer",
++		   drv_data->source == SOURCE_ORIENTATION ? "orientation" : "motion", error);
++	fall_back_to_stream (drv_data);
++}
++
++static void
++state_sensor_close (DrvData *drv_data)
++{
++	g_autoptr(GError) error = NULL;
++
++	if (!drv_data->state_open)
++		return;
++
++	drv_data->state_open = FALSE;
++	if (!ssc_sensor_state_close_sync (drv_data->state_sensor, NULL, &error))
++		g_warning ("Closing SSC state sensor failed: %s", error ? error->message : "unknown error");
++}
++
++static void
++state_sensor_open (DrvData *drv_data)
++{
++	g_autoptr(GError) error = NULL;
++
++	/* Opening runs the main context: a release and another claim can
++	 * arrive before it returns. */
++	if (drv_data->source == SOURCE_STREAM || drv_data->state_open || drv_data->state_opening)
++		return;
++
++	drv_data->state_opening = TRUE;
++	drv_data->state_open = ssc_sensor_state_open_sync (drv_data->state_sensor, NULL, &error);
++	drv_data->state_opening = FALSE;
++
++	if (!drv_data->state_open) {
++		g_warning ("Opening SSC state sensor failed, using the accelerometer: %s",
++			   error ? error->message : "unknown error");
++		fall_back_to_stream (drv_data);
++	} else if (!drv_data->polling) {
++		state_sensor_close (drv_data);
++	}
++}
++
++static void
++measurement_cb (SSCSensorAccelerometer *sensor, gfloat accel_x, gfloat accel_y, gfloat accel_z, gpointer user_data)
++{
++	SensorDevice *sensor_device = user_data;
++	DrvData *drv_data = (DrvData *) sensor_device->priv;
++
++	/* Samples of a stream that is about to stop */
++	if (!drv_data->polling ||
++	    (drv_data->source == SOURCE_ORIENTATION && drv_data->oriented))
++		return;
++
++	drv_data->sample.x = accel_x;
++	drv_data->sample.y = accel_y;
++	drv_data->sample.z = accel_z;
++	drv_data->have_sample = TRUE;
++
++	send_reading (sensor_device, drv_data->sample);
++
++	if (drv_data->source == SOURCE_ORIENTATION &&
++	    drv_data->unconfirmed != SSC_DEVICE_ORIENT_UNKNOWN)
++		orientation_changed (sensor_device, drv_data->unconfirmed);
++}
++
++static void
++find_state_sensor (SensorDevice *sensor_device, const char *wanted)
++{
++	static const struct {
++		const char *name;
++		const char *data_type;
++		Source source;
++	} sources[] = {
++		{ "orientation", SSC_SENSOR_STATE_DEVICE_ORIENT, SOURCE_ORIENTATION },
++		{ "motion", SSC_SENSOR_STATE_MOTION, SOURCE_MOTION },
++	};
++	DrvData *drv_data = (DrvData *) sensor_device->priv;
++	guint i;
++
++	for (i = 0; wanted && i < G_N_ELEMENTS (sources); i++) {
++		g_autoptr(GError) error = NULL;
++
++		if (!g_str_equal (wanted, "auto") && !g_str_equal (wanted, sources[i].name))
++			continue;
++
++		drv_data->state_sensor = ssc_sensor_state_new_sync (sources[i].data_type, NULL, &error);
++		if (!drv_data->state_sensor) {
++			g_debug ("No SSC sensor '%s': %s", sources[i].data_type,
++				 error ? error->message : "not found");
++			continue;
++		}
++
++		drv_data->source = sources[i].source;
++		drv_data->state_id = g_signal_connect (drv_data->state_sensor, "state",
++						       G_CALLBACK (state_cb), sensor_device);
++		drv_data->failed_id = g_signal_connect (drv_data->state_sensor, "failed",
++							G_CALLBACK (failed_cb), sensor_device);
++		break;
++	}
++
++	if (wanted)
++		g_message ("SSC accelerometer: %s",
++			   drv_data->source == SOURCE_ORIENTATION ? "orientation from the sensor core" :
++			   drv_data->source == SOURCE_MOTION ? "running only during motion" :
++			   "running all the time");
++}
++
+ static SensorDevice *
+ ssc_accelerometer_open (GUdevDevice *device)
+ {
+@@ -82,13 +484,17 @@ ssc_accelerometer_open (GUdevDevice *device)
+ 	sensor_device->priv = g_new0 (DrvData, 1);
+ 
+ 	drv_data = (DrvData *) sensor_device->priv;
+-	drv_data->sensor = ssc_sensor_accelerometer_new_sync (NULL, &error);
+-	if (!drv_data->sensor)
+-		g_warning ("Creating SSC accelerometer sensor failed: %s", error->message);
+-	else
+-		g_object_get (drv_data->sensor,
++	drv_data->unconfirmed = SSC_DEVICE_ORIENT_UNKNOWN;
++	drv_data->stream = g_rc_box_new0 (Stream);
++	drv_data->stream->sensor = ssc_sensor_accelerometer_new_sync (NULL, &error);
++	if (!drv_data->stream->sensor) {
++		g_warning ("Creating SSC accelerometer sensor failed: %s", error ? error->message : "not found");
++	} else {
++		g_object_get (drv_data->stream->sensor,
+ 		              SSC_SENSOR_NAME, &sensor_device->name,
+ 		              NULL);
++		find_state_sensor (sensor_device, g_udev_device_get_property (device, "SSC_ACCEL_SOURCE"));
++	}
+ 
+ 	/* Setup accel attributes */
+ 	drv_data->mount_matrix = setup_mount_matrix (device);
+@@ -102,41 +508,50 @@ static void
+ ssc_accelerometer_set_polling (SensorDevice *sensor_device, gboolean state)
+ {
+ 	DrvData *drv_data = (DrvData *) sensor_device->priv;
+-	g_autoptr(GError) error = NULL;
++
++	if (drv_data->polling == state || !drv_data->stream->sensor)
++		return;
++
++	drv_data->polling = state;
++	g_clear_handle_id (&drv_data->settle_id, g_source_remove);
++
+ 	if (state) {
+-		if (drv_data->measurement_id)
+-			return;
++		drv_data->have_sample = FALSE;
++		drv_data->oriented = FALSE;
++		drv_data->still = FALSE;
++		drv_data->unconfirmed = SSC_DEVICE_ORIENT_UNKNOWN;
++		start_settling (drv_data);
+ 
+ 		/* Start listening for measurements */
+-		drv_data->measurement_id = g_signal_connect (drv_data->sensor,
++		drv_data->measurement_id = g_signal_connect (drv_data->stream->sensor,
+ 					                     "measurement",
+ 							     G_CALLBACK (measurement_cb),
+ 							     sensor_device);
+-		/* Enable sensor */
+-		if (!ssc_sensor_accelerometer_open_sync (drv_data->sensor, NULL, &error)) {
+-			g_warning ("Opening SSC accelerometer sensor failed: %s", error->message);
+-			return;
+-		}
++		/* Enable sensors */
++		update_stream (drv_data);
++		state_sensor_open (drv_data);
+ 	} else {
+-		if (!drv_data->measurement_id)
+-			return;
+-
+ 		/* Stop listening for measurements */
+-		g_clear_signal_handler (&drv_data->measurement_id, drv_data->sensor);
++		g_clear_signal_handler (&drv_data->measurement_id, drv_data->stream->sensor);
+ 
+-		/* Disable sensor */
+-		if (!ssc_sensor_accelerometer_close_sync (drv_data->sensor, NULL, &error))
+-			g_warning ("Closing SSC accelerometer sensor failed: %s", error->message);
++		/* Disable sensors */
++		update_stream (drv_data);
++		state_sensor_close (drv_data);
++		stream_wait_closed (drv_data->stream);
+ 	}
+ }
+ 
+ static void
+ ssc_accelerometer_close (SensorDevice *sensor_device)
+ {
+-	g_autoptr(GError) error = NULL;
+ 	DrvData *drv_data = (DrvData *) sensor_device->priv;
+ 
+-	g_clear_object (&drv_data->sensor);
++	if (drv_data->state_sensor) {
++		g_clear_signal_handler (&drv_data->state_id, drv_data->state_sensor);
++		g_clear_signal_handler (&drv_data->failed_id, drv_data->state_sensor);
++		g_clear_object (&drv_data->state_sensor);
++	}
++	g_clear_pointer (&drv_data->stream, stream_unref);
+ 	g_clear_pointer (&drv_data->mount_matrix, g_free);
+ 	g_clear_pointer (&sensor_device->priv, g_free);
+ 	g_free (sensor_device);

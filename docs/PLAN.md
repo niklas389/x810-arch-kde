@@ -33,15 +33,16 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
       needs at which brightness and refresh rate.
 - [x] Regulators: the small ones behave about as on stock; three converters without
       forced PWM bring nothing measurable (2026-12-31).
-- [ ] Awake, screen off: find the programs of the desktop session that wake the
-      processor. With the session frozen it is in its deepest state 66 % of the time, else
-      3 to 6 %.
-- [ ] USB/DisplayPort PHY off without a cable; then runtime power management for the
-      storage PHY and encryption engine (careful: storage).
+- [x] Awake, screen off: Galaxy Companion woke the processor 25 times a second, now about
+      once (2026-12-31). What remains is Steam, see below.
+- [ ] Runtime power management for the storage PHY and encryption engine (careful:
+      storage). With it the USB/DisplayPort PHY off without a cable; alone that saves
+      nothing.
 - [ ] The two large converters (BOB) measured without a desktop: idle, loaded, asleep.
-- [ ] Rotation from the sensor processor instead of the raw stream.
+- [x] Rotation: the accelerometer runs only during motion (`gts9p-sensors` -4).
 - [ ] Memory clock from the counters of waiting for memory (stock: memlat).
-- [ ] Steam frozen while the screen is off, not during a game or a download.
+- [x] Steam, or other chosen applications, frozen while the screen is off, not during a
+      game or a download (Companion 0.5.0, 2026-12-31).
 - [ ] `scx_lavd` for games only, together with the frame pacing test, once its open faults
       on 7.4 are settled. Not as the default: it wakes an idle system 100 times a second.
 - [ ] Idle power with the screen on. Next is a look at the 60 Hz mode below

@@ -1,0 +1,72 @@
+From d52dba668e7e72aabc6add7a50602ecbc4410626 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 31 Dec 2026 16:35:16 +0100
+Subject: [PATCH 3/4] drv-ssc-light: forward only the last reading of a batch
+
+The sensor core can deliver several readings in one message when a batch
+period is set (SSC_LIGHT_BATCH_PERIOD_US in libssc). libssc turns them
+into one signal each; clients would see a burst of outdated values on
+D-Bus. Keep the last one and send it when the message has been handled.
+
+Without batching every reading is forwarded as before.
+---
+ src/drv-ssc-light.c | 26 +++++++++++++++++++++++---
+ 1 file changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/src/drv-ssc-light.c b/src/drv-ssc-light.c
+index 27c819f..ed6e7a4 100644
+--- a/src/drv-ssc-light.c
++++ b/src/drv-ssc-light.c
+@@ -21,6 +21,8 @@
+ typedef struct DrvData {
+ 	SSCSensorLight *sensor;
+ 	gulong measurement_id;
++	guint send_id;
++	gfloat level;
+ } DrvData;
+ 
+ static gboolean
+@@ -44,15 +46,32 @@ ssc_light_discover (GUdevDevice *device)
+ 	return TRUE;
+ }
+ 
+-static void
+-measurement_cb (SSCSensorLight *sensor, gfloat intensity, gpointer user_data)
++static gboolean
++send_cb (gpointer user_data)
+ {
+ 	SensorDevice *sensor_device = user_data;
++	DrvData *drv_data = (DrvData *) sensor_device->priv;
+ 	LightReadings readings;
+ 
+-	readings.level = intensity;
++	drv_data->send_id = 0;
++	readings.level = drv_data->level;
+ 	readings.uses_lux = TRUE;
+ 	sensor_device->callback_func (sensor_device, (gpointer) &readings, sensor_device->user_data);
++
++	return G_SOURCE_REMOVE;
++}
++
++static void
++measurement_cb (SSCSensorLight *sensor, gfloat intensity, gpointer user_data)
++{
++	SensorDevice *sensor_device = user_data;
++	DrvData *drv_data = (DrvData *) sensor_device->priv;
++
++	/* A batch of readings arrives as several measurements at once. Only
++	 * the last one says how bright it is now. */
++	drv_data->level = intensity;
++	if (!drv_data->send_id)
++		drv_data->send_id = g_idle_add_full (G_PRIORITY_LOW, send_cb, sensor_device, NULL);
+ }
+ 
+ static SensorDevice *
+@@ -99,6 +118,7 @@ ssc_light_set_polling (SensorDevice *sensor_device, gboolean state)
+ 
+ 		/* Stop listening for measurements */
+ 		g_clear_signal_handler (&drv_data->measurement_id, drv_data->sensor);
++		g_clear_handle_id (&drv_data->send_id, g_source_remove);
+ 
+ 		/* Disable sensor */
+ 		if (!ssc_sensor_light_close_sync (drv_data->sensor, NULL, &error))
