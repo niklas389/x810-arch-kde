@@ -9,7 +9,7 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 | Part | State |
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
-| Kernel | `linux-gts9p` 7.4.0-53 (build r65), mainline 7.4 with the patch series |
+| Kernel | `linux-gts9p` 7.4.0-54 (build r65), mainline 7.4 with the patch series |
 | Device packages | `gts9p-device` 1.0.982-28, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1 |
 | Galaxy Companion | `galaxy-companion-kde` 0.4.7, `galaxy-companion-gts9p` 1.1.0.166-28 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
@@ -57,7 +57,10 @@ installation has the same packages.
 
 ## Known problems
 
-- **Scrolling** by finger stutters in some programs. Cause not found.
+- **Scrolling** by finger stutters in some programs, Steam among them. In a test
+  window that scrolls by itself, frames come late because the processor's clock is
+  too low for them; a higher minimum clock removes that. Whether it also cures
+  the stutter under a finger is not tested yet.
 - **Idle power.** With the screen on, a still picture draws about 2.7 W at
   120 Hz. The 60 Hz mode (a switch in Galaxy Companion) saves 0.6 to 0.8 W; the
   screen may flash slightly when it changes over.
@@ -66,10 +69,9 @@ installation has the same packages.
   the first press shows the picture briefly and sends the tablet to sleep; the
   second wakes it. After a normal sleep the picture comes with the first press,
   up to about 3 s later.
-- **GTK 4 programs** draw with the processor (`GSK_RENDERER=cairo`), because the
-  graphics driver broke some blocks of their picture. The installed driver has the
-  fix (0 of 184 switches drawn wrong, 24 of 280 before); the setting is still
-  to be taken back.
+- **GTK 4 programs** draw with the graphics processor again from the next start
+  on (`gts9p-device` -29); not yet looked at after that start. The fixed driver
+  drew 0 of 184 switches wrong, the old one 24 of 280.
 - **The pen's hover circle** works with exactly one KWin version. After a KWin
   update, `gts9p-pen-cursor` has to be rebuilt.
 - **Restarting the login screen** with `systemctl restart plasmalogin` can leave

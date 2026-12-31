@@ -6,10 +6,11 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 
 ## Next
 
-- [ ] Larger buttons in the power dialog at the start (`linux-gts9p` -54).
+- [ ] Look at the larger buttons in the power dialog at the start (`linux-gts9p`
+      -54, installed).
 - [ ] See the security features at work on the tablet: notifications, password
       dialogs, and the wake-up for switching off from sleep.
-- [ ] Put GTK 4 back on the graphics processor; the fixed driver is installed.
+- [ ] Look at GTK 4 programs after the restart (`gts9p-device` -29, installed).
 - [ ] A new installation ZIP, tried once from start to end. A new installation
       also needs the package repository; the image has its key and the command
       `x810-repo`, but not the packages.
@@ -21,7 +22,10 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 - [ ] Idle power with the screen on. Next is a look at the 60 Hz mode below
       brightness 20 and above 400, then a refresh rate that follows a still
       picture, if the change can be made invisible.
-- [ ] Stuttering while scrolling: the blind comparison is prepared.
+- [ ] Stuttering while scrolling: a blind comparison with a finger, as it is
+      against a minimum of 60 % (`cpu.uclamp.min`) for desktop and programs. If it
+      helps: a small service that sets the minimum only from a touch until
+      shortly after it, because a permanent one costs battery.
 - [ ] Power key at the login screen while the display is off.
 - [ ] The time from the power key to the picture: `gts9p-device` -24 saves 0.6 s
       of about 3 s; not tried with a real press.
