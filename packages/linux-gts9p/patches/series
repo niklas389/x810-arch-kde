@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: 634d2be6148716412234f835d3a8b88eefdd84b9
+# tree: b169ce98a1328bd1e7e2c95798ff8043a0148ddd
 #
 # 1. The port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased to v7.4
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -232,3 +232,14 @@
 0196-drm-panel-samsung-ana38407-switch-the-panel-s-own-LD.patch
 0197-usb-dwc3-qcom-power-down-without-a-cable.patch
 0198-wifi-ath11k-poll-the-monitor-status-ring-less-often-.patch
+0199-phy-qcom-qmp-combo-hold-a-runtime-PM-reference-in-th.patch
+0200-phy-qcom-qmp-combo-stay-resumed-while-the-PHY-is-ini.patch
+0201-phy-qcom-qmp-combo-allow-runtime-PM-by-default.patch
+0202-power-supply-sm5714-poll-slowly-without-a-charger.patch
+0203-drm-panel-samsung-ana38407-name-the-mode-for-a-still.patch
+0204-drm-msm-dpu-lower-a-command-mode-panel-s-refresh-on-.patch
+0205-drm-msm-dpu-core-clock-for-one-mixer-s-share-of-the-.patch
+0206-drm-msm-a6xx-a-switch-for-IFPC.patch
+0207-drm-msm-a6xx-trace-the-GMU-s-count-of-IFPC-cycles.patch
+0208-cpufreq-qcom-hw-let-another-driver-take-over-the-ban.patch
+0209-soc-qcom-add-bandwidth-votes-from-CPU-cache-miss-cou.patch

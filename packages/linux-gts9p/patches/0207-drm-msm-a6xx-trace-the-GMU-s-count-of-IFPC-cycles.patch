@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm/a6xx: trace the GMU's count of IFPC cycles
+
+hw_init() sets a counter of the GMU to count the collapses of the GX
+domain on a7xx, but nothing in the kernel reads it, so whether IFPC works
+cannot be seen from outside.
+
+Report it with the trace event msm_gpu_ifpc, at every sample of the busy
+counter for devfreq, 50 ms apart while the GPU is awake. The register is
+the neighbour of the one read there and needs the same power; nothing is
+read while the event is off. The vendor's driver has the same event
+(adreno_ifpc_count) at the same place. The count may start again after
+the GPU was suspended.
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gpu.c |  6 ++++++
+ drivers/gpu/drm/msm/msm_gpu_trace.h   | 12 ++++++++++++
+ 2 files changed, 18 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+index 3e4afaa5345fda4694a806582ff63f3852f2528c..6865ef54c1d29a2a2c05ac4889efcb13babafab7 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+@@ -2349,6 +2349,12 @@ static u64 a6xx_gpu_busy(struct msm_gpu *gpu, unsigned long *out_sample_rate)
+ 			REG_A6XX_GMU_CX_GMU_POWER_COUNTER_XOCLK_0_L,
+ 			REG_A6XX_GMU_CX_GMU_POWER_COUNTER_XOCLK_0_H);
+ 
++	/* hw_init() lets this one count how often the GX domain was collapsed */
++	if (trace_msm_gpu_ifpc_enabled() && adreno_is_a7xx(adreno_gpu))
++		trace_msm_gpu_ifpc(gmu_read64(&a6xx_gpu->gmu,
++			REG_A6XX_GMU_CX_GMU_POWER_COUNTER_XOCLK_4_L,
++			REG_A6XX_GMU_CX_GMU_POWER_COUNTER_XOCLK_4_H));
++
+ 	return busy_cycles;
+ }
+ 
+diff --git a/drivers/gpu/drm/msm/msm_gpu_trace.h b/drivers/gpu/drm/msm/msm_gpu_trace.h
+index 5417f8d389a370e8d0b9c7e447050e2965011c0a..de3d140167636565dda373c6488c48748557f365 100644
+--- a/drivers/gpu/drm/msm/msm_gpu_trace.h
++++ b/drivers/gpu/drm/msm/msm_gpu_trace.h
+@@ -177,6 +177,18 @@ TRACE_EVENT(msm_gpu_resume,
+ 		TP_printk("%u", __entry->dummy)
+ );
+ 
++TRACE_EVENT(msm_gpu_ifpc,
++		TP_PROTO(u64 count),
++		TP_ARGS(count),
++		TP_STRUCT__entry(
++			__field(u64, count)
++			),
++		TP_fast_assign(
++			__entry->count = count;
++			),
++		TP_printk("count=%llu", __entry->count)
++);
++
+ TRACE_EVENT(msm_gpu_preemption_trigger,
+ 		TP_PROTO(int ring_id_from, int ring_id_to),
+ 		TP_ARGS(ring_id_from, ring_id_to),

@@ -227,6 +227,14 @@ kmake M="$stage/qcom_stats" modules
 llvm-strip --strip-debug "$stage/qcom_stats/qcom_stats.ko"
 install_ko "$stage/qcom_stats/qcom_stats.ko"
 
+grep -qx 'CONFIG_QCOM_MEMLAT_PMU=m' "$build/.config" || die "CONFIG_QCOM_MEMLAT_PMU=m expected"
+stage_dir memlat
+ln -s "$src/drivers/soc/qcom/memlat-pmu.c" "$stage/memlat/"
+printf 'obj-m := memlat-pmu.o\n' > "$stage/memlat/Makefile"
+kmake M="$stage/memlat" modules
+llvm-strip --strip-debug "$stage/memlat/memlat-pmu.ko"
+install_ko "$stage/memlat/memlat-pmu.ko"
+
 stage_dir netfilter
 ln -s "$src/net/netfilter" "$stage/netfilter/nf"
 ln -s "$src/net/ipv4/netfilter" "$stage/netfilter/v4"

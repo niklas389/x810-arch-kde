@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] cpufreq: qcom-hw: let another driver take over the bandwidth
+ votes
+
+With an OPP table that has bandwidths, every CPU clock votes for a fixed
+DDR, LLCC and L3 bandwidth. On SM8550 a core at 1.92 GHz asks for DDR at
+2736 MHz also when it computes in its own caches. The vendor kernel ties
+the same bandwidths to the clock, but asks for them only while the cache
+miss counters say that the CPU waits for memory.
+
+Votes of interconnect consumers are aggregated by their maximum, so a
+driver that knows better cannot lower anything while these votes stand.
+Add qcom_cpufreq_hw_hold_bw(): while it is held, the votes of this driver
+stay at the bandwidth of the lowest OPP; when it is released, they follow
+the clocks again. The clocks and voltages of the CPUs are not touched, and
+nothing changes as long as nobody calls it.
+
+Compile tested only.
+---
+ drivers/cpufreq/qcom-cpufreq-hw.c  | 79 ++++++++++++++++++++++++++++--
+ include/soc/qcom/qcom-cpufreq-hw.h |  9 ++++
+ 2 files changed, 85 insertions(+), 3 deletions(-)
+ create mode 100644 include/soc/qcom/qcom-cpufreq-hw.h
+
+diff --git a/drivers/cpufreq/qcom-cpufreq-hw.c b/drivers/cpufreq/qcom-cpufreq-hw.c
+index 2f731ec31774d597ab9fae4a732b12ae78fe1a01..75dc487c14151679b020eb46f6aab58313176d25 100644
+--- a/drivers/cpufreq/qcom-cpufreq-hw.c
++++ b/drivers/cpufreq/qcom-cpufreq-hw.c
+@@ -20,6 +20,8 @@
+ #include <linux/spinlock.h>
+ #include <linux/units.h>
+ 
++#include <soc/qcom/qcom-cpufreq-hw.h>
++
+ #define LUT_MAX_ENTRIES			40U
+ #define LUT_SRC				GENMASK(31, 30)
+ #define LUT_L_VAL			GENMASK(7, 0)
+@@ -71,8 +73,12 @@ static struct {
+ static unsigned long cpu_hw_rate, xo_rate;
+ static bool icc_scaling_enabled;
+ 
+-static int qcom_cpufreq_set_bw(struct cpufreq_policy *policy,
+-			       unsigned long freq_khz)
++/* Serializes the bandwidth votes with taking them over, see below */
++static DEFINE_MUTEX(bw_lock);
++static bool bw_held;
++
++static int __qcom_cpufreq_set_bw(struct cpufreq_policy *policy,
++				 unsigned long freq_khz)
+ {
+ 	unsigned long freq_hz = freq_khz * 1000;
+ 	struct dev_pm_opp *opp;
+@@ -83,7 +89,16 @@ static int qcom_cpufreq_set_bw(struct cpufreq_policy *policy,
+ 	if (!dev)
+ 		return -ENODEV;
+ 
+-	opp = dev_pm_opp_find_freq_exact(dev, freq_hz, true);
++	lockdep_assert_held(&bw_lock);
++
++	/* Somebody else votes: this driver's vote stays at the lowest OPP's */
++	if (bw_held)
++		freq_hz = 0;
++
++	if (freq_hz)
++		opp = dev_pm_opp_find_freq_exact(dev, freq_hz, true);
++	else
++		opp = dev_pm_opp_find_freq_ceil(dev, &freq_hz);
+ 	if (IS_ERR(opp))
+ 		return PTR_ERR(opp);
+ 
+@@ -92,6 +107,14 @@ static int qcom_cpufreq_set_bw(struct cpufreq_policy *policy,
+ 	return ret;
+ }
+ 
++static int qcom_cpufreq_set_bw(struct cpufreq_policy *policy,
++			       unsigned long freq_khz)
++{
++	guard(mutex)(&bw_lock);
++
++	return __qcom_cpufreq_set_bw(policy, freq_khz);
++}
++
+ static int qcom_cpufreq_update_opp(struct device *cpu_dev,
+ 				   unsigned long freq_khz,
+ 				   unsigned long volt)
+@@ -608,6 +631,56 @@ static void qcom_cpufreq_ready(struct cpufreq_policy *policy)
+ 		enable_irq(data->throttle_irq);
+ }
+ 
++/**
++ * qcom_cpufreq_hw_hold_bw() - take over the bandwidth votes of the CPU clocks
++ * @hold: true to take the votes over, false to give them back
++ *
++ * With an OPP table that has bandwidths, every CPU clock votes for a fixed
++ * DDR, LLCC and L3 bandwidth, whatever the CPU does at that clock. A driver
++ * that knows the real demand can take this over: until it gives the votes
++ * back, those of this driver stay at the bandwidth of the lowest OPP. The
++ * CPU clocks themselves are not touched.
++ *
++ * Context: may sleep.
++ * Return: 0, -EBUSY if the votes are taken already, or -ENODEV if the CPU
++ * clocks do not vote for bandwidth.
++ */
++int qcom_cpufreq_hw_hold_bw(bool hold)
++{
++	struct cpufreq_policy *policy;
++	unsigned int cpu;
++
++	if (!icc_scaling_enabled)
++		return -ENODEV;
++
++	scoped_guard(mutex, &bw_lock) {
++		if (hold && bw_held)
++			return -EBUSY;
++		bw_held = hold;
++	}
++
++	/*
++	 * A clock change from here on follows bw_held; bring the others along.
++	 * The clock is read with the lock held: ->target_index() writes the
++	 * register before it votes, so the later vote is always the right one.
++	 */
++	cpus_read_lock();
++	for_each_online_cpu(cpu) {
++		policy = cpufreq_cpu_get(cpu);
++		if (!policy)
++			continue;
++		if (policy->cpu == cpu) {
++			guard(mutex)(&bw_lock);
++			__qcom_cpufreq_set_bw(policy, qcom_cpufreq_get_freq(policy));
++		}
++		cpufreq_cpu_put(policy);
++	}
++	cpus_read_unlock();
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(qcom_cpufreq_hw_hold_bw);
++
+ static struct cpufreq_driver cpufreq_qcom_hw_driver = {
+ 	.flags		= CPUFREQ_NEED_INITIAL_FREQ_CHECK |
+ 			  CPUFREQ_HAVE_GOVERNOR_PER_POLICY |
+diff --git a/include/soc/qcom/qcom-cpufreq-hw.h b/include/soc/qcom/qcom-cpufreq-hw.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a5203caa941397383b15a6c3c453ecbc08134fcb
+--- /dev/null
++++ b/include/soc/qcom/qcom-cpufreq-hw.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef __SOC_QCOM_CPUFREQ_HW_H__
++#define __SOC_QCOM_CPUFREQ_HW_H__
++
++#include <linux/types.h>
++
++int qcom_cpufreq_hw_hold_bw(bool hold);
++
++#endif /* __SOC_QCOM_CPUFREQ_HW_H__ */

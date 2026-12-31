@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] phy: qcom: qmp-combo: stay resumed while the PHY is
+ initialised
+
+The PHY core drops its runtime PM reference at the end of phy_init() and
+takes the next one in phy_power_on(). In between the driver may suspend
+with init_count set, which stops the clocks. For DisplayPort that is when
+the monitor is read over AUX, and AUX runs on those clocks.
+
+In practice the prepared pipe clock keeps the PHY resumed: its parent is
+registered by this driver with runtime PM enabled, so the clock framework
+holds a reference. That is only true while the GCC's pipe clock mux points
+at the PHY and not at the reference clock, which nobody guarantees.
+
+Take a reference of our own from the first init to the last exit. This
+also keeps the resume callback from ever waiting for the clock framework's
+prepare lock while another task that holds it waits for this device.
+
+The clocks are not stopped in runtime suspend with a device attached any
+more, but as described that did not happen before either.
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-combo.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+index 8643841b90d9b980f8f55b7e9802dde11f0d9609..e57323ae31a4c02a7c72c4ba9dcf7989b6bef312 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -4230,6 +4230,14 @@ static int qmp_combo_com_init(struct qmp_combo *qmp, bool force)
+ 	qphy_setbits(pcs, cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL],
+ 			SW_PWRDN);
+ 
++	/*
++	 * Stay resumed until the last user is gone.  Between phy_init() and
++	 * phy_power_on() the PHY core holds no reference, but DisplayPort
++	 * reads the monitor over AUX there and needs the clocks.
++	 */
++	if (!force)
++		pm_runtime_get_noresume(qmp->dev);
++
+ 	return 0;
+ 
+ err_disable_clocks:
+@@ -4258,6 +4266,10 @@ static int qmp_combo_com_exit(struct qmp_combo *qmp, bool force)
+ 
+ 	regulator_bulk_disable(cfg->num_vregs, qmp->vregs);
+ 
++	/* The caller holds a reference of its own, which starts the suspend */
++	if (!force)
++		pm_runtime_put_noidle(qmp->dev);
++
+ 	return 0;
+ }
+ 

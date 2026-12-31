@@ -1,0 +1,271 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm/dpu: lower a command mode panel's refresh on a still
+ picture
+
+At 120 Hz the panel of the Galaxy Tab S9+ draws 0.6 to 0.8 W more than in
+its 60 Hz drive, also while nothing changes and no frame is sent. User
+space knows the panel's modes but not when the picture is still, and a
+desktop mostly is.
+
+With msm.idle_refresh_ms, off by default, switch to the mode the panel
+names for that (drm_panel_idle_mode()) when no fast run of commits was
+seen for so long, and back in the flush of the commit that completes the
+next one: four commits, each within 25 ms of the one before. This is what
+i915 does with DRRS, except that single commits do not end it: a blinking
+cursor or a clock would change the drive twice a second, and the change
+can show as a slight flash. A video of up to 30 frames a second stays in
+the low rate as well.
+
+The switch is the one msm.seamless_refresh already makes for user space:
+votes raised, panel command, vblank constants, tear check for the new TE
+rate. It is made with the CRTC's commit lock held and no frame pending,
+and not while the picture is darkened for the fingerprint reader. The work
+only tries the lock, as dpu_crtc_disable() waits for it with the lock
+held. A panel that is switched off comes up at the user's mode again.
+
+User space is not told. Its first frames after a pause are shown at 60 Hz,
+for about 70 ms, with page flip events at that rate.
+
+The vendor's system reaches the same drive by a mode change from user
+space (idle timer of the compositor). Only compiled so far.
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c | 170 +++++++++++++++++++++--
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h |  10 ++
+ 2 files changed, 165 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 8dbf326e12b2dcc2b449806ca231978304485b13..a4f2530fc3eb24ac507216befa0e4feb4f8b2084 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1134,6 +1134,146 @@ static void dpu_crtc_atomic_begin(struct drm_crtc *crtc,
+ 
+ static struct drm_panel *dpu_crtc_panel(const struct drm_crtc_state *crtc_state);
+ 
++/*
++ * The refresh rate of a still picture.  A command mode panel refreshes itself,
++ * and one whose own rate can be lowered without a mode-set
++ * (drm_panel_funcs.idle_mode) draws less then.  With idle_refresh_ms the
++ * driver does that when no fast run of commits was seen for so long, and goes
++ * back with the next one, as i915 does with DRRS.  User space keeps its mode
++ * and does not see it, but for page flips that come at the lower rate.
++ *
++ * Single commits, such as a blinking cursor or a clock, and a video of up to
++ * 30 frames a second stay in the low rate: a change in the panel may show.  A
++ * fast run is IDLE_REFRESH_RUN commits, each within IDLE_REFRESH_GAP_MS of the
++ * one before.
++ */
++#define IDLE_REFRESH_RUN	4
++#define IDLE_REFRESH_GAP_MS	25
++#define IDLE_REFRESH_RETRY_MS	50
++
++static unsigned int idle_refresh_ms;
++module_param(idle_refresh_ms, uint, 0644);
++MODULE_PARM_DESC(idle_refresh_ms,
++		 "Command mode: lower the panel's own refresh rate when the picture hardly changed for so long, in ms (default: 0, never)");
++
++static struct drm_panel *dpu_crtc_panel(const struct drm_crtc_state *crtc_state);
++
++static int dpu_crtc_set_panel_refresh(struct drm_crtc *crtc,
++				      const struct drm_crtc_state *crtc_state,
++				      const struct drm_display_mode *mode)
++{
++	struct drm_encoder *enc;
++	int ret;
++
++	/* vblank timestamps follow the new refresh */
++	drm_calc_timestamping_constants(crtc, mode);
++	ret = drm_panel_switch_mode(dpu_crtc_panel(crtc_state), mode);
++	/* the tear check follows the panel's new TE rate */
++	drm_for_each_encoder_mask(enc, crtc->dev, crtc_state->encoder_mask)
++		dpu_encoder_switch_mode(enc, mode);
++	if (ret)
++		DPU_ERROR("crtc%d: panel did not switch to %d Hz: %d\n",
++			  crtc->base.id, drm_mode_vrefresh(mode), ret);
++
++	return ret;
++}
++
++static void dpu_crtc_idle_refresh_work(struct work_struct *work)
++{
++	struct dpu_crtc *dpu_crtc = container_of(to_delayed_work(work),
++			struct dpu_crtc, idle_refresh_work);
++	struct drm_crtc *crtc = &dpu_crtc->base;
++	struct msm_drm_private *priv = crtc->dev->dev_private;
++	struct mutex *lock = &priv->kms->commit_lock[drm_crtc_index(crtc)];
++	unsigned int ms = READ_ONCE(idle_refresh_ms);
++	const struct drm_crtc_state *crtc_state;
++	unsigned int again = 0;
++	struct drm_display_mode mode;
++	s64 still;
++
++	if (!ms)
++		return;
++
++	/* not lock: dpu_crtc_disable() waits for this work with the lock held */
++	if (!mutex_trylock(lock)) {
++		again = IDLE_REFRESH_RETRY_MS;
++		goto out;
++	}
++
++	if (!dpu_crtc->enabled || dpu_crtc->idle_refresh)
++		goto unlock;
++
++	still = ktime_ms_delta(ktime_get(), dpu_crtc->last_fast);
++	if (still < ms) {
++		again = ms - still;
++		goto unlock;
++	}
++
++	/* its commit, or one that replaces it, needs the lock before it is freed */
++	crtc_state = READ_ONCE(crtc->state);
++
++	/* a frame on its way, or a fingerprint being read */
++	if (READ_ONCE(dpu_crtc->commit_in_flight) ||
++	    atomic_read(&dpu_crtc->frame_pending) ||
++	    to_dpu_crtc_state(crtc_state)->dim_alpha) {
++		again = IDLE_REFRESH_RETRY_MS;
++		goto unlock;
++	}
++
++	if (!crtc_state->active ||
++	    !drm_panel_idle_mode(dpu_crtc_panel(crtc_state),
++				 &crtc_state->adjusted_mode, &mode))
++		goto unlock;
++
++	/* votes for the panel's commands as with a frame, and released again */
++	mutex_lock(&dpu_crtc->perf_lock);
++	dpu_core_perf_crtc_update(crtc, 1);
++	mutex_unlock(&dpu_crtc->perf_lock);
++
++	if (dpu_crtc_set_panel_refresh(crtc, crtc_state, &mode))
++		WRITE_ONCE(idle_refresh_ms, 0);
++	/* also after an error: the next commit puts both back */
++	dpu_crtc->idle_refresh = true;
++
++	if (dpu_core_perf_idle_release())
++		mod_delayed_work(system_dfl_wq, &dpu_crtc->idle_release_work,
++				 msecs_to_jiffies(dpu_core_perf_idle_release_ms()));
++unlock:
++	mutex_unlock(lock);
++out:
++	if (again)
++		mod_delayed_work(system_dfl_wq, &dpu_crtc->idle_refresh_work,
++				 msecs_to_jiffies(again));
++}
++
++/* In the flush of every commit, after the perf update. */
++static void dpu_crtc_idle_refresh_commit(struct drm_crtc *crtc)
++{
++	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
++	unsigned int ms = READ_ONCE(idle_refresh_ms);
++	ktime_t now = ktime_get();
++
++	if (ktime_ms_delta(now, dpu_crtc->last_commit) < IDLE_REFRESH_GAP_MS)
++		dpu_crtc->fast_commits++;
++	else
++		dpu_crtc->fast_commits = 0;
++	dpu_crtc->last_commit = now;
++	if (dpu_crtc->fast_commits >= IDLE_REFRESH_RUN)
++		dpu_crtc->last_fast = now;
++
++	if (dpu_crtc->idle_refresh &&
++	    (!ms || dpu_crtc->fast_commits >= IDLE_REFRESH_RUN)) {
++		dpu_crtc_set_panel_refresh(crtc, crtc->state,
++					   &crtc->state->adjusted_mode);
++		dpu_crtc->idle_refresh = false;
++	}
++
++	/* does nothing while it is queued: the work looks at last_fast itself */
++	if (ms && !dpu_crtc->idle_refresh && crtc->state->active)
++		queue_delayed_work(system_dfl_wq, &dpu_crtc->idle_refresh_work,
++				   msecs_to_jiffies(ms));
++}
++
+ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
+ 		struct drm_atomic_commit *state)
+ {
+@@ -1195,23 +1335,12 @@ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
+ 	 * is 0 between frames, and the panel command is a DSI DMA read.
+ 	 */
+ 	if (cstate->panel_switch_mode) {
+-		struct drm_panel *panel = dpu_crtc_panel(crtc->state);
+-		struct drm_encoder *enc;
+-		int ret;
+-
+ 		cstate->panel_switch_mode = false;
+-		/* vblank timestamps follow the new refresh */
+-		drm_calc_timestamping_constants(crtc, &crtc->state->adjusted_mode);
+-		ret = drm_panel_switch_mode(panel, &crtc->state->adjusted_mode);
+-		/* the tear check follows the panel's new TE rate */
+-		drm_for_each_encoder_mask(enc, crtc->dev, crtc->state->encoder_mask)
+-			dpu_encoder_switch_mode(enc, &crtc->state->adjusted_mode);
+-		if (ret)
+-			DPU_ERROR("crtc%d: panel did not switch to %d Hz: %d\n",
+-				  crtc->base.id,
+-				  drm_mode_vrefresh(&crtc->state->adjusted_mode), ret);
++		dpu_crtc_set_panel_refresh(crtc, crtc->state,
++					   &crtc->state->adjusted_mode);
++		dpu_crtc->idle_refresh = false;
+ 	}
+-
++	dpu_crtc_idle_refresh_commit(crtc);
+ 
+ 	/*
+ 	 * Final plane updates: Give each plane a chance to complete all
+@@ -1543,8 +1672,16 @@ static void dpu_crtc_disable(struct drm_crtc *crtc,
+ 		atomic_set(&dpu_crtc->frame_pending, 0);
+ 	}
+ 
++	/* first the one that queues the other */
++	cancel_delayed_work_sync(&dpu_crtc->idle_refresh_work);
+ 	/* a frame done from here on is ignored and does not queue it again */
+ 	cancel_delayed_work_sync(&dpu_crtc->idle_release_work);
++	if (dpu_crtc->idle_refresh) {
++		/* the panel is off: it only notes the rate to come up with */
++		drm_panel_switch_mode(dpu_crtc_panel(old_crtc_state),
++				      &old_crtc_state->adjusted_mode);
++		dpu_crtc->idle_refresh = false;
++	}
+ 
+ 	dpu_core_perf_crtc_update(crtc, 0);
+ 
+@@ -1590,6 +1727,7 @@ static void dpu_crtc_enable(struct drm_crtc *crtc,
+ 
+ 	trace_dpu_crtc_enable(DRMID(crtc), true, dpu_crtc);
+ 	dpu_crtc->enabled = true;
++	dpu_crtc->last_fast = ktime_get();
+ 
+ 	if (!old_crtc_state->self_refresh_active) {
+ 		drm_for_each_encoder_mask(encoder, crtc->dev, crtc->state->encoder_mask)
+@@ -2570,6 +2708,8 @@ struct drm_crtc *dpu_crtc_init(struct drm_device *dev, struct drm_plane *plane,
+ 	mutex_init(&dpu_crtc->perf_lock);
+ 	INIT_DELAYED_WORK(&dpu_crtc->idle_release_work,
+ 			  dpu_crtc_idle_release_work);
++	INIT_DELAYED_WORK(&dpu_crtc->idle_refresh_work,
++			  dpu_crtc_idle_refresh_work);
+ 	atomic_set(&dpu_crtc->frame_pending, 0);
+ 
+ 	init_completion(&dpu_crtc->frame_done_comp);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+index 854676ebe40a287da7150a9a6e0e148101ccfe77..0044bbc5f132888d8bba979c874abc0b5dc01c9c 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+@@ -183,6 +183,16 @@ struct dpu_crtc {
+ 	bool commit_in_flight;
+ 	/* msm.dpu_idle_release_ms: the release, once the picture is still */
+ 	struct delayed_work idle_release_work;
++	/*
++	 * msm.idle_refresh_ms, with the CRTC's commit lock held: the panel is
++	 * in its mode for a still picture; the last commit, the last one of a
++	 * fast run and how many followed each other quickly.
++	 */
++	struct delayed_work idle_refresh_work;
++	bool idle_refresh;
++	ktime_t last_commit;
++	ktime_t last_fast;
++	unsigned int fast_commits;
+ 	struct dpu_crtc_frame_event frame_events[DPU_CRTC_FRAME_EVENT_SIZE];
+ 	struct list_head frame_event_list;
+ 	spinlock_t spin_lock;

@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] phy: qcom: qmp-combo: allow runtime PM by default
+
+The PHY forbids runtime PM until user space allows it. Without that its
+power domain stays on for as long as the system is awake, and with the
+domain a vote for the CX rail, also with nothing plugged in and the USB
+controller off.
+
+The reason for the opt-in was that it was broken, as the maintainers
+remember it. The gaps found by reading are closed: the Type-C callbacks
+hold a reference, and the PHY stays resumed while it is initialised. So it
+suspends only when neither USB nor DisplayPort uses it, and then there is
+no state to keep: the next phy_init() resets and programs it from scratch.
+
+The stock driver behaves the same way: with the cable gone the PHY's clocks
+and its GDSC are off.
+
+On the tablet, runtime PM allowed by hand and nothing plugged in, the PHY
+does suspend. No saving could be measured from that alone (-4 mA, standard
+error 5, five pairs): other devices still hold CX. Not tested: USB 3, a
+monitor and role changes with runtime PM allowed.
+
+To switch it off again: echo on > .../88e8000.phy/power/control
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-combo.c | 5 -----
+ 1 file changed, 5 deletions(-)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+index e57323ae31a4c02a7c72c4ba9dcf7989b6bef312..892a5c35b23e943943fe63d7d1f456dd2abee557 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -5664,11 +5664,6 @@ static int qmp_combo_probe(struct platform_device *pdev)
+ 	ret = devm_pm_runtime_enable(dev);
+ 	if (ret)
+ 		goto err_pm_put;
+-	/*
+-	 * Prevent runtime pm from being ON by default. Users can enable
+-	 * it using power/control in sysfs.
+-	 */
+-	pm_runtime_forbid(dev);
+ 
+ 	ret = qmp_combo_register_clocks(qmp, usb_np, dp_np);
+ 	if (ret)

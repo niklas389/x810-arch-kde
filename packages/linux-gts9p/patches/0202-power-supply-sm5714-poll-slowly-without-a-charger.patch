@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] power: supply: sm5714: poll slowly without a charger
+
+The charger's interrupt is not wired up yet, so the driver polls it: four
+register reads every second and two more for the state of charge every ten
+seconds. On battery that is 18 I2C interrupts a second and a CPU woken
+every second. The I2C engine stays on for 250 ms after its last transfer
+and holds its clock and the CX rail meanwhile, a quarter of the time.
+
+There is nothing to see that often without a cable. The Type-C port
+reports a cable itself: TCPM sets a current limit on every sink attach,
+also for plain 5 V sources, and clears it on every detach, and it switches
+the OTG boost. Use these calls to start the poll at once and keep it at
+one second for half a minute, like after probe and resume. After that,
+with VBUS absent, poll every ten seconds, which is how often the state of
+charge was read before. With a charger connected nothing changes: thermal
+limits, charge limit and recovery of the charge path stay at one second.
+
+Should an event ever be missed, a charger is noticed after ten seconds
+instead of one.
+
+The Type-C calls can start the work now, so set it up before anything
+can, stop it after the driver took itself out of their reach, and do not
+start it during system suspend. The first also closes an old hole: a
+charge limit written while the driver was still probing would have used
+the work before it was set up.
+
+idle_poll_ms=1000 gives the old behaviour.
+
+What it saves has not been measured.
+---
+ drivers/power/supply/sm5714_battery.c | 78 ++++++++++++++++++++++-----
+ 1 file changed, 65 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/power/supply/sm5714_battery.c b/drivers/power/supply/sm5714_battery.c
+index e3cb8857e26f3406e63e2210ab0a1c1ee9010f1c..b547f8c3f99fa5ee55e40459ec5ebce0cbe0b01b 100644
+--- a/drivers/power/supply/sm5714_battery.c
++++ b/drivers/power/supply/sm5714_battery.c
+@@ -105,6 +105,8 @@
+ 
+ #define SM5714_POLL_INTERVAL_MS		1000
+ #define SM5714_CAPACITY_POLL_DIVIDER	10
++/* How long the poll stays fast after a Type-C event, probe or resume. */
++#define SM5714_POLL_FAST_MS		30000
+ 
+ enum sm5714_charge_thermal_state {
+ 	SM5714_THERMAL_NORMAL,
+@@ -135,6 +137,10 @@ struct sm5714_battery {
+ 	bool last_online;
+ 	int last_usb_type;
+ 	unsigned int poll_count;
++	unsigned long poll_fast_until;
++	bool poll_slow;
++	/* No poll may start; written under sm5714_global_lock. */
++	bool suspended;
+ 	unsigned int typec_mv;
+ 	unsigned int typec_ma;
+ 	enum sm5714_charge_thermal_state thermal_state;
+@@ -257,6 +263,15 @@ module_param(otg_ma, uint, 0644);
+ MODULE_PARM_DESC(otg_ma,
+ 		 "OTG current limit: 0=500mA, 1=900mA (vendor), 2=1200mA, 3=1500mA (default)");
+ 
++/*
++ * With nothing plugged in there is little to see: a cable is reported by the
++ * Type-C port, and the state of charge was only read every ten seconds anyway.
++ */
++static unsigned int idle_poll_ms = 10000;
++module_param(idle_poll_ms, uint, 0644);
++MODULE_PARM_DESC(idle_poll_ms,
++		 "Poll interval without a charger in ms, 1000 to 60000 (default 10000; 1000 = as with a charger)");
++
+ int sm5714_battery_set_pd_contract(unsigned int mv, unsigned int ma);
+ int sm5714_battery_set_direct_charge(bool active);
+ int sm5714_battery_set_otg(bool active);
+@@ -631,6 +646,17 @@ static int sm5714_configure_charging(struct sm5714_battery *sm)
+ 	return ret;
+ }
+ 
++/* The Type-C port saw a change: look at the charger now and more often. */
++static void sm5714_kick_poll(struct sm5714_battery *sm)
++{
++	lockdep_assert_held(&sm5714_global_lock);
++
++	WRITE_ONCE(sm->poll_fast_until,
++		   jiffies + msecs_to_jiffies(SM5714_POLL_FAST_MS));
++	if (!sm->suspended)
++		mod_delayed_work(system_wq, &sm->poll_work, 0);
++}
++
+ /*
+  * TCPM calls this only after it has selected a Type-C current limit or a PD
+  * contract.  Keep the board-specific charger coupling here rather than in the
+@@ -657,6 +683,10 @@ int sm5714_battery_set_pd_contract(unsigned int mv, unsigned int ma)
+ 	    !READ_ONCE(sm->direct_charging))
+ 		ret = sm5714_configure_charging(sm);
+ 
++	/* A PPS source repeats this often; with it the poll is fast already. */
++	if (!mv || !READ_ONCE(sm->last_online))
++		sm5714_kick_poll(sm);
++
+ 	power_supply_changed(sm->psy_usb);
+ 	power_supply_changed(sm->psy_bat);
+ out:
+@@ -809,6 +839,8 @@ int sm5714_battery_set_otg(bool active)
+ 		}
+ 	}
+ 
++	sm5714_kick_poll(sm);
++
+ out_notify:
+ 	power_supply_changed(sm->psy_usb);
+ 	power_supply_changed(sm->psy_bat);
+@@ -1251,7 +1283,7 @@ static int sm5714_bat_set_property(struct power_supply *psy,
+ 		return -EINVAL;
+ 	}
+ 
+-	/* Re-evaluate at once instead of on the next 1 s poll. */
++	/* Re-evaluate at once instead of on the next poll. */
+ 	mod_delayed_work(system_wq, &sm->poll_work, 0);
+ 	power_supply_changed(sm->psy_bat);
+ 	return 0;
+@@ -1352,8 +1384,11 @@ static const struct power_supply_desc sm5714_usb_desc = {
+ /*
+  * The charger interrupt is shared with the MUIC and fuel-gauge blocks.  Until
+  * that MFD interrupt domain is implemented, poll VBUS and charging state once
+- * per second so desktop indication follows a cable event promptly.  Capacity
+- * still changes slowly and is sampled only every ten passes.
++ * per second while a charger is connected and for a while after a Type-C event,
++ * so desktop indication follows a cable event promptly.  Capacity still changes
++ * slowly and is sampled only every ten passes.  Without a charger the poll runs
++ * every idle_poll_ms and each pass samples the capacity: every pass wakes a CPU
++ * and holds the I2C engine, and with it the CX rail, for a quarter of a second.
+  */
+ static void sm5714_poll_work(struct work_struct *work)
+ {
+@@ -1365,10 +1400,12 @@ static void sm5714_poll_work(struct work_struct *work)
+ 	int usb_type = sm5714_get_usb_type(sm);
+ 	int capacity = sm->last_capacity;
+ 	enum sm5714_charge_thermal_state old_thermal_state;
++	unsigned int delay = SM5714_POLL_INTERVAL_MS;
+ 	int temp;
+ 	int cntl1;
+ 
+-	if (sm->poll_count++ % SM5714_CAPACITY_POLL_DIVIDER == 0 &&
++	if ((sm->poll_count++ % SM5714_CAPACITY_POLL_DIVIDER == 0 ||
++	     sm->poll_slow) &&
+ 	    sm5714_get_capacity(sm, &capacity))
+ 		capacity = sm->last_capacity;
+ 
+@@ -1441,8 +1478,13 @@ static void sm5714_poll_work(struct work_struct *work)
+ 		power_supply_changed(sm->psy_usb);
+ 	}
+ 
+-	schedule_delayed_work(&sm->poll_work,
+-			      msecs_to_jiffies(SM5714_POLL_INTERVAL_MS));
++	/* A failed read (online < 0) keeps the poll fast. */
++	sm->poll_slow = !online &&
++			time_after(jiffies, READ_ONCE(sm->poll_fast_until));
++	if (sm->poll_slow)
++		delay = clamp(READ_ONCE(idle_poll_ms),
++			      SM5714_POLL_INTERVAL_MS, 60000);
++	schedule_delayed_work(&sm->poll_work, msecs_to_jiffies(delay));
+ }
+ 
+ static void sm5714_cancel_poll(void *data)
+@@ -1466,6 +1508,9 @@ static int sm5714_suspend(struct device *dev)
+ {
+ 	struct sm5714_battery *sm = dev_get_drvdata(dev);
+ 
++	mutex_lock(&sm5714_global_lock);
++	sm->suspended = true;
++	mutex_unlock(&sm5714_global_lock);
+ 	cancel_delayed_work_sync(&sm->poll_work);
+ 	sm->sleep.soc_before = sm5714_fg_read_sram(sm, SM5714_FG_SRAM_SOC);
+ 	sm->sleep.entered = ktime_get_boottime();
+@@ -1483,7 +1528,10 @@ static int sm5714_resume(struct device *dev)
+ 	if (sm5714_get_current(sm, SM5714_FG_SRAM_CURRENT_AVG,
+ 			       &sm->sleep.current_avg_ua))
+ 		sm->sleep.current_avg_ua = 0;
+-	schedule_delayed_work(&sm->poll_work, 0);
++	mutex_lock(&sm5714_global_lock);
++	sm->suspended = false;
++	sm5714_kick_poll(sm);
++	mutex_unlock(&sm5714_global_lock);
+ 	return 0;
+ }
+ 
+@@ -1527,6 +1575,8 @@ static int sm5714_probe(struct i2c_client *client)
+ 	if (ret)
+ 		return ret;
+ 	sm->capacity_max = 990;
++	/* The limits and the Type-C port may start it from here on. */
++	INIT_DELAYED_WORK(&sm->poll_work, sm5714_poll_work);
+ 
+ 	ret = i2c_smbus_read_byte_data(client, SM5714_CHG_REG_DEVICEID);
+ 	if (ret < 0)
+@@ -1575,6 +1625,11 @@ static int sm5714_probe(struct i2c_client *client)
+ 		return dev_err_probe(dev, PTR_ERR(sm->psy_usb),
+ 				     "cannot register charger\n");
+ 
++	/* Undone after sm5714_clear_primary(), so nothing starts it again. */
++	ret = devm_add_action_or_reset(dev, sm5714_cancel_poll, sm);
++	if (ret)
++		return ret;
++
+ 	ret = 0;
+ 	mutex_lock(&sm5714_global_lock);
+ 	if (sm5714_primary)
+@@ -1607,12 +1662,9 @@ static int sm5714_probe(struct i2c_client *client)
+ 			sm->last_status = sm5714_get_status(sm);
+ 	}
+ 
+-	INIT_DELAYED_WORK(&sm->poll_work, sm5714_poll_work);
+-	ret = devm_add_action_or_reset(dev, sm5714_cancel_poll, sm);
+-	if (ret)
+-		return ret;
+-	schedule_delayed_work(&sm->poll_work,
+-			      msecs_to_jiffies(SM5714_POLL_INTERVAL_MS));
++	mutex_lock(&sm5714_global_lock);
++	sm5714_kick_poll(sm);
++	mutex_unlock(&sm5714_global_lock);
+ 
+ 	return 0;
+ }

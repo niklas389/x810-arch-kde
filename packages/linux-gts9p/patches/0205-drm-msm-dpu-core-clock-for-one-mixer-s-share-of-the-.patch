@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm/dpu: core clock for one mixer's share of the line, as
+ a switch
+
+The core clock is computed from the full width of the mode. A mode that
+two layer mixers draw side by side needs half of that: each takes one
+pixel per clock. dpu_crtc_mode_valid() counts that way already, and so do
+the clocks of the planes, which are split in two pipes.
+
+On the Galaxy Tab S9+ (2800x1752 at 120 Hz, two mixers) the driver asks
+for 675 MHz, gets the highest rate, 514 MHz, and with it the MMCX corner
+nom, for as long as frames follow each other. One mixer's share is
+337 MHz, which gives 375 MHz at svs_l1. A frame of 1752 lines of 1400
+pixels then takes 6.5 ms, about what the DSI link needs for it; the
+vendor's device tree allows 7.5 ms (qcom,mdss-mdp-transfer-time-us).
+
+msm.dpu_clk_per_mixer, off by default: only compiled so far. It changes
+nothing on a still picture, where msm.dpu_idle_release has the lowest
+clock already. With too low a clock the frames would come late or the
+transfer would time out; it can be switched off in the running system
+and applies from the next commits on.
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
+index 462636527e9950d78f458e059943bad36504fb92..8fc05511a18320fa71fba9e95d7c4c77b62f1e8a 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
+@@ -78,6 +78,11 @@ static u64 _dpu_core_perf_calc_bw(const struct dpu_perf_cfg *perf_cfg,
+ 	return crtc_plane_bw;
+ }
+ 
++static bool dpu_clk_per_mixer;
++module_param(dpu_clk_per_mixer, bool, 0644);
++MODULE_PARM_DESC(dpu_clk_per_mixer,
++		 "Core clock for the width of one layer mixer where several share a line (default: off, under test)");
++
+ /**
+  * _dpu_core_perf_calc_clk() - to calculate clock per crtc
+  * @perf_cfg: performance configuration
+@@ -97,6 +102,10 @@ static u64 _dpu_core_perf_calc_clk(const struct dpu_perf_cfg *perf_cfg,
+ 
+ 	mode_clk = (u64)mode->vtotal * mode->hdisplay * drm_mode_vrefresh(mode);
+ 
++	/* each mixer takes a pixel per clock, and they work side by side */
++	if (READ_ONCE(dpu_clk_per_mixer) && to_dpu_crtc_state(state)->num_mixers > 1)
++		mode_clk = DIV_ROUND_UP_ULL(mode_clk, to_dpu_crtc_state(state)->num_mixers);
++
+ 	drm_atomic_crtc_for_each_plane(plane, crtc) {
+ 		pstate = to_dpu_plane_state(plane->state);
+ 		if (!pstate)
