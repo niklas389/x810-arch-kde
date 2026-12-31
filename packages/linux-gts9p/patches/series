@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: 40b9d7c1f5f0f8155e14d43935b28ec0a68f02b2
+# tree: 634d2be6148716412234f835d3a8b88eefdd84b9
 #
 # 1. The port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased to v7.4
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -227,3 +227,8 @@
 0191-arm64-dts-qcom-sm8550-samsung-gts9pwifi-enable-the-v.patch
 0192-arm64-dts-qcom-sm8550-samsung-gts9pwifi-give-the-UFS.patch
 0193-arm64-dts-qcom-sm8550-samsung-gts9pwifi-disable-the-.patch
+0194-arm64-dts-qcom-sm8550-samsung-gts9pwifi-supply-the-U.patch
+0195-drm-msm-a6xx-Enable-IFPC-on-Adreno-740.patch
+0196-drm-panel-samsung-ana38407-switch-the-panel-s-own-LD.patch
+0197-usb-dwc3-qcom-power-down-without-a-cable.patch
+0198-wifi-ath11k-poll-the-monitor-status-ring-less-often-.patch

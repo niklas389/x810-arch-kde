@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] wifi: ath11k: poll the monitor status ring less often when
+ idle
+
+Without rxdma1 the monitor status ring has no interrupt and a timer empties
+it every 10 ms for as long as the interface is up. On an idle tablet these
+were 62 wakeups a second, the most of any kernel timer.
+
+Poll every 100 ms, and every 10 ms as before while a poll finds a quarter of
+its budget or more. The ring has 1024 entries.
+---
+ drivers/net/wireless/ath/ath11k/core.h  |  1 +
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 14 +++++++++++---
+ 2 files changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath11k/core.h b/drivers/net/wireless/ath/ath11k/core.h
+index b14296c13136818a5957fd4a0839cb0e58dae273..3c75fb41116e4d50d51ce8128853186d00f2cbbd 100644
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -64,6 +64,7 @@ extern bool ath11k_ftm_mode;
+ #define ATH11K_SCAN_TIMEOUT_HZ (20 * HZ)
+ 
+ #define ATH11K_MON_TIMER_INTERVAL  10
++#define ATH11K_MON_TIMER_INTERVAL_IDLE  100
+ #define ATH11K_RESET_TIMEOUT_HZ (20 * HZ)
+ #define ATH11K_RESET_MAX_FAIL_COUNT_FIRST 3
+ #define ATH11K_RESET_MAX_FAIL_COUNT_FINAL 5
+diff --git a/drivers/net/wireless/ath/ath11k/dp_rx.c b/drivers/net/wireless/ath/ath11k/dp_rx.c
+index 6d95f7b343a55c6255d7c761f513b24b4581af0c..9f9241871270f68bebda5ed185434fc7abe699bf 100644
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -309,13 +309,21 @@ static u8 *ath11k_dp_rxdesc_mpdu_start_addr2(struct ath11k_base *ab,
+ static void ath11k_dp_service_mon_ring(struct timer_list *t)
+ {
+ 	struct ath11k_base *ab = timer_container_of(ab, t, mon_reap_timer);
++	unsigned int interval = ATH11K_MON_TIMER_INTERVAL_IDLE;
+ 	int i;
+ 
++	/*
++	 * Outside monitor mode the ring only brings reception statistics. Do
++	 * not wake an idle system a hundred times a second for them, but keep
++	 * up when they come in quickly.
++	 */
+ 	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++)
+-		ath11k_dp_rx_process_mon_rings(ab, i, NULL, DP_MON_SERVICE_BUDGET);
++		if (ath11k_dp_rx_process_mon_rings(ab, i, NULL,
++						   DP_MON_SERVICE_BUDGET) >=
++		    DP_MON_SERVICE_BUDGET / 4)
++			interval = ATH11K_MON_TIMER_INTERVAL;
+ 
+-	mod_timer(&ab->mon_reap_timer, jiffies +
+-		  msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
++	mod_timer(&ab->mon_reap_timer, jiffies + msecs_to_jiffies(interval));
+ }
+ 
+ static int ath11k_dp_purge_mon_ring(struct ath11k_base *ab)

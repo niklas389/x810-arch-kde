@@ -1,10 +1,10 @@
 # Kernel patch series for the SM-X810
 
-193 patches on mainline Linux **v7.4** (commit
+198 patches on mainline Linux **v7.4** (commit
 `87b69755cfd30f028f8f8822a7f1ea88036f7d88`). `series` lists them in order, by
 topic. `tools/build-kernel-series.sh` applies them with `git am`, exact matches
 only, checks that the result is tree
-`40b9d7c1f5f0f8155e14d43935b28ec0a68f02b2`, and builds it with `../config`.
+`634d2be6148716412234f835d3a8b88eefdd84b9`, and builds it with `../config`.
 
 Each patch explains itself in its message. This page is the overview: where the
 patches come from, what they are for and which switches they add. What has been
@@ -29,6 +29,7 @@ seen on the tablet is in [docs/STATUS.md](../../../docs/STATUS.md) and
 | 14. Storage and encryption | 0181–0183 | Ours |
 | 15. Battery, pen, watchdog | 0184–0187 | Ours |
 | 16. Device tree | 0188–0193 | Ours |
+| 17. Power | 0194–0198 | Ours; 0195 from [ROCKNIX](https://github.com/ROCKNIX/distribution) |
 
 The series was put in this order on 2026-12-31. Logs and documents written before
 that use the old numbers: see [the table at the end](#old-numbers).
@@ -139,6 +140,11 @@ source for the SM8550.
 | 0187 | The hypervisor's watchdog |
 | 0188, 0190 | 470 MiB and 43 MiB of reserved memory returned |
 | 0189, 0191, 0193 | Place of the fingerprint reader; video decoder on; unused crypto engine off |
+| 0194 | The UFS PHY gets its supply from the right rail, L1D, which goes off in sleep |
+| 0195 | The graphics core is switched off between frames, as mainline does on the Adreno 741 and 750 |
+| 0196 | The panel's own LDO goes off with the screen; it stayed on through every sleep |
+| 0197 | The USB controller is on while a cable is plugged in and off without one, as in the stock system |
+| 0198 | The Wi-Fi reception statistics are fetched 10 times a second when idle, not 100 |
 
 ## Switches
 

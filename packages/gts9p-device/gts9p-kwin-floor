@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# gts9p-kwin-floor system UID | user: KWin runs on no less than a quarter of full speed.
+# A group's minimum counts only as far as the groups above it allow it, and only for its
+# own tasks: "system" (root) sets the ones above the user's manager, "user" the rest.
+# systemd has no setting for it.
+floor=25
+root=/sys/fs/cgroup
+
+case $1 in
+system)
+	case $2 in ''|*[!0-9]*) echo "gts9p-kwin-floor: no user id" >&2; exit 1 ;; esac
+	groups="user.slice user.slice/user-$2.slice user.slice/user-$2.slice/user@$2.service" ;;
+user)
+	own=$(sed -n 's/^0:://p' /proc/self/cgroup)
+	case $own in
+	*/plasma-kwin_wayland.service) ;;
+	*) echo "gts9p-kwin-floor: not in KWin's group: $own" >&2; exit 1 ;;
+	esac
+	groups="${own%/*} $own" ;;
+*)
+	echo "usage: gts9p-kwin-floor system UID | user" >&2; exit 2 ;;
+esac
+
+for group in $groups; do
+	echo "$floor" > "$root/$group/cpu.uclamp.min" || exit 1
+done

@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/panel: samsung-ana38407: switch the panel's own LDO
+
+The panel of the SM-X810 has a 1.8 V LDO of its own behind TLMM GPIO 187.
+The stock device tree calls it panel_ldo_en and lists it as the only
+supply of the panel (100 mA, 11 ms after on, 15 ms before off), so stock
+turns it off with every screen off.
+
+The port did not have it. The bootloader leaves the GPIO high and nothing
+owned it, so the LDO stayed on with the screen off and through all of
+system sleep.
+
+Awake with the screen off no saving could be shown: a first test with the
+GPIO low and high in turn gave 49 to 145 mA, but always in the same order,
+and the kernel with this change draws as much as the one before. What it
+does in system sleep has to be measured over a night.
+
+Add it as the first supply to come up and the last to go down, with the
+two delays of the stock device tree.
+---
+ .../dts/qcom/sm8550-samsung-gts9pwifi.dts     | 12 ++++++
+ .../gpu/drm/panel/panel-samsung-ana38407.c    | 40 +++++++++++++++----
+ 2 files changed, 44 insertions(+), 8 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+index eb16077004699ca4731a5bc20b43eecb7e5fa579..3ab389aa2237699afcc7a0174566b0e9c4c5051c 100644
+--- a/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
++++ b/arch/arm64/boot/dts/qcom/sm8550-samsung-gts9pwifi.dts
+@@ -2037,6 +2037,17 @@
+ 		enable-active-high;
+ 		regulator-boot-on;
+ 	};
++
++	/* The panel's own 1.8 V LDO, panel_ldo_en in the stock DTS. */
++	display_ldo: regulator-display-ldo {
++		compatible = "regulator-fixed";
++		regulator-name = "panel_ldo_en";
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++		gpio = <&tlmm 187 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		regulator-boot-on;
++	};
+ };
+ 
+ &mdss {
+@@ -2053,6 +2064,7 @@
+ 		compatible = "samsung,ana38407-amsa24vu05";
+ 		reg = <0>;
+ 
++		ldo-supply = <&display_ldo>;
+ 		vddio-supply = <&vreg_l12b_1p8>;
+ 		vdd-supply = <&vreg_l11b_1p1>;
+ 		vci-supply = <&vreg_l13b_3p0>;
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index a618c48bef71eb7bd3c9ffd0ad845dfdf91b5d58..61d810358f617816838b5fe0c7ea542f6b6b9b50 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -245,8 +245,12 @@ struct ana38407 {
+  * gts9u panel rails (from the stock DTS): vddio 1.8 V (l12b), vdd 1.2 V,
+  * vci 3.0 V (l13b) and the AMOLED ELVDD "avdd" ~5.5 V behind a GPIO load switch.
+  * All four must be up before the DDIC will light.
++ *
++ * "ldo" is the 1.8 V LDO of the panel itself behind a GPIO, panel_ldo_en in the
++ * stock DTS and there the only supply of the panel's own list.
+  */
+ static const struct regulator_bulk_data ana38407_supplies[] = {
++	{ .supply = "ldo" },
+ 	{ .supply = "vddio" },
+ 	{ .supply = "vdd" },
+ 	{ .supply = "vci" },
+@@ -273,20 +277,42 @@ static int ana38407_power_on(struct ana38407 *ctx)
+ {
+ 	int ret;
+ 
+-	ret = regulator_enable(ctx->supplies[0].consumer);	/* vddio */
++	ret = regulator_enable(ctx->supplies[0].consumer);	/* ldo */
+ 	if (ret)
+ 		return ret;
+ 
++	/* qcom,supply-post-on-sleep of panel_ldo_en */
++	usleep_range(11000, 12000);
++
++	ret = regulator_enable(ctx->supplies[1].consumer);	/* vddio */
++	if (ret)
++		goto err_ldo;
++
+ 	msleep(20);
+ 
+-	ret = regulator_bulk_enable(ARRAY_SIZE(ana38407_supplies) - 1,
+-				    &ctx->supplies[1]);		/* vdd, vci, avdd */
++	ret = regulator_bulk_enable(ARRAY_SIZE(ana38407_supplies) - 2,
++				    &ctx->supplies[2]);		/* vdd, vci, avdd */
+ 	if (ret)
+-		regulator_disable(ctx->supplies[0].consumer);
++		goto err_vddio;
+ 
++	return 0;
++
++err_vddio:
++	regulator_disable(ctx->supplies[1].consumer);
++err_ldo:
++	regulator_disable(ctx->supplies[0].consumer);
+ 	return ret;
+ }
+ 
++static void ana38407_power_off(struct ana38407 *ctx)
++{
++	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	/* qcom,supply-pre-off-sleep of panel_ldo_en */
++	usleep_range(15000, 16000);
++	/* in reverse order: ldo is the last */
++	regulator_bulk_disable(ARRAY_SIZE(ana38407_supplies), ctx->supplies);
++}
++
+ /* Pack a signed DSC range BPG offset into the 6-bit field. */
+ #define DSC_BPG_OFFSET(x)	((u8)((x) & DSC_RANGE_BPG_OFFSET_MASK))
+ 
+@@ -937,8 +963,7 @@ static int ana38407_prepare(struct drm_panel *panel)
+ 
+ 	ret = ana38407_on(ctx);
+ 	if (ret) {
+-		gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+-		regulator_bulk_disable(ARRAY_SIZE(ana38407_supplies), ctx->supplies);
++		ana38407_power_off(ctx);
+ 		goto out_unlock;
+ 	}
+ 	ctx->prepared = true;
+@@ -971,8 +996,7 @@ static int ana38407_unprepare(struct drm_panel *panel)
+ 	ctx->prepared = false;
+ 	ctx->boot_on = false;
+ 	ctx->ns = false;	/* the DDIC starts again in its 120 Hz drive */
+-	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+-	regulator_bulk_disable(ARRAY_SIZE(ana38407_supplies), ctx->supplies);
++	ana38407_power_off(ctx);
+ 
+ out_unlock:
+ 	mutex_unlock(&ctx->lock);

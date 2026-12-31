@@ -9,8 +9,8 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 | Part | State |
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
-| Kernel | `linux-gts9p` 7.4.0-57 (build r68), mainline 7.4 with the patch series. Installed and started 2026-12-31; sound and a monitor not tried with it yet |
-| Device packages | `gts9p-device` 1.0.982-33, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1 |
+| Kernel | `linux-gts9p` 7.4.0-59 (build r72), mainline 7.4 with the patch series. Installed and started 2026-12-31; a computer, a USB stick and a monitor tried with it, sound not yet |
+| Device packages | `gts9p-device` 1.0.982-34 (-36 is built, not installed yet), `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1 |
 | Galaxy Companion | `galaxy-companion-kde` 0.4.7, `galaxy-companion-gts9p` 1.1.0.166-28 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
 | Other firmware | One UI 9 (`X810XXS6FZL2`); `vbmeta` with verification disabled |
@@ -44,7 +44,8 @@ installation has the same packages.
 | Start | 1.7 s kernel, 17.8 s to the desktop's login. Password at the first login, finger afterwards |
 | Encryption | Root opened by the PIN (about 1 s after the last digit) or the recovery key; the PIN set and changed at a start |
 | Wi-Fi, Bluetooth | Work. In sleep Wi-Fi is off, or stays connected if chosen |
-| Sleep | The processor reaches its deepest state; about 0.85 % battery per hour with Wi-Fi off, 8 % in a night of 9.5 hours |
+| Awake, screen off | About 70 mA (median; average 90 to 104 mA), 166 to 175 mA before -59 |
+| Sleep | Before -58, not measured since: the processor reaches its deepest state; about 0.85 % battery per hour with Wi-Fi off, 8 % in a night of 9.5 hours |
 | Sound | Speakers with Samsung's tuning, microphones |
 | Cameras | All three, in Snapshot |
 | Fingerprint | Enrolment, lock screen, `sudo` |
@@ -62,7 +63,10 @@ installation has the same packages.
 - **Idle power.** With the screen on, a still picture draws about 2.7 W at
   120 Hz. The 60 Hz mode (a switch in Galaxy Companion) saves 0.6 to 0.8 W; the
   screen may flash slightly when it changes over.
-- **Standby drain** of about 0.85 % per hour, partly unexplained.
+- **Standby drain** of about 0.85 % per hour, partly unexplained. Two supplies that
+  stayed on in sleep go off since -58; the night after has to show what that brings.
+- **Fingerprint at the lock screen**: the first try matches in 13 of 34 cases (counted
+  2026-12-30 and 31). Cause unknown.
 - **Power key at the login screen.** With the display off but the tablet awake,
   the first press shows the picture briefly and sends the tablet to sleep; the
   second wakes it. After a normal sleep the picture comes with the first press,

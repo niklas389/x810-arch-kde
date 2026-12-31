@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] usb: dwc3: qcom: power down without a cable
+
+The core forbids runtime PM until userspace allows it, so the controller of
+this tablet stayed on all the time it was awake, with its clocks at 200 MHz
+and a vote of 1 GB/s for the memory. Allowing it is not enough: in device
+mode there is no wakeup interrupt, so a cable that is plugged in would not
+be noticed.
+
+The Type-C port controller knows when a cable comes and goes, and tells the
+role switch. Hold a runtime PM reference from the attach to the detach and
+allow runtime PM. The stock driver works the same way: attach and detach
+drive its state machine, and it collapses the controller's power when idle.
+
+Resume the controller before system sleep, so that sleep takes the same path
+as before.
+
+On the tablet, awake with the screen off, runtime PM allowed by hand and
+nothing plugged in: 144 mA with the controller off, 163 and 166 mA with it
+on (medians of 7 s).
+---
+ drivers/usb/dwc3/core.h      |  3 +++
+ drivers/usb/dwc3/drd.c       | 18 ++++++++++++++++++
+ drivers/usb/dwc3/dwc3-qcom.c | 17 +++++++++++++++++
+ 3 files changed, 38 insertions(+)
+
+diff --git a/drivers/usb/dwc3/core.h b/drivers/usb/dwc3/core.h
+index dc6c5373eb51b9d4a49ce48111421a071ab03af6..a3764be4c48dfb61b37f84b4baf2d940bafc6581 100644
+--- a/drivers/usb/dwc3/core.h
++++ b/drivers/usb/dwc3/core.h
+@@ -1067,6 +1067,8 @@ struct dwc3_glue_ops {
+  * @role_sw: usb_role_switch handle
+  * @role_switch_default_mode: default operation mode of controller while
+  *			usb role is USB_ROLE_NONE.
++ * @role_sw_active: the role switch reports a cable and holds a runtime PM
++ *		reference
+  * @usb_psy: pointer to power supply interface.
+  * @usb_psy_name: name of the USB power supply
+  * @psy_nb: power supply notifier block
+@@ -1269,6 +1271,7 @@ struct dwc3 {
+ 	enum usb_phy_interface	hsphy_mode;
+ 	struct usb_role_switch	*role_sw;
+ 	enum usb_dr_mode	role_switch_default_mode;
++	bool			role_sw_active;
+ 
+ 	struct power_supply	*usb_psy;
+ 	const char		*usb_psy_name;
+diff --git a/drivers/usb/dwc3/drd.c b/drivers/usb/dwc3/drd.c
+index f3e37d383627a5c0ff05d5e9762a9426b440f66e..ae84540119d6b9323a544e7f104dd99c5a1d6351 100644
+--- a/drivers/usb/dwc3/drd.c
++++ b/drivers/usb/dwc3/drd.c
+@@ -10,6 +10,7 @@
+ #include <linux/extcon.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
+ #include <linux/property.h>
+ 
+ #include "debug.h"
+@@ -468,8 +469,25 @@ static int dwc3_usb_role_switch_set(struct usb_role_switch *sw,
+ 		break;
+ 	}
+ 
++	/*
++	 * In device mode nothing wakes a runtime suspended controller when a
++	 * cable is plugged in, but the port controller knows: keep it on from
++	 * the attach to the detach.  Calls are serialized by the role switch.
++	 */
++	if (role != USB_ROLE_NONE && !dwc->role_sw_active) {
++		pm_runtime_get_sync(dwc->dev);
++		dwc->role_sw_active = true;
++	}
++
+ 	dwc3_pre_set_role(dwc, role);
+ 	dwc3_set_mode(dwc, mode);
++
++	if (role == USB_ROLE_NONE && dwc->role_sw_active) {
++		dwc->role_sw_active = false;
++		pm_runtime_mark_last_busy(dwc->dev);
++		pm_runtime_put_autosuspend(dwc->dev);
++	}
++
+ 	return 0;
+ }
+ 
+diff --git a/drivers/usb/dwc3/dwc3-qcom.c b/drivers/usb/dwc3/dwc3-qcom.c
+index e1e972d280c46da19750d65fbe0a76c7dadb8f8e..610611ab020bce03495aa50db6d7a978005abaa7 100644
+--- a/drivers/usb/dwc3/dwc3-qcom.c
++++ b/drivers/usb/dwc3/dwc3-qcom.c
+@@ -896,6 +896,13 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
+ 
+ 	qcom->is_suspended = false;
+ 
++	/*
++	 * With a role switch the controller is on while a cable is plugged in,
++	 * see dwc3_usb_role_switch_set(), and may go off without one.
++	 */
++	if (qcom->dwc.role_sw)
++		pm_runtime_allow(dev);
++
+ 	return 0;
+ 
+ interconnect_exit:
+@@ -1005,6 +1012,16 @@ static int dwc3_qcom_prepare(struct device *dev)
+ {
+ 	struct dwc3 *dwc = dev_get_drvdata(dev);
+ 
++	/*
++	 * A cable can be plugged in during system sleep.  Do not stay runtime
++	 * suspended through it: dwc3_qcom_pm_resume() then turns everything on
++	 * and applies a role that came in meanwhile.
++	 */
++	if (dwc->role_sw) {
++		pm_runtime_resume(dev);
++		return 0;
++	}
++
+ 	return dwc3_pm_prepare(dwc);
+ }
+ 

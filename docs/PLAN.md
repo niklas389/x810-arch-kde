@@ -6,8 +6,7 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 
 ## Next
 
-- [ ] `linux-gts9p` -57: sound and a monitor. The start, the startup check, sleep and
-      wake and Wi-Fi were fine on 2026-12-31.
+- [ ] `linux-gts9p` -59: sound.
 - [ ] Look at the larger buttons in the power dialog at the start (`linux-gts9p`
       -54, installed).
 - [ ] See the security features at work on the tablet: notifications, password
@@ -20,8 +19,26 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 
 ## Power and display
 
-- [ ] Standby drain of 0.85 % per hour. The processor side sleeps fully, so the
-      current flows elsewhere on the board; the same in three nights since 2026-12-24.
+The aim since 2026-12-31: no more power than One UI needs, asleep and awake. It comes
+before the frame pacing test below. One UI on this model, as measured by the port:
+under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
+
+- [ ] Asleep: a night with `linux-gts9p` -59, which switches off the panel's LDO and the
+      UFS PHY's rail (0194, 0196). Both stayed on until then.
+- [ ] Asleep, smaller: the secure element's 1.8 V rail (L2G), which our module keeps on.
+- [ ] Awake, screen off: 70 mA since -59, One UI 45 to 68 mA. The SoC as a whole still
+      never reaches its deepest state awake; probably the Wi-Fi link, which stock hands
+      to the audio DSP.
+- [ ] Awake, screen on: the graphics core off between frames (0195); what the panel
+      needs at which brightness and refresh rate.
+- [ ] Small regulators in low-power mode at light load, as stock does. Each consumer has
+      to state its load first.
+- [ ] The two large converters (BOB) measured without a desktop: idle, loaded, asleep.
+- [ ] Rotation from the sensor processor instead of the raw stream.
+- [ ] Memory clock from the counters of waiting for memory (stock: memlat).
+- [ ] Steam frozen while the screen is off, not during a game or a download.
+- [ ] `scx_lavd` for games only, together with the frame pacing test, once its open faults
+      on 7.4 are settled. Not as the default: it wakes an idle system 100 times a second.
 - [ ] Idle power with the screen on. Next is a look at the 60 Hz mode below
       brightness 20 and above 400, then a refresh rate that follows a still
       picture, if the change can be made invisible.
