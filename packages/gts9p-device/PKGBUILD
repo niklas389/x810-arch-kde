@@ -3,7 +3,7 @@
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=gts9p-device
 pkgver=1.0.982
-pkgrel=29
+pkgrel=30
 pkgdesc="Services, audio, power, GPS and firmware provisioning for the Galaxy Tab S9+ Wi-Fi on Arch"
 arch=('aarch64')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
@@ -163,6 +163,10 @@ PY
   # for every device (the sound chips take four seconds longer).
   install -Dm644 /dev/stdin usr/lib/systemd/system/plymouth-quit.service.d/10-gts9p.conf <<'UNIT'
 [Service]
+# The start's last status picture is still in the console's framebuffer and
+# would show whenever nobody has the display: between Plymouth and the login
+# screen and at every logout.  dd ends with "no space left": that is its end.
+ExecStartPre=-/usr/bin/dd if=/dev/zero of=/dev/fb0 bs=1M status=none
 ExecStart=
 ExecStart=-/usr/bin/plymouth deactivate
 UNIT

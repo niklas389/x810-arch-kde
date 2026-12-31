@@ -22,11 +22,12 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 - [ ] Idle power with the screen on. Next is a look at the 60 Hz mode below
       brightness 20 and above 400, then a refresh rate that follows a still
       picture, if the change can be made invisible.
-- [ ] Stuttering while scrolling: KWin hands pictures to the display too close to
-      the refresh. With its triple buffering off, late frames in Steam fell from
-      17 to 1.6 %, still visible at the slow end of a glide. Next: a margin of
-      3 ms in place of 1, then a login without any setting to compare, then the
-      setting in `gts9p-device`; later a look at the driver's flip times.
+- [ ] Stuttering while scrolling: the display driver gives KWin the time of the
+      refresh before the one that shows a picture. Next: patch 0208
+      (`msm.cmd_flip_at_te`) on the tablet, on and off in the same session, with
+      KWin's own settings and its own record of every frame.
+- [ ] Look at a logout and a start with `gts9p-device` -30: no status text of the
+      start any more.
 - [ ] Power key at the login screen while the display is off.
 - [ ] The time from the power key to the picture: `gts9p-device` -24 saves 0.6 s
       of about 3 s; not tried with a real press.

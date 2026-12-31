@@ -57,9 +57,9 @@ installation has the same packages.
 
 ## Known problems
 
-- **Scrolling** by finger stutters in some programs, Steam among them. Cause not
-  found. A higher minimum clock for the processor removed late frames in a test
-  window, but did not help in a blind comparison in Steam.
+- **Scrolling** by finger stutters in some programs, Steam and Firefox among
+  them. Turning off KWin's drawing ahead (triple buffering) makes it better, not
+  good. A change to the display driver's timing is written, not yet tested.
 - **Idle power.** With the screen on, a still picture draws about 2.7 W at
   120 Hz. The 60 Hz mode (a switch in Galaxy Companion) saves 0.6 to 0.8 W; the
   screen may flash slightly when it changes over.
