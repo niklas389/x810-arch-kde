@@ -25,8 +25,9 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 - [ ] Stuttering while scrolling: with KWin's triple buffering off, late frames
       in Steam fell from 17 to 1.6 %; the owner finds it better. Next: the same
       after a login without the setting, then the setting in `gts9p-device`.
-- [ ] The slow end of a glide still stutters, probably from whole-pixel steps.
-      Next: a shorter glide in Firefox, and the same measurement in Steam.
+- [ ] The slow end of a glide still stutters although every picture is on time;
+      a shorter glide in Firefox did not help. Next: the owner compares glides in
+      whole pixels with glides that use positions in between.
 - [ ] Power key at the login screen while the display is off.
 - [ ] The time from the power key to the picture: `gts9p-device` -24 saves 0.6 s
       of about 3 s; not tried with a real press.
