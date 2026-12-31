@@ -22,12 +22,11 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
 - [ ] Idle power with the screen on. Next is a look at the 60 Hz mode below
       brightness 20 and above 400, then a refresh rate that follows a still
       picture, if the change can be made invisible.
-- [ ] Stuttering while scrolling: with KWin's triple buffering off, late frames
-      in Steam fell from 17 to 1.6 %; the owner finds it better. Next: the same
-      after a login without the setting, then the setting in `gts9p-device`.
-- [ ] The slow end of a glide still stutters although every picture is on time;
-      a shorter glide in Firefox did not help. Next: the owner compares glides in
-      whole pixels with glides that use positions in between.
+- [ ] Stuttering while scrolling: KWin hands pictures to the display too close to
+      the refresh. With its triple buffering off, late frames in Steam fell from
+      17 to 1.6 %, still visible at the slow end of a glide. Next: a margin of
+      3 ms in place of 1, then a login without any setting to compare, then the
+      setting in `gts9p-device`; later a look at the driver's flip times.
 - [ ] Power key at the login screen while the display is off.
 - [ ] The time from the power key to the picture: `gts9p-device` -24 saves 0.6 s
       of about 3 s; not tried with a real press.
