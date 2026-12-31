@@ -20,7 +20,7 @@
 # need not.
 pkgname=unl0kr
 pkgver=3.5.1
-pkgrel=4
+pkgrel=5
 pkgdesc="On-screen keyboard for entering a disk passphrase at boot (framebuffer, touch)"
 arch=('aarch64')
 url='https://gitlab.postmarketos.org/postmarketOS/buffybox'

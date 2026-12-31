@@ -2,7 +2,8 @@ unl0kr: wording
 
 The entry box repeats nothing under a message that already says what is asked for
 (it also named a PIN where the message does not); the question at the power button
-names what its buttons do; some room between the layout's name and its arrow.
+names what its buttons do, and they are as large as the number pad's keys (they
+were 4 mm high on the tablet); some room between the layout's name and its arrow.
 
 diff -ruN b/shared/header.c c/shared/header.c
 --- b/shared/header.c	2026-12-30 23:54:36.992746334 +0100
@@ -27,7 +28,7 @@ diff -ruN b/unl0kr/main.c c/unl0kr/main.c
  
      content_height_with_kb = content_height_without_kb - height;
      if (!is_keyboard_hidden) {
-@@ -369,12 +368,12 @@
+@@ -369,12 +368,18 @@
  static void shutdown_btn_clicked_cb(lv_event_t *event) {
      LV_UNUSED(event);
      lv_obj_t *mbox = lv_msgbox_create(NULL);
@@ -40,11 +41,17 @@ diff -ruN b/unl0kr/main.c c/unl0kr/main.c
 +    lv_obj_t *decline_btn = lv_msgbox_add_footer_button(mbox, "Cancel");
      lv_obj_add_event_cb(decline_btn, shutdown_mbox_declined_cb, LV_EVENT_CLICKED, NULL);
 -    lv_obj_set_size(mbox, 400, LV_SIZE_CONTENT);
-+    lv_obj_set_size(mbox, 480, LV_SIZE_CONTENT);
++    /* As large as a key: about 38 x 15 mm on the tablet's panel. */
++    lv_obj_t *footer = lv_msgbox_get_footer(mbox);
++    lv_obj_set_height(footer, 160);
++    lv_obj_set_style_pad_column(footer, 40, LV_PART_MAIN);
++    lv_obj_set_flex_grow(confirm_btn, 1);
++    lv_obj_set_flex_grow(decline_btn, 1);
++    lv_obj_set_size(mbox, 900, LV_SIZE_CONTENT);
      lv_obj_center(mbox);
  }
  
-@@ -644,7 +643,8 @@
+@@ -644,7 +649,8 @@
      lv_textarea_set_password_mode(textarea, conf_opts.textarea.obscured);
      is_password_obscured = conf_opts.textarea.obscured;
      lv_textarea_set_password_bullet(textarea, conf_opts.textarea.bullet);

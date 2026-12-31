@@ -3,13 +3,13 @@
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=gts9p-device
 pkgver=1.0.982
-pkgrel=28
+pkgrel=29
 pkgdesc="Services, audio, power, GPS and firmware provisioning for the Galaxy Tab S9+ Wi-Fi on Arch"
 arch=('aarch64')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
 license=('custom')
 makedepends=('plymouth' 'python-pillow')
-depends=('linux-gts9p' 'cryptsetup' 'keyutils' 'plymouth' 'gts9p-sensors' 'gts9p-fingerprint' 'gts9p-camera' 'gts9p-wifi-firmware' 'qrtr' 'rmtfs' 'tqftpserv' 'lv2-bankstown' 'lsp-plugins-lv2' 'gts9p-speaker-dsp' 'pipewire-audio' 'wireplumber' 'alsa-ucm-conf' 'alsa-utils' 'bluez' 'bluez-utils' 'bluez-deprecated-tools' 'colord' 'device-mapper' 'e2fsprogs' 'geoclue' 'iw' 'kbd' 'libcbor' 'libdrm' 'cairo' 'python' 'python-gobject' 'tuned' 'zstd')
+depends=('linux-gts9p' 'vulkan-freedreno>=1:26.3.3-1.1' 'cryptsetup' 'keyutils' 'plymouth' 'gts9p-sensors' 'gts9p-fingerprint' 'gts9p-camera' 'gts9p-wifi-firmware' 'qrtr' 'rmtfs' 'tqftpserv' 'lv2-bankstown' 'lsp-plugins-lv2' 'gts9p-speaker-dsp' 'pipewire-audio' 'wireplumber' 'alsa-ucm-conf' 'alsa-utils' 'bluez' 'bluez-utils' 'bluez-deprecated-tools' 'colord' 'device-mapper' 'e2fsprogs' 'geoclue' 'iw' 'kbd' 'libcbor' 'libdrm' 'cairo' 'python' 'python-gobject' 'tuned' 'zstd')
 optdepends=('galaxy-companion-gts9p: S Pen, charge limit and dual-boot UI'
             'libkscreen: display off again after a wake by an incoming connection (kscreen-doctor)'
             'networkmanager: build 1.58.1-3.1 of this repository keeps Wi-Fi connected at wake')
@@ -298,19 +298,11 @@ UNIT
   echo 'enable gts9p-speaker-tuning.service' >> usr/lib/systemd/system-preset/80-gts9p.preset
   # Upstream sets TU_DEBUG=flushall (Vulkan flushes after every draw) for the
   # whole session, because GTK 4 programs showed broken text and switches.
-  # Games paid for it as well.  GSK_RENDERER is read by GTK 4 alone, and
-  # upstream found its cairo renderer clean too, so the session gets that.
+  # Games paid for it as well.  The cause was a fault in the driver, which our
+  # vulkan-freedreno has the fix for (docs/log/2026-12-31.md).
   f=usr/lib/systemd/user-environment-generators/60-gts9p-turnip-flushall
   grep -q '^echo "TU_DEBUG=' "$f" || { echo "$f is not what it was" >&2; return 1; }
   rm "$f"
-  install -Dm755 /dev/stdin usr/lib/systemd/user-environment-generators/60-gts9p-gtk4-renderer <<'SH'
-#!/usr/bin/sh
-# GTK 4 draws with cairo: with Vulkan on this graphics chip its text and
-# switches break (upstream's docs/porting-log.md, "GTK 4").  Nothing but
-# GTK 4 reads this.  One that is set already is kept.
-grep -qa 'samsung,gts9pwifi' /proc/device-tree/compatible 2>/dev/null || exit 0
-[ -n "${GSK_RENDERER:-}" ] || echo "GSK_RENDERER=cairo"
-SH
   # Swap on `super` behind zswap, once the owner has given the partition up;
   # and what an installation reads from it, from a copy kept before that.
   install -Dm755 "$srcdir/gts9p-swap" usr/bin/gts9p-swap

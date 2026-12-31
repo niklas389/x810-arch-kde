@@ -224,7 +224,7 @@ def recovery(m):
     m.tap(*POWER)
     time.sleep(1)
     m.picture('6b-shutdown-asked')
-    m.tap(1505, 920)    # Cancel
+    m.tap(1620, 940)    # Cancel
     time.sleep(1)
     m.tap(*full('>'))
     m.said('Checking. This takes a few seconds.')
