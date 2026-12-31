@@ -23,8 +23,10 @@ working on the tablet, read [SAFETY.md](SAFETY.md) and CLAUDE.md.
       brightness 20 and above 400, then a refresh rate that follows a still
       picture, if the change can be made invisible.
 - [ ] Stuttering while scrolling: with KWin's triple buffering off, late frames
-      in Steam fell from 17 to 1.6 %. Next: the same after a login without the
-      setting, the owner's judgement, then the setting in `gts9p-device`.
+      in Steam fell from 17 to 1.6 %; the owner finds it better. Next: the same
+      after a login without the setting, then the setting in `gts9p-device`.
+- [ ] The slow end of a glide still stutters, probably from whole-pixel steps.
+      Next: a shorter glide in Firefox, and the same measurement in Steam.
 - [ ] Power key at the login screen while the display is off.
 - [ ] The time from the power key to the picture: `gts9p-device` -24 saves 0.6 s
       of about 3 s; not tried with a real press.
