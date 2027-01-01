@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] power: supply: sm5440_direct: the readings every second only
+ for debugging
+
+While it charges, the driver wrote voltages, current and temperatures to the
+kernel log about once a second, and with that to the journal on the storage.
+They were meant for the bring-up.  The start, a stop with its reason and a
+failure are still logged.
+
+To see them again:
+echo 'file sm5440_direct.c +p' > /sys/kernel/debug/dynamic_debug/control
+---
+ drivers/power/supply/sm5440_direct.c | 10 ++++------
+ 1 file changed, 4 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/power/supply/sm5440_direct.c b/drivers/power/supply/sm5440_direct.c
+index b7fbd069db63eea816df80851c7ca8fabf8b3186..a3cec4675e671cba1d597f3bcc03d2bfc0041db0 100644
+--- a/drivers/power/supply/sm5440_direct.c
++++ b/drivers/power/supply/sm5440_direct.c
+@@ -774,12 +774,10 @@ static void sm5440_work(struct work_struct *work)
+ 		goto out;
+ 	}
+ 
+-	dev_info_ratelimited(sm->dev,
+-			     "direct: pack=%d.%dC vbus=%dmV ibus=%dmA "
+-			     "vbat=%dmV die=%d.%dC\n",
+-			     pack_temp / 10, abs(pack_temp % 10),
+-			     vbus, ibus, vbat,
+-			     die_temp / 10, abs(die_temp % 10));
++	dev_dbg(sm->dev,
++		"direct: pack=%d.%dC vbus=%dmV ibus=%dmA vbat=%dmV die=%d.%dC\n",
++		pack_temp / 10, abs(pack_temp % 10), vbus, ibus, vbat,
++		die_temp / 10, abs(die_temp % 10));
+ out:
+ 	schedule_delayed_work(&sm->work, delay);
+ }

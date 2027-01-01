@@ -9,7 +9,7 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 | Part | State |
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
-| Kernel | `linux-gts9p` 7.4.0-71 (build r86), mainline 7.4 with the patch series. Installed and started 2027-01-01; a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
+| Kernel | `linux-gts9p` 7.4.0-72 (build r87), mainline 7.4 with the patch series. Installed 2027-01-02, not started yet (-71 was); a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
 | Device packages | `gts9p-device` 1.0.982-37, `gts9p-sensors` 0.4.4-5, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1, `qqc2-desktop-style` 6.33.0-1.1 |
 | Galaxy Companion | `galaxy-companion-kde` 0.6.2, `galaxy-companion-gts9p` 1.1.0.166-31 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
@@ -50,7 +50,7 @@ installation has the same packages.
 | Cameras | All three, in Snapshot |
 | Fingerprint | Enrolment, lock screen, `sudo` |
 | USB-C | Monitor at 3840x2160 and 60 Hz, sleep with a monitor, USB sticks, network to a computer |
-| Charging | Fast charging with a PPS charger: 5.5 A, 23 W into the battery (69 %, 29 °C) |
+| Charging | Fast charging with a PPS charger: 5.5 A, 23 W into the battery; 66 to 90 % in 29 minutes, battery at most 30.9 °C |
 | Storage | 1.6 to 1.8 GB/s for large files, encrypted ([STORAGE-SPEED.md](STORAGE-SPEED.md)) |
 | Memory | 10.88 GiB usable; compressed swap in memory first (zswap), then `super` |
 | Video | H.264, HEVC, VP9 and AV1 decoded in hardware through ffmpeg; Firefox uses it for H.264 and HEVC only |
@@ -67,6 +67,8 @@ installation has the same packages.
   2027-01-01. Below about level 150 each change shows a very slight flicker.
 - **Standby drain** is down since two supplies go off in sleep (-58): 0.07 % per hour over 4.4 hours
   (-67), before it was 0.85. The exact figure of a whole night is missing.
+- **Fast charging heats its chip near the end**: 82.5 °C shortly before 90 %, about 50 °C before.
+  It stops by itself at 90 °C. Cause in the log of 2027-01-02, not fixed yet.
 - **Warm and cool battery**: since -69 a warm one (from 42 °C) is charged to 4.15 V instead of
   4.38 V, and a cool one (up to 15 °C) with 2.35 A at most, as on the stock system. Not seen at
   these temperatures yet.
@@ -134,6 +136,6 @@ Kept as written at the time; later entries correct earlier ones.
 | [2026-12-30](log/2026-12-30.md) | The root encrypted, the hardware engine, the PIN, swap on `super`, OrangeFox, the fingerprint target in Qt, the signed repository |
 | [2026-12-31](log/2026-12-31.md) | The graphics bug and the scrolling stutter solved, the security checks, the kernel patches sorted |
 | [2027-01-01](log/2027-01-01.md) | Awake power: the 60 Hz drive, memory clock, Bluetooth and Wi-Fi at rest |
-| [2027-01-02](log/2027-01-02.md) | An empty page less in Galaxy Companion, a quieter kernel log while charging |
+| [2027-01-02](log/2027-01-02.md) | An empty page less in Galaxy Companion, a quieter kernel log while charging, a whole fast charge |
 | [Encryption plan, as it grew](log/2026-12-29-encryption-plan.md) | Questions and answers behind [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md) |
 | [Fingerprint checklist](log/2026-12-24-fingerprint-checklist.md) | The steps to a working fingerprint reader |
