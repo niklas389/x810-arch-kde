@@ -38,8 +38,9 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
 - [ ] S Pen dead or stuck in a window: wait for KDE (bugs 522419 and 526831, KWin merge request
       9883), then check again. The scroll bar fix (`qqc2-desktop-style` 6.33.0-1.1) goes when KDE has its own.
 - [ ] Compass: turn smoothly between the sensor's five headings a second, with the gyroscope.
-- [ ] Automatic brightness in dim light: what moves the sensor, the room or the picture.
-- [ ] Fingerprint light: the rest of the screen still changes slightly.
+- [ ] Automatic brightness in dim light: look at it with the filter of `gts9p-sensors` 0.4.4-5.
+- [ ] Fingerprint light: the rest of the screen still changes its colours slightly. 0239 (-68) can
+      correct it; left: photos for the table, load it at the start, try it.
 - [x] 60 Hz by itself on a still picture (0229, 0230, 0238; `gts9p-still-rate`): on the tablet since 2027-01-01.
       Three choices in Galaxy Companion: always, only when bright (from level 170; the default), off.
       Up to level 145 each change shows a very slight flicker, whatever the timing.

@@ -10,8 +10,8 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
 | Kernel | `linux-gts9p` 7.4.0-67 (build r82), mainline 7.4 with the patch series. Installed and started 2027-01-01; a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
-| Device packages | `gts9p-device` 1.0.982-37, `gts9p-sensors` 0.4.4-4, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1, `qqc2-desktop-style` 6.33.0-1.1 |
-| Galaxy Companion | `galaxy-companion-kde` 0.6.0, `galaxy-companion-gts9p` 1.1.0.166-30 |
+| Device packages | `gts9p-device` 1.0.982-37, `gts9p-sensors` 0.4.4-5, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1, `qqc2-desktop-style` 6.33.0-1.1 |
+| Galaxy Companion | `galaxy-companion-kde` 0.6.1, `galaxy-companion-gts9p` 1.1.0.166-30 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
 | Other firmware | One UI 9 (`X810XXS6FZL2`); `vbmeta` with verification disabled |
 | Recovery | OrangeFox R12 with our device-tree fix, and without entries for `persist`, `efs` and `sec_efs` |
@@ -68,7 +68,8 @@ installation has the same packages.
   off in sleep (-58); before it was 0.85. The exact figure of a whole night is missing.
 - **S Pen** sometimes goes dead in a window until it is lifted away from the screen, or keeps
   hold of what it let go of. Most likely KWin's bugs 522419 and 526831; the fix is left to KDE.
-- **Automatic brightness** (Plasma's) swings in dim light. Cause unknown.
+- **Automatic brightness** (Plasma's) swung in dim light: the light on the sensor jumps, and
+  Plasma follows. `gts9p-sensors` 0.4.4-5 reports only lasting changes; the effect is not seen yet.
 - **Fingerprint at the lock screen**: the first try matches in 13 of 34 cases (counted
   2026-12-30 and 31). Cause unknown.
 - **Power key at the login screen.** With the display off but the tablet awake,
