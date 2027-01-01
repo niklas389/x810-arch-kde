@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: 95bc17de87e3315556a0480705c2e6ad69de19a3
+# tree: 19aaad23fbb37487223948343b7a9ec5bb86c998
 #
 # 1. The port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased to v7.4
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -273,3 +273,6 @@
 0237-scsi-ufs-qcom-exit-the-PHY-in-runtime-suspend-if-the.patch
 0238-drm-panel-samsung-ana38407-the-60-Hz-drive-only-from.patch
 0239-drm-panel-samsung-ana38407-correct-the-colours-in-th.patch
+0240-power-supply-sm5714-sm5440-charge-a-warm-or-cool-pac.patch
+0241-drm-panel-samsung-ana38407-ACL-and-ELVSS-temperature.patch
+0242-drm-panel-samsung-ana38407-the-fingerprint-light-s-l.patch

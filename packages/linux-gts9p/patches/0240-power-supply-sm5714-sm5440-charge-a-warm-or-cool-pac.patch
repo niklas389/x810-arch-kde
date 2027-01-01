@@ -1,0 +1,418 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH 240/242] power: supply: sm5714, sm5440: charge a warm or cool
+ pack as the stock system
+
+A warm pack was charged to the same voltage as any other, 4.38 V. The stock
+board data of the SM-X810 stops at 4.15 V from 42.0 C up
+(battery,high_temp_float, battery,wire_normal_warm_thresh) and begins only
+below 4.00 V there (battery,swelling_high_rechg_voltage): a full cell ages
+fastest when it is warm, and swells. Do the same. Charging pauses 20 mV
+before the limit, with the adapter powering the tablet, and goes on below
+4.00 V or once the pack is under 40.0 C. The charger has the lower voltage
+as well, so a missed reading does no harm, and an end of charge there is not
+reported as full: the scale of the state of charge would learn from it.
+
+A cool pack, up to 15.0 C, may take 2.35 A (battery,wire_cool2_current). The
+switching charger went up to 2.8 A and the direct charger, which delivers
+about twice that, ran down to 10 C. Limit the one and rule out the other
+until 17 C. Below 10 C the limit stays at 1 A, as before.
+
+When the temperature state changed, the poll set up the switching charger
+also with the direct charger running and closed Q4 behind it, for up to a
+second. Leave it alone: the direct charger asks every second whether it may
+go on, and hands back in order.
+
+constant_charge_voltage now reads what was set, not what the charger holds,
+which differs while the pack is warm. New property: health (good, warm,
+overheat, cool, cold).
+
+The rules were tested outside the kernel. Not yet seen on a tablet.
+---
+ drivers/power/supply/sm5440_direct.c  |  11 +-
+ drivers/power/supply/sm5714_battery.c | 152 ++++++++++++++++++++++----
+ 2 files changed, 137 insertions(+), 26 deletions(-)
+
+diff --git a/drivers/power/supply/sm5440_direct.c b/drivers/power/supply/sm5440_direct.c
+index 3292752ac62d213b392e1fa776ef31a23cf1018f..b7fbd069db63eea816df80851c7ca8fabf8b3186 100644
+--- a/drivers/power/supply/sm5440_direct.c
++++ b/drivers/power/supply/sm5440_direct.c
+@@ -211,13 +211,14 @@ static int sm5440_request_ma(int target_mv)
+  * temperature stop the pump waits five minutes before it tries again, so a
+  * hot tablet does not cycle between the two chargers.  The fuel gauge's own
+  * cell voltage is checked against the voltage the pack is charged to (its
+- * 4.40 V rating, or what the SM5714 driver was told) as well as the pump's
+- * ADC.
++ * 4.40 V rating, or what the SM5714 driver was told, and 4.15 V while the pack
++ * is warm) as well as the pump's ADC.  Up to 15 C the stock board data allows
++ * the pack 2.35 A, half of what the pump delivers.
+  */
+ #define SM5440_MIN_APDO_MA		2000
+ #define SM5440_DIE_STOP_DC		900
+ #define SM5440_PACK_STOP_DC		450
+-#define SM5440_PACK_COLD_STOP_DC	50
++#define SM5440_PACK_COLD_STOP_DC	150
+ #define SM5440_COOLDOWN_MS		(5 * 60 * 1000)
+ /*
+  * The pump does not start within 50 mV of the voltage the pack is charged
+@@ -613,7 +614,7 @@ static bool sm5440_eligible(struct sm5440_direct *sm)
+ 
+ 	return READ_ONCE(fast_charge) && sm5714_battery_charge_allowed() &&
+ 	       online > 0 && capacity >= 5 && capacity < 90 &&
+-	       temp >= 100 && temp < 420 &&
++	       temp > SM5440_PACK_COLD_STOP_DC && temp < 420 &&
+ 	       voltage >= 3500000 &&
+ 	       voltage < sm5714_battery_float_uv() - SM5440_VBAT_MARGIN_UV;
+ }
+@@ -727,7 +728,7 @@ static void sm5440_work(struct work_struct *work)
+ 
+ 	if (capacity < 0 || pack_temp < 0 || op_mode < 0 || status3 < 0 ||
+ 	    vbus < 0 || ibus < 0 || vbat < 0 || die_temp < 0 || fg_uv < 0 ||
+-	    capacity >= 90 || too_hot || pack_temp < SM5440_PACK_COLD_STOP_DC ||
++	    capacity >= 90 || too_hot || pack_temp <= SM5440_PACK_COLD_STOP_DC ||
+ 	    fg_uv >= float_uv ||
+ 	    !READ_ONCE(fast_charge) || !sm5714_battery_charge_allowed() ||
+ 	    !(op_mode & SM5440_CNTL5_CHG_ON) ||
+diff --git a/drivers/power/supply/sm5714_battery.c b/drivers/power/supply/sm5714_battery.c
+index b547f8c3f99fa5ee55e40459ec5ebce0cbe0b01b..ee786d53e9a8f387427f962dbc1db64c7ec97ef5 100644
+--- a/drivers/power/supply/sm5714_battery.c
++++ b/drivers/power/supply/sm5714_battery.c
+@@ -113,6 +113,7 @@ enum sm5714_charge_thermal_state {
+ 	SM5714_THERMAL_REDUCED,
+ 	SM5714_THERMAL_STOP,
+ 	SM5714_THERMAL_COLD,
++	SM5714_THERMAL_COOL,
+ };
+ 
+ struct sm5714_battery {
+@@ -144,6 +145,9 @@ struct sm5714_battery {
+ 	unsigned int typec_mv;
+ 	unsigned int typec_ma;
+ 	enum sm5714_charge_thermal_state thermal_state;
++	/* A warm pack is charged to SM5714_FLOAT_WARM_UV, see sm5714_update_warm(). */
++	bool warm;
++	bool warm_hold;
+ 	unsigned int temp_failures;
+ 	bool direct_charging;
+ 	bool otg_active;
+@@ -168,7 +172,7 @@ struct sm5714_battery {
+ 	bool limit_hold;
+ 	/*
+ 	 * The voltage the pack is charged to (constant_charge_voltage), in
+-	 * uV; 0 = as the bootloader left the charger.  It can only be lowered
++	 * uV; at first as the bootloader left the charger.  It can only be lowered
+ 	 * from the pack's rating: Samsung's battery service does that as the
+ 	 * pack ages (battery,age_data: 4.40 V, 4.38 V from 300 cycles, 4.36,
+ 	 * 4.34 and 4.29 V from 400, 700 and 1000).  Who counts the cycles
+@@ -179,6 +183,21 @@ struct sm5714_battery {
+ 
+ #define SM5714_FLOAT_RATED_UV	4400000
+ #define SM5714_FLOAT_MIN_UV	4200000
++/* What the bootloader of the SM-X810 sets, should the charger not tell. */
++#define SM5714_FLOAT_BOOT_UV	4380000
++
++/*
++ * A warm pack, from 42.0 C: the stock board data charges it to 4.15 V only
++ * (battery,high_temp_float) and begins below 4.00 V
++ * (battery,swelling_high_rechg_voltage).  A full cell ages fastest when it is
++ * warm, and swells.  Charging pauses a little below the limit, before the
++ * charger ends the charge by itself and reports a full battery.
++ */
++#define SM5714_WARM_ENTER_DC	420
++#define SM5714_WARM_LEAVE_DC	400
++#define SM5714_FLOAT_WARM_UV	4150000
++#define SM5714_WARM_PAUSE_UV	4130000
++#define SM5714_WARM_RESUME_UV	4000000
+ 
+ static DEFINE_MUTEX(sm5714_global_lock);
+ static struct sm5714_battery *sm5714_primary;
+@@ -190,6 +209,14 @@ static int sm5714_float_rated_uv(struct sm5714_battery *sm)
+ 	return SM5714_FLOAT_RATED_UV;
+ }
+ 
++/* The voltage to charge to right now: as set, and less for a warm pack. */
++static int sm5714_charge_uv(struct sm5714_battery *sm)
++{
++	int uv = READ_ONCE(sm->float_uv);
++
++	return READ_ONCE(sm->warm) ? min(uv, SM5714_FLOAT_WARM_UV) : uv;
++}
++
+ int sm5714_battery_float_uv(void);
+ 
+ /* For the SM5440 direct charger: the voltage the pack is charged to. */
+@@ -201,7 +228,7 @@ int sm5714_battery_float_uv(void)
+ 	mutex_lock(&sm5714_global_lock);
+ 	sm = sm5714_primary;
+ 	if (sm)
+-		uv = READ_ONCE(sm->float_uv) ?: sm5714_float_rated_uv(sm);
++		uv = sm5714_charge_uv(sm);
+ 	mutex_unlock(&sm5714_global_lock);
+ 
+ 	return uv;
+@@ -225,6 +252,7 @@ bool sm5714_battery_charge_allowed(void)
+ 	sm = sm5714_primary;
+ 	if (sm)
+ 		allowed = !READ_ONCE(sm->limit_hold) &&
++			  !READ_ONCE(sm->warm_hold) &&
+ 			  sm->last_capacity < READ_ONCE(sm->charge_end) &&
+ 			  /* The pump only runs in the normal thermal band. */
+ 			  sm->thermal_state == SM5714_THERMAL_NORMAL;
+@@ -314,11 +342,9 @@ static int sm5714_get_float_uv(struct sm5714_battery *sm, int *uv)
+ /* The charger forgets nothing by itself, but nothing says it never will. */
+ static int sm5714_apply_float(struct sm5714_battery *sm)
+ {
+-	int uv = READ_ONCE(sm->float_uv);
++	int uv = sm5714_charge_uv(sm);
+ 
+ 	lockdep_assert_held(&sm->chg_lock);
+-	if (!uv)
+-		return 0;
+ 
+ 	return sm5714_chg_update_bits(sm, SM5714_CHG_REG_CHGCNTL4,
+ 				      SM5714_CHG_CHGCNTL4_BATREG,
+@@ -458,7 +484,9 @@ sm5714_charge_thermal_state(struct sm5714_battery *sm, int temp)
+ 	 * plates lithium, which costs capacity for good and can short the cell.
+ 	 * Nothing charges below 0.0 C, charging resumes above 3.0 C, and from
+ 	 * 0 to 10 C (13 C on the way back up) the current is reduced to about
+-	 * a tenth of the pack's capacity per hour.
++	 * a tenth of the pack's capacity per hour.  Up to 15 C (17 C on the way
++	 * back up) the stock board data allows 2.35 A (battery,wire_cool2_*),
++	 * which also rules out the direct charger.
+ 	 */
+ 	if (temp < 0 || temp >= 500)
+ 		return SM5714_THERMAL_STOP;
+@@ -466,6 +494,10 @@ sm5714_charge_thermal_state(struct sm5714_battery *sm, int temp)
+ 		return SM5714_THERMAL_STOP;
+ 	if (temp < 100 || (prev == SM5714_THERMAL_COLD && temp < 130))
+ 		return SM5714_THERMAL_COLD;
++	if (temp <= 150 ||
++	    ((prev == SM5714_THERMAL_COOL || prev == SM5714_THERMAL_COLD) &&
++	     temp < 170))
++		return SM5714_THERMAL_COOL;
+ 	if (temp >= 460)
+ 		return SM5714_THERMAL_REDUCED;
+ 	if ((prev == SM5714_THERMAL_REDUCED || prev == SM5714_THERMAL_STOP) &&
+@@ -474,10 +506,36 @@ sm5714_charge_thermal_state(struct sm5714_battery *sm, int temp)
+ 	return SM5714_THERMAL_NORMAL;
+ }
+ 
++static int sm5714_get_voltage(struct sm5714_battery *sm, u8 sram_addr, int *val);
++
++static void sm5714_update_warm(struct sm5714_battery *sm, int temp)
++{
++	bool was_warm = sm->warm;
++	bool hold = sm->warm_hold;
++	int uv;
++
++	if (temp < (was_warm ? SM5714_WARM_LEAVE_DC : SM5714_WARM_ENTER_DC)) {
++		WRITE_ONCE(sm->warm, false);
++		WRITE_ONCE(sm->warm_hold, false);
++		return;
++	}
++
++	WRITE_ONCE(sm->warm, true);
++	/* Without a reading things stay as they are; the charger has its limit. */
++	if (sm5714_get_voltage(sm, SM5714_FG_SRAM_VBAT, &uv))
++		return;
++	if (uv <= SM5714_WARM_RESUME_UV)
++		hold = false;
++	else if (!was_warm || uv >= SM5714_WARM_PAUSE_UV)
++		hold = true;
++	WRITE_ONCE(sm->warm_hold, hold);
++}
++
+ /*
+- * Bring sm->thermal_state up to date.  Returns the temperature read, or
+- * INT_MIN when it could not be read: three failed readings in a row stop
+- * charging, because charging on a temperature nobody knows is not safe.
++ * Bring sm->thermal_state, warm and warm_hold up to date.  Returns the
++ * temperature read, or INT_MIN when it could not be read: three failed
++ * readings in a row stop charging, because charging on a temperature nobody
++ * knows is not safe.
+  */
+ static int sm5714_refresh_thermal(struct sm5714_battery *sm)
+ {
+@@ -494,6 +552,7 @@ static int sm5714_refresh_thermal(struct sm5714_battery *sm)
+ 	}
+ 	sm->temp_failures = 0;
+ 	sm->thermal_state = sm5714_charge_thermal_state(sm, temp);
++	sm5714_update_warm(sm, temp);
+ 	return temp;
+ }
+ 
+@@ -512,10 +571,6 @@ static int sm5714_configure_charging(struct sm5714_battery *sm)
+ 		goto out_unlock;
+ 	}
+ 
+-	ret = sm5714_apply_float(sm);
+-	if (ret)
+-		goto out_unlock;
+-
+ 	typec_mv = sm->typec_mv;
+ 	typec_ma = sm->typec_ma;
+ 	usb_type = sm5714_get_usb_type(sm);
+@@ -527,6 +582,10 @@ static int sm5714_configure_charging(struct sm5714_battery *sm)
+ 	temp = sm5714_refresh_thermal(sm);
+ 	thermal_state = sm->thermal_state;
+ 
++	ret = sm5714_apply_float(sm);
++	if (ret)
++		goto out_unlock;
++
+ 	if (thermal_state == SM5714_THERMAL_STOP) {
+ 		ret = sm5714_chg_update_bits(sm, SM5714_CHG_REG_CNTL1,
+ 					     SM5714_CHG_CNTL1_ENQ4FET, 0);
+@@ -537,7 +596,7 @@ static int sm5714_configure_charging(struct sm5714_battery *sm)
+ 		goto out_unlock;
+ 	}
+ 
+-	if (READ_ONCE(sm->limit_hold)) {
++	if (READ_ONCE(sm->limit_hold) || READ_ONCE(sm->warm_hold)) {
+ 		ret = sm5714_chg_update_bits(sm, SM5714_CHG_REG_CNTL1,
+ 					     SM5714_CHG_CNTL1_ENQ4FET, 0);
+ 		goto out_unlock;
+@@ -576,6 +635,9 @@ static int sm5714_configure_charging(struct sm5714_battery *sm)
+ 	if (thermal_state == SM5714_THERMAL_COLD)
+ 		fast_ma = min(fast_ma, 1000U);
+ 
++	if (thermal_state == SM5714_THERMAL_COOL)
++		fast_ma = min(fast_ma, 2350U);
++
+ 	if (thermal_state == SM5714_THERMAL_REDUCED) {
+ 		/*
+ 		 * Keep the fixed-PD input budget available: the panel/GPU can
+@@ -717,7 +779,7 @@ int sm5714_battery_set_direct_charge(bool active)
+ 		ret = sm5714_get_temp(sm, &temp);
+ 		if (ret)
+ 			goto out;
+-		if (temp < 100 || temp >= 420) {
++		if (temp <= 150 || temp >= SM5714_WARM_ENTER_DC) {
+ 			ret = -ERANGE;
+ 			goto out;
+ 		}
+@@ -1147,10 +1209,36 @@ static int sm5714_get_status(struct sm5714_battery *sm)
+ 	if (st2 < 0)
+ 		return st2;
+ 
++	/* At its lower voltage a warm pack is not full: nothing to learn from. */
++	if (READ_ONCE(sm->warm) && (st2 & SM5714_CHG_STATUS2_TOPOFF))
++		return POWER_SUPPLY_STATUS_NOT_CHARGING;
++
+ 	return sm5714_status_from_regs(st1, st2,
+ 			READ_ONCE(sm->direct_charging), READ_ONCE(sm->otg_active));
+ }
+ 
++/* For user space: why a charge is slow, ends early or does not begin. */
++static int sm5714_get_health(struct sm5714_battery *sm, int *val)
++{
++	int temp;
++	int ret = sm5714_get_temp(sm, &temp);
++
++	if (ret)
++		return ret;
++
++	if (temp < 0)
++		*val = POWER_SUPPLY_HEALTH_COLD;
++	else if (temp <= 150)
++		*val = POWER_SUPPLY_HEALTH_COOL;
++	else if (temp < SM5714_WARM_ENTER_DC)
++		*val = POWER_SUPPLY_HEALTH_GOOD;
++	else if (temp < 500)
++		*val = POWER_SUPPLY_HEALTH_WARM;
++	else
++		*val = POWER_SUPPLY_HEALTH_OVERHEAT;
++	return 0;
++}
++
+ static int sm5714_bat_get_property(struct power_supply *psy,
+ 				   enum power_supply_property psp,
+ 				   union power_supply_propval *val)
+@@ -1165,6 +1253,9 @@ static int sm5714_bat_get_property(struct power_supply *psy,
+ 			return ret;
+ 		val->intval = ret;
+ 		return 0;
++	case POWER_SUPPLY_PROP_HEALTH:
++		ret = sm5714_get_health(sm, &val->intval);
++		break;
+ 	case POWER_SUPPLY_PROP_PRESENT:
+ 		val->intval = 1;
+ 		return 0;
+@@ -1220,8 +1311,9 @@ static int sm5714_bat_get_property(struct power_supply *psy,
+ 		val->intval = READ_ONCE(sm->charge_end);
+ 		return 0;
+ 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
+-		ret = sm5714_get_float_uv(sm, &val->intval);
+-		break;
++		/* as set; the charger has less while the pack is warm */
++		val->intval = READ_ONCE(sm->float_uv);
++		return 0;
+ 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
+ 		val->intval = sm5714_float_rated_uv(sm);
+ 		return 0;
+@@ -1333,6 +1425,7 @@ static int sm5714_usb_get_property(struct power_supply *psy,
+ 
+ static enum power_supply_property sm5714_bat_props[] = {
+ 	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_HEALTH,
+ 	POWER_SUPPLY_PROP_PRESENT,
+ 	POWER_SUPPLY_PROP_TECHNOLOGY,
+ 	POWER_SUPPLY_PROP_CAPACITY,
+@@ -1400,6 +1493,7 @@ static void sm5714_poll_work(struct work_struct *work)
+ 	int usb_type = sm5714_get_usb_type(sm);
+ 	int capacity = sm->last_capacity;
+ 	enum sm5714_charge_thermal_state old_thermal_state;
++	bool old_warm, old_hold;
+ 	unsigned int delay = SM5714_POLL_INTERVAL_MS;
+ 	int temp;
+ 	int cntl1;
+@@ -1410,13 +1504,24 @@ static void sm5714_poll_work(struct work_struct *work)
+ 		capacity = sm->last_capacity;
+ 
+ 	old_thermal_state = sm->thermal_state;
++	old_warm = sm->warm;
++	old_hold = sm->warm_hold;
+ 	temp = online > 0 ? sm5714_refresh_thermal(sm) : 0;
+-	if (online > 0 && sm->thermal_state != old_thermal_state) {
++	if (online > 0 && (sm->thermal_state != old_thermal_state ||
++			   sm->warm != old_warm || sm->warm_hold != old_hold)) {
+ 		if (temp != INT_MIN)
+-			dev_info(sm->dev, "charging thermal state %d -> %d at %d.%d C\n",
++			dev_info(sm->dev, "charging thermal state %d -> %d%s at %d.%d C\n",
+ 				 old_thermal_state, sm->thermal_state,
++				 sm->warm_hold ? ", paused (warm)" :
++				 sm->warm ? ", lower voltage (warm)" : "",
+ 				 temp / 10, abs(temp % 10));
+-		sm5714_configure_charging(sm);
++		/*
++		 * Not behind the direct charger: this would close Q4.  It asks
++		 * sm5714_battery_charge_allowed() every second and hands back
++		 * through sm5714_battery_set_direct_charge().
++		 */
++		if (!READ_ONCE(sm->direct_charging))
++			sm5714_configure_charging(sm);
+ 		status = sm5714_get_status(sm);
+ 	}
+ 
+@@ -1443,7 +1548,7 @@ static void sm5714_poll_work(struct work_struct *work)
+ 	 * when the charging path is already enabled, nor the charge limit.
+ 	 */
+ 	if (online > 0 && !READ_ONCE(sm->direct_charging) &&
+-	    !READ_ONCE(sm->limit_hold) &&
++	    !READ_ONCE(sm->limit_hold) && !READ_ONCE(sm->warm_hold) &&
+ 	    status == POWER_SUPPLY_STATUS_NOT_CHARGING &&
+ 	    sm->thermal_state != SM5714_THERMAL_STOP) {
+ 		cntl1 = i2c_smbus_read_byte_data(sm->chg, SM5714_CHG_REG_CNTL1);
+@@ -1584,6 +1689,11 @@ static int sm5714_probe(struct i2c_client *client)
+ 				     client->addr);
+ 	dev_info(dev, "SM5714 charger device id 0x%02x\n", ret);
+ 
++	/* Below the lowest setting: left behind by a warm pack before a restart. */
++	if (sm5714_get_float_uv(sm, &sm->float_uv) ||
++	    sm->float_uv < SM5714_FLOAT_MIN_UV)
++		sm->float_uv = SM5714_FLOAT_BOOT_UV;
++
+ 	sm->fg = devm_i2c_new_dummy_device(dev, client->adapter,
+ 					   SM5714_FG_I2C_ADDR);
+ 	if (IS_ERR(sm->fg))

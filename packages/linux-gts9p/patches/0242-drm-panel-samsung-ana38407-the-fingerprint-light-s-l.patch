@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH 242/242] drm/panel: samsung-ana38407: the fingerprint light's
+ level as a parameter
+
+The stock system lights the reader of the Tab S9+ at platform level 385. In
+the table of its panel, the AMSA24VU05, that is WRDISBV 1975 and 634 cd/m2.
+This driver sends 1623, the value the table of the Ultra's panel has for 385;
+on the AMSA24VU05 it gives 557 cd/m2, 12 % less light on the finger.
+
+Whether the reader recognises a finger better with the stock system's level,
+and whether prints enrolled at the old one still match, is not known. Make it
+a parameter, fod_level, to try both on the same kernel. The darkening of the
+picture follows. The default stays.
+---
+ .../gpu/drm/panel/panel-samsung-ana38407.c    | 37 +++++++++++++++----
+ 1 file changed, 30 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index 8dae4ee311e7a02bd878b7105811aa5f6151049c..93e662f208dcb3b41b96af985e295b472d81c546 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -447,8 +447,25 @@ static int ana38407_write_wrctrld_locked(struct ana38407 *ctx, u8 value)
+ 	return dsi_ctx.accum_err;
+ }
+ 
++/*
++ * The stock system lights the reader of the AMSA24VU05 at platform level 385,
++ * which is WRDISBV 1975 and 634 cd/m2 there.  This driver has always sent the
++ * level of the AMSA46AS02, 557 cd/m2 on this panel.  Whether the reader works
++ * better with more light has to be tried.
++ */
++static unsigned int fod_level = ANA38407_FOD_BRIGHTNESS;
++module_param(fod_level, uint, 0644);
++MODULE_PARM_DESC(fod_level, "Fingerprint mode: brightness register, 1623 to 2047 (default: 1623; the stock system has 1975 on the AMSA24VU05)");
++
++static u16 ana38407_fod_level(void)
++{
++	return clamp_t(unsigned int, READ_ONCE(fod_level),
++		       ANA38407_FOD_BRIGHTNESS, ANA38407_MAX_BRIGHTNESS);
++}
++
+ static int ana38407_write_fod_locked(struct ana38407 *ctx, bool enable)
+ {
++	u16 level = ana38407_fod_level();
+ 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+ 	unsigned long mode_flags = ctx->dsi->mode_flags;
+ 	u8 brightness_hi = ctx->user_brightness >> 8;
+@@ -459,9 +476,8 @@ static int ana38407_write_fod_locked(struct ana38407 *ctx, bool enable)
+ 	if (enable) {
+ 		/* Revision-D optical FOD + FlatZ sequence from Samsung's panel data. */
+ 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0xe0);
+-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51,
+-					     ANA38407_FOD_BRIGHTNESS >> 8,
+-					     ANA38407_FOD_BRIGHTNESS & 0xff);
++		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x51,
++						 level >> 8, level & 0xff);
+ 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x0a, 0xe0);
+ 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe0, 0x3c, 0xfd, 0xff,
+ 					     0x15, 0x00, 0x00, 0x66, 0xcc,
+@@ -1593,6 +1609,13 @@ static u8 ana38407_fod_dim_alpha(struct ana38407 *ctx, u16 level)
+ 	i = level >> 3;
+ 	f = level & 7;
+ 	pass = (table[i] * (8 - f) + table[i + 1] * f + 4) / 8;
++	/*
++	 * The tables are for ANA38407_FOD_BRIGHTNESS.  Up to level 2047 the
++	 * luminance grows by 17 % (HBM_CANDELA_MAP of the AMSA24VU05), which
++	 * a gamma of 2.28 makes up for with 6.5 % less of the value.
++	 */
++	f = ana38407_fod_level() - ANA38407_FOD_BRIGHTNESS;
++	pass = DIV_ROUND_CLOSEST(pass * (424000 - 65 * f), 424000);
+ 	alpha = (255 - pass) * min(READ_ONCE(fod_dim_gain), 1000u) / 100;
+ 
+ 	return min(alpha, 255u);
+@@ -1667,6 +1690,7 @@ static unsigned int ana38407_fod_te_us(struct ana38407 *ctx)
+ static int ana38407_fod_sync_send(struct drm_panel *panel,
+ 				  struct drm_panel_dim_req *req)
+ {
++	u16 level = ana38407_fod_level();
+ 	struct ana38407 *ctx = to_ana38407(panel);
+ 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+ 	bool enable = *(bool *)req->data;
+@@ -1696,9 +1720,8 @@ static int ana38407_fod_sync_send(struct drm_panel *panel,
+ 
+ 	if (enable) {
+ 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0xe0);
+-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51,
+-					     ANA38407_FOD_BRIGHTNESS >> 8,
+-					     ANA38407_FOD_BRIGHTNESS & 0xff);
++		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x51,
++						 level >> 8, level & 0xff);
+ 	} else {
+ 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, ANA38407_WRCTRLD_STEP);
+ 		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x51,
+@@ -2076,7 +2099,7 @@ static ssize_t fod_brightness_show(struct device *dev,
+ 				   struct device_attribute *attr, char *buf)
+ {
+ 	/* Raw WRDISBV programmed by fod_mode, not the desktop's saved value. */
+-	return sysfs_emit(buf, "%u\n", ANA38407_FOD_BRIGHTNESS);
++	return sysfs_emit(buf, "%u\n", ana38407_fod_level());
+ }
+ 
+ static ssize_t cell_id_show(struct device *dev,

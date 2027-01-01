@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH 241/242] drm/panel: samsung-ana38407: ACL and ELVSS
+ temperature, to measure them
+
+Samsung's driver sends two power settings with every brightness level that
+this one leaves out: ACL, which limits the current of a bright picture, on
+at 8 % in normal use, and the temperature from which the panel sets its
+cathode voltage (ELVSS). What the panel does without them, and what they
+save, is not known.
+
+Add both as module parameters, acl and elvss_temp, with the sequences of
+Samsung's published panel data (ACL and ELVSS_TEMP_COMPENSATION in
+GTS9P_ANA38407_AMSA24VU05.dat). By default neither is written, as before.
+They go out with the next brightness change after the parameter was set,
+once. Setting a parameter back does not undo it: the panel has its own
+values again after the display was off and on. Values out of range are
+ignored.
+
+ACL makes a bright picture darker by up to the given share. Samsung turns
+it off while the fingerprint reader is lit; this does not, so it is not
+for everyday use. A wrong temperature may shift dark colours. Only
+compiled so far.
+---
+ .../gpu/drm/panel/panel-samsung-ana38407.c    | 68 ++++++++++++++++++-
+ 1 file changed, 67 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index d9f2c0882615e2840414728bc9c31fd8b1e12d93..8dae4ee311e7a02bd878b7105811aa5f6151049c 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -265,6 +265,9 @@ struct ana38407 {
+ 	/* the same for the fingerprint mode: "fod_correction" */
+ 	struct ana38407_corr fod_corr;
+ 	u16 fod_corr_serial;
++	/* acl and elvss_temp as last sent since the panel was switched on */
++	int acl_sent;
++	int elvss_temp_sent;
+ 	u8 id[3];
+ 	char cell_id[23];
+ };
+@@ -373,6 +376,62 @@ static int ana38407_write_brightness_locked(struct ana38407 *ctx, u16 brightness
+ 	return ret;
+ }
+ 
++/*
++ * Two parts of Samsung's BRIGHTNESS_SETTING that this driver leaves out, for
++ * measuring what they save.  Neither is written by default: the panel then has
++ * its own values.  A new value goes out with the next brightness change; a
++ * panel that got one keeps the registers until it was switched off and on.
++ *
++ * acl: limit the current of a bright picture ("ACL").  Samsung has 1 in normal
++ * use, and 0 while the fingerprint reader is lit, which is not done here.
++ * elvss_temp: the temperature from which the panel sets the voltage of its
++ * cathode ("ELVSS_TEMP_COMPENSATION").  Samsung starts with 20 and follows a
++ * sensor.
++ */
++#define ANA38407_NOT_SENT	1000
++
++static int acl = -1;
++module_param(acl, int, 0644);
++MODULE_PARM_DESC(acl, "Current limit: 0 off, 1 8 %, 2 15 %, 3 20 % (default: -1, not written; under test)");
++
++static int elvss_temp = ANA38407_NOT_SENT;
++module_param(elvss_temp, int, 0644);
++MODULE_PARM_DESC(elvss_temp, "Panel temperature for ELVSS in degrees C, -20 to 60 (default: 1000, not written; under test)");
++
++static int ana38407_write_extras_locked(struct ana38407 *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	unsigned long mode_flags = ctx->dsi->mode_flags;
++	int limit = READ_ONCE(acl), temp = READ_ONCE(elvss_temp);
++
++	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++	if (limit >= 0 && limit <= 3 && limit != ctx->acl_sent) {
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x55, limit);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x5f, 0xc9);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc9, 0x00, 0x05);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x51, 0xc9);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc9, 0x40, 0xff, 0x26);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x62, 0xc9);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc9, 0x4a, 0x90);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++		ctx->acl_sent = limit;
++	}
++	if (temp >= -20 && temp <= 60 && temp != ctx->elvss_temp_sent) {
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0xc1,
++						 temp > 0 ? temp : BIT(7) | -temp);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x03);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc0, 0x0f, 0x00, 0x00,
++					     0x00, 0x06, 0xb1, 0x81);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++		ctx->elvss_temp_sent = temp;
++	}
++	ctx->dsi->mode_flags = mode_flags;
++
++	return dsi_ctx.accum_err;
++}
++
+ /* The level keeps its value: only how the next change of it is made. */
+ static int ana38407_write_wrctrld_locked(struct ana38407 *ctx, u8 value)
+ {
+@@ -1070,6 +1129,8 @@ static int ana38407_unprepare(struct drm_panel *panel)
+ 	ctx->prepared = false;
+ 	ctx->boot_on = false;
+ 	ctx->ns = false;	/* the DDIC starts again in its 120 Hz drive */
++	ctx->acl_sent = -1;
++	ctx->elvss_temp_sent = ANA38407_NOT_SENT;
+ 	ana38407_power_off(ctx);
+ 
+ out_unlock:
+@@ -1431,9 +1492,12 @@ static int ana38407_bl_update(struct backlight_device *bl)
+ 		  ana38407_idle_level(ctx, ctx->user_brightness) !=
+ 		  ana38407_idle_level(ctx, brightness);
+ 	ctx->user_brightness = brightness;
+-	if (ctx->prepared && !ctx->fod_mode)
++	if (ctx->prepared && !ctx->fod_mode) {
++		/* only for measuring: the level counts, whatever these return */
++		ana38407_write_extras_locked(ctx);
+ 		ret = ana38407_write_brightness_locked(ctx,
+ 				ana38407_drive_level(ctx, brightness));
++	}
+ 	mutex_unlock(&ctx->lock);
+ 	if (changed)
+ 		drm_panel_idle_correction_changed(&ctx->panel);
+@@ -2312,6 +2376,8 @@ static int ana38407_probe(struct mipi_dsi_device *dsi)
+ 
+ 	ctx->dsi = dsi;
+ 	mipi_dsi_set_drvdata(dsi, ctx);
++	ctx->acl_sent = -1;
++	ctx->elvss_temp_sent = ANA38407_NOT_SENT;
+ 	mutex_init(&ctx->lock);
+ 	mutex_init(&ctx->fod_lock);
+ 	ana38407_parse_fod_rect(ctx);

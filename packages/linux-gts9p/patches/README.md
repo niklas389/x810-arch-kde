@@ -1,10 +1,10 @@
 # Kernel patch series for the SM-X810
 
-239 patches on mainline Linux **v7.4** (commit
+242 patches on mainline Linux **v7.4** (commit
 `87b69755cfd30f028f8f8822a7f1ea88036f7d88`). `series` lists them in order, by
 topic. `tools/build-kernel-series.sh` applies them with `git am`, exact matches
 only, checks that the result is tree
-`95bc17de87e3315556a0480705c2e6ad69de19a3`, and builds it with `../config`.
+`19aaad23fbb37487223948343b7a9ec5bb86c998`, and builds it with `../config`.
 
 Each patch explains itself in its message. This page is the overview: where the
 patches come from, what they are for and which switches they add. What has been
@@ -29,7 +29,7 @@ seen on the tablet is in [docs/STATUS.md](../../../docs/STATUS.md) and
 | 14. Storage and encryption | 0181–0183 | Ours |
 | 15. Battery, pen, watchdog | 0184–0187 | Ours |
 | 16. Device tree | 0188–0193 | Ours |
-| 17. Power | 0194–0239 | Ours; 0231 from linux-scsi, 0232 from linux-arm-msm, 0195 from [ROCKNIX](https://github.com/ROCKNIX/distribution), 0199 from the linux-phy list, 0213 to 0215 from linux-next |
+| 17. Power | 0194–0242 | Ours; 0231 from linux-scsi, 0232 from linux-arm-msm, 0195 from [ROCKNIX](https://github.com/ROCKNIX/distribution), 0199 from the linux-phy list, 0213 to 0215 from linux-next |
 
 The series was put in this order on 2026-12-31. Logs and documents written before
 that use the old numbers: see [the table at the end](#old-numbers).
@@ -160,6 +160,9 @@ source for the SM8550.
 | 0231–0237 | Storage can let its power domains go while awake, with the link off only. 0231 and 0232 are fixes, 0235 prepares; the rest is off by default |
 | 0238 | The change to the 60 Hz drive only from a brightness up, where it does not show |
 | 0239 | Fingerprint mode: a colour table from user space (`fod_correction`) keeps the picture around the reader as it was. Without one nothing changes |
+| 0240 | A warm battery (from 42 °C) is charged to 4.15 V only, a cool one (up to 15 °C) with 2.35 A at most and without the direct charger, as the stock system does |
+| 0241 | Two of the stock system's panel settings, to measure what they save: `acl` and `elvss_temp`; off by default |
+| 0242 | How bright the fingerprint reader is lit, as a parameter: the stock system uses more light on this panel |
 
 ## Switches
 
@@ -188,6 +191,8 @@ kernel's default is used.
 | `panel_samsung_ana38407.take_over` | Y | | Keep a panel that is already on |
 | `panel_samsung_ana38407.min_brightness` | 12 | | Lowest brightness |
 | `panel_samsung_ana38407.idle_min_brightness` | 170 | `gts9p-device`, by the owner's choice | 0238: lowest brightness for `msm.idle_refresh_ms`; 0 at any |
+| `panel_samsung_ana38407.fod_level` | 1623 | | 0242: brightness register for the fingerprint light; the stock system has 1975 |
+| `panel_samsung_ana38407.acl`, `panel_samsung_ana38407.elvss_temp` | not sent | | 0241, for measuring: current limit for bright pictures (stock: 1), panel temperature in °C. Undone by display off and on |
 | `pcie_qcom.d3cold_in_suspend` | N | `gts9p-device`, if Wi-Fi is to be off in sleep | 0167 |
 | `ath11k.ps_timeout_ms` | firmware's | `gts9p-device`: 500 | How long Wi-Fi stays awake after traffic |
 | `stm_fts1ba90a.display_lowpower` | N | `gts9p-device`: Y | Touchscreen saves power while the display is off |
