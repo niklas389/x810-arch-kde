@@ -66,6 +66,8 @@ installation has the same packages.
   2027-01-01. Below about level 150 each change shows a very slight flicker.
 - **Standby drain** is at most about a quarter of a percent per hour since two supplies go
   off in sleep (-58); before it was 0.85. The exact figure of a whole night is missing.
+- **Charging a warm battery** (from 42 °C) goes to 4.38 V, where the stock system stops at 4.15 V;
+  a cool one (10 to 15 °C) gets more current than there. Corrected in -69, not on the tablet yet.
 - **S Pen** sometimes goes dead in a window until it is lifted away from the screen, or keeps
   hold of what it let go of. Most likely KWin's bugs 522419 and 526831; the fix is left to KDE.
 - **Automatic brightness** (Plasma's) swung in dim light: the light on the sensor jumps, and
