@@ -48,7 +48,7 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
 - [x] The fingerprint reader's real place (0245, `gts9p-fingerprint` -9, `galaxy-companion-gts9p` -31).
 - [ ] Count the first tries at the lock screen again after some days (7 of 8 on the first evening).
 - [ ] GPU: the power controller's answer to a clock vote comes about 1 ms after the driver's patience
-      ends (`HFI_H2F_MSG_GX_BW_PERF_VOTE`), in 5 of 25 starts since 2026-12-30. No effect seen.
+      ends (`HFI_H2F_MSG_GX_BW_PERF_VOTE`), in 5 of 11 starts since -58, in none of 14 before. No effect seen.
 - [ ] `linux-gts9p` -73 on the tablet, one fast charge from below 80 to 90 %: no line every second in the
       kernel log (0246), and the chip stays near 50 °C to the end (0247; before, 82.5 °C).
 - [ ] `gts9p-mtp.service` starts again every minute while no computer is connected: needless wakeups.
