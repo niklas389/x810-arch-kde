@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/panel: samsung-ana38407: the 60 Hz drive only from a
+ brightness up
+
+With the colours corrected, a change between the 120 and the 60 Hz drive
+still shows as a very slight flicker at a low brightness. It does so at any
+moment of a frame and with the command ahead of its frame (seen blind at
+levels 40 to 145), so the driver cannot hide it; at 170 and 350 nothing was
+seen. Phones limit their adaptive refresh in the same way.
+
+So let the panel say no: below idle_min_brightness (default 170) the
+display driver does not enter the lower refresh, and a tenth below it
+leaves. When the brightness crosses the limit the panel tells the display
+driver, which makes a frame of its own if the picture is still; without
+that a still picture would stay in the drive it was in.
+
+idle_min_brightness=0 allows it at any brightness. It counts for the change
+the driver makes by itself (msm.idle_refresh_ms), not for a 60 Hz mode set
+by user space.
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c      | 13 +++++++---
+ .../gpu/drm/panel/panel-samsung-ana38407.c    | 24 ++++++++++++++++---
+ include/drm/drm_panel.h                       |  3 ++-
+ 3 files changed, 33 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index d919117e6bfc0a2ac57202ccf22ce24770099179..82a7c0f7973814b108eff9a3394ddf1b6c37760b 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1401,7 +1401,10 @@ static void dpu_crtc_idle_refresh_begin(struct drm_crtc *crtc)
+ 	if (dpu_crtc->idle_refresh) {
+ 		/* the fingerprint mode has a brightness and a timing of its own */
+ 		if (!ms || cstate->dim_alpha || cstate->panel_switch_mode ||
+-		    (!cstate->idle_refresh_req && dpu_crtc->fast_commits >= run))
++		    (!cstate->idle_refresh_req && dpu_crtc->fast_commits >= run) ||
++		    /* the panel does not want it any more, as at a low brightness */
++		    !drm_panel_idle_mode(panel, &crtc->state->adjusted_mode,
++					 &dpu_crtc->idle_refresh_mode))
+ 			dpu_crtc->idle_refresh_next = DPU_IDLE_REFRESH_LEAVE;
+ 	} else if (cstate->idle_refresh_req && ms && crtc->state->active &&
+ 		   !cstate->dim_alpha && !cstate->panel_switch_mode &&
+@@ -2390,7 +2393,10 @@ static int dpu_crtc_panel_dim_sync(struct drm_panel *panel, void *host,
+ 	return ret;
+ }
+ 
+-/* the brightness changed: a frame with the correction for it */
++/*
++ * The brightness changed: a frame with the correction for it, or the other
++ * refresh if the panel allows it from here on, or no longer.
++ */
+ static void dpu_crtc_panel_idle_correction_changed(struct drm_panel *panel,
+ 						   void *host)
+ {
+@@ -2398,7 +2404,8 @@ static void dpu_crtc_panel_idle_correction_changed(struct drm_panel *panel,
+ 	struct drm_crtc *crtc;
+ 
+ 	drm_for_each_crtc(crtc, dev)
+-		if (READ_ONCE(to_dpu_crtc(crtc)->idle_refresh))
++		if (READ_ONCE(to_dpu_crtc(crtc)->idle_refresh) ||
++		    READ_ONCE(idle_refresh_ms))
+ 			mod_delayed_work(system_dfl_wq,
+ 					 &to_dpu_crtc(crtc)->idle_refresh_work, 0);
+ }
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index ff8a305110a0f1d85385ece13081375599ece913..2bc0d17f47f6fcd84e8770da07002effffe24c7f 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -1227,10 +1227,25 @@ static int ana38407_switch_mode(struct drm_panel *panel,
+ 	return ret;
+ }
+ 
++static unsigned int idle_min_brightness = 170;
++module_param(idle_min_brightness, uint, 0644);
++MODULE_PARM_DESC(idle_min_brightness,
++		 "Lowest brightness at which the display driver may go to the 60 Hz drive by itself; it ends a tenth below (default: 170, 0: at any)");
++
++/* a tenth between the two limits, or a level near one would go back and forth */
++static bool ana38407_idle_level(const struct ana38407 *ctx, u16 level)
++{
++	unsigned int min = READ_ONCE(idle_min_brightness);
++
++	return level >= (READ_ONCE(ctx->ns) ? min - min / 10 : min);
++}
++
+ /*
+  * drm_panel_funcs.idle_mode: the 60 Hz drive.  The lower rates only repeat
+  * frames of a drive (see ana38407_refresh) and save nothing on top.  The
+- * fingerprint mode has its own timing and is not disturbed.
++ * fingerprint mode has its own timing and is not disturbed.  At a low
++ * brightness each change between the drives shows as a faint flicker, also
++ * with the right colours and at any moment within a frame.
+  */
+ static bool ana38407_idle_mode(struct drm_panel *panel,
+ 			       const struct drm_display_mode *mode,
+@@ -1239,7 +1254,8 @@ static bool ana38407_idle_mode(struct drm_panel *panel,
+ 	struct ana38407 *ctx = to_ana38407(panel);
+ 
+ 	if (!ctx->desc->phs_rates || drm_mode_vrefresh(mode) != 120 ||
+-	    READ_ONCE(ctx->fod_mode) || READ_ONCE(ctx->fod_circle))
++	    READ_ONCE(ctx->fod_mode) || READ_ONCE(ctx->fod_circle) ||
++	    !ana38407_idle_level(ctx, READ_ONCE(ctx->user_brightness)))
+ 		return false;
+ 
+ 	drm_mode_init(idle_mode, mode);
+@@ -1352,7 +1368,9 @@ static int ana38407_bl_update(struct backlight_device *bl)
+ 					 ANA38407_MAX_BRIGHTNESS));
+ 
+ 	mutex_lock(&ctx->lock);
+-	changed = ctx->ns && ctx->corr.levels && ctx->user_brightness != brightness;
++	changed = (ctx->ns && ctx->corr.levels && ctx->user_brightness != brightness) ||
++		  ana38407_idle_level(ctx, ctx->user_brightness) !=
++		  ana38407_idle_level(ctx, brightness);
+ 	ctx->user_brightness = brightness;
+ 	if (ctx->prepared && !ctx->fod_mode)
+ 		ret = ana38407_write_brightness_locked(ctx,
+diff --git a/include/drm/drm_panel.h b/include/drm/drm_panel.h
+index 97261abace94a3e884cf3416abc33f4b515e4385..d576ed3eaed780727ccb8f0fc2f1fb1ec398d944 100644
+--- a/include/drm/drm_panel.h
++++ b/include/drm/drm_panel.h
+@@ -132,7 +132,8 @@ struct drm_panel_host_funcs {
+ 	/**
+ 	 * @idle_correction_changed:
+ 	 *
+-	 * &drm_panel_funcs.idle_correction would give another one now.
++	 * &drm_panel_funcs.idle_correction would give another one now, or
++	 * &drm_panel_funcs.idle_mode another answer.
+ 	 * Optional.  Must not wait for anything.
+ 	 */
+ 	void (*idle_correction_changed)(struct drm_panel *panel, void *host);

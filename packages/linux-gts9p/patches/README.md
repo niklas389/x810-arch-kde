@@ -1,10 +1,10 @@
 # Kernel patch series for the SM-X810
 
-237 patches on mainline Linux **v7.4** (commit
+238 patches on mainline Linux **v7.4** (commit
 `87b69755cfd30f028f8f8822a7f1ea88036f7d88`). `series` lists them in order, by
 topic. `tools/build-kernel-series.sh` applies them with `git am`, exact matches
 only, checks that the result is tree
-`506646137abc747ffe615432a43a5d21ab948e5f`, and builds it with `../config`.
+`2923253076a7be826552067e13dc19b060328b57`, and builds it with `../config`.
 
 Each patch explains itself in its message. This page is the overview: where the
 patches come from, what they are for and which switches they add. What has been
@@ -29,7 +29,7 @@ seen on the tablet is in [docs/STATUS.md](../../../docs/STATUS.md) and
 | 14. Storage and encryption | 0181–0183 | Ours |
 | 15. Battery, pen, watchdog | 0184–0187 | Ours |
 | 16. Device tree | 0188–0193 | Ours |
-| 17. Power | 0194–0237 | Ours; 0231 from linux-scsi, 0232 from linux-arm-msm, 0195 from [ROCKNIX](https://github.com/ROCKNIX/distribution), 0199 from the linux-phy list, 0213 to 0215 from linux-next |
+| 17. Power | 0194–0238 | Ours; 0231 from linux-scsi, 0232 from linux-arm-msm, 0195 from [ROCKNIX](https://github.com/ROCKNIX/distribution), 0199 from the linux-phy list, 0213 to 0215 from linux-next |
 
 The series was put in this order on 2026-12-31. Logs and documents written before
 that use the old numbers: see [the table at the end](#old-numbers).
@@ -158,6 +158,7 @@ source for the SM8550.
 | 0228 | Bluetooth: the votes for the serial clock go with the power, or the port stays up after Bluetooth was off and on |
 | 0229, 0230 | The change to the 60 Hz drive goes with a frame, and a table measured on the device corrects that drive's colours |
 | 0231–0237 | Storage can let its power domains go while awake, with the link off only. 0231 and 0232 are fixes, 0235 prepares; the rest is off by default |
+| 0238 | The change to the 60 Hz drive only from a brightness up, where it does not show |
 
 ## Switches
 
@@ -185,6 +186,7 @@ kernel's default is used.
 | `panel_samsung_ana38407.fod_dim` | N | `gts9p-device`: Y | Darkening for the fingerprint mode |
 | `panel_samsung_ana38407.take_over` | Y | | Keep a panel that is already on |
 | `panel_samsung_ana38407.min_brightness` | 12 | | Lowest brightness |
+| `panel_samsung_ana38407.idle_min_brightness` | 170 | `gts9p-device`, by the owner's choice | 0238: lowest brightness for `msm.idle_refresh_ms`; 0 at any |
 | `pcie_qcom.d3cold_in_suspend` | N | `gts9p-device`, if Wi-Fi is to be off in sleep | 0167 |
 | `ath11k.ps_timeout_ms` | firmware's | `gts9p-device`: 500 | How long Wi-Fi stays awake after traffic |
 | `stm_fts1ba90a.display_lowpower` | N | `gts9p-device`: Y | Touchscreen saves power while the display is off |

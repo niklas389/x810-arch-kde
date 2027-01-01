@@ -1,0 +1,8 @@
+[Unit]
+Description=60 Hz for still pictures, as chosen in Galaxy Companion
+ConditionPathExists=/var/lib/gts9p-display/idle-correction.bin
+ConditionPathExists=/sys/module/panel_samsung_ana38407/parameters/idle_min_brightness
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gts9p-still-rate apply

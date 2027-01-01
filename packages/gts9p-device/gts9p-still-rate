@@ -1,0 +1,51 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# When the screen goes to the panel's 60 Hz drive by itself on a still
+# picture (linux-gts9p -67 on: msm.idle_refresh_ms, patches 0229, 0230, 0238).
+#
+#   gts9p-still-rate apply                 at the start: the saved choice
+#   gts9p-still-rate set all|bright|off    Galaxy Companion, through pkexec
+#
+#   all     at every brightness: a faint flicker at each change when it is dark
+#   bright  only from a brightness up where no change shows (the default)
+#   off     always 120 Hz
+#
+# That drive shows other colours.  The table that corrects them was measured
+# on the tablet and stays there; without it nothing is switched on.
+set -u
+dir=/var/lib/gts9p-display
+table=$dir/idle-correction.bin choice=$dir/still-rate
+msm=/sys/module/msm/parameters/idle_refresh_ms
+limit=/sys/module/panel_samsung_ana38407/parameters/idle_min_brightness
+size=4008 wait_ms=3000 bright=170
+
+fail() { echo "$1" >&2; exit 1; }
+
+read_choice() {
+  local saved=
+  [ -r "$choice" ] && read -r saved < "$choice"
+  case $saved in all|bright|off) echo "$saved" ;; *) echo bright ;; esac
+}
+
+apply() {
+  local wanted=$1 node ms=$wait_ms min=$bright
+  [ -w "$msm" ] && [ -w "$limit" ] || fail "this kernel cannot change the refresh rate by itself"
+  for node in /sys/class/backlight/*/idle_correction; do [ -e "$node" ] && break; done
+  [ -e "$node" ] || fail "the panel takes no colour table"
+  [ "$(stat -c %s "$table" 2>/dev/null)" = $size ] || fail "no colour table for the 60 Hz drive"
+  case $wanted in all) min=0 ;; off) ms=0 ;; esac
+  echo "$min" > "$limit" && echo "$ms" > "$msm" || fail "the kernel refused the change"
+  # Last, in one write: it also makes the kernel look again at a still picture.
+  dd if="$table" of="$node" bs=$size count=1 conv=notrunc status=none && return
+  echo 0 > "$msm"
+  fail "the kernel refused the colour table"
+}
+
+case ${1-}:${2-}:$# in
+  apply::1) apply "$(read_choice)" ;;
+  set:all:2|set:bright:2|set:off:2)
+    apply "$2"
+    temporary=$(mktemp "$dir/.still-rate.XXXXXX") && echo "$2" > "$temporary" &&
+      chmod 644 "$temporary" && mv "$temporary" "$choice" || fail "the choice could not be saved" ;;
+  *) fail "usage: gts9p-still-rate apply | set all|bright|off" ;;
+esac

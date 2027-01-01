@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- SPDX-License-Identifier: MIT -->
+<policyconfig>
+
+  <vendor>x810-arch-kde</vendor>
+  <vendor_url>https://github.com/niklas389/x810-arch-kde</vendor_url>
+
+  <!-- One of three words, for the screen only: whoever sits at the tablet
+       may choose, as with the brightness. -->
+  <action id="io.github.niklas389.x810-arch-kde.still-rate">
+    <description>Choose when the screen slows down to 60 Hz</description>
+    <message>Authentication is required to change the screen's refresh rate</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/gts9p-still-rate</annotate>
+  </action>
+
+</policyconfig>
