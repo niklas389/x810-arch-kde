@@ -1,0 +1,488 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/panel: samsung-ana38407: correct the colours in the
+ fingerprint mode
+
+The fingerprint mode raises the whole panel, and the picture is darkened by
+as much in the same frame. But black laid over it takes the same share of
+red, green and blue, while the panel's gamma tables for that brightness
+differ in every colour and are not a plain power of the value. The picture
+around the reader changes its colours a little while a finger is read.
+
+Do as for the 60 Hz drive: take a table of what to add from user space
+("fod_correction", the same layout as "idle_correction", for the picture
+before it is darkened) and put it into the gamma table of the display
+controller in the frame of the darkening (drm_panel_funcs.dim_correction).
+Values above the darkened white belong to the light over the reader and its
+edge; the correction runs out towards full white, which stays.
+
+The output is dithered in this mode anyway, so the table works on all 10
+bits. Without a table nothing changes.
+---
+ drivers/gpu/drm/drm_panel.c                   |  18 ++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c      |  39 +++-
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h      |   2 +
+ .../gpu/drm/panel/panel-samsung-ana38407.c    | 209 +++++++++++++-----
+ include/drm/drm_panel.h                       |  13 ++
+ 5 files changed, 218 insertions(+), 63 deletions(-)
+
+diff --git a/drivers/gpu/drm/drm_panel.c b/drivers/gpu/drm/drm_panel.c
+index 6cd98aa5b65bf23a098766516665ce571158ef33..ab7513493a34cbc68218e69c596e77fc5c932ad5 100644
+--- a/drivers/gpu/drm/drm_panel.c
++++ b/drivers/gpu/drm/drm_panel.c
+@@ -976,6 +976,24 @@ void drm_panel_idle_correction_changed(struct drm_panel *panel)
+ }
+ EXPORT_SYMBOL(drm_panel_idle_correction_changed);
+ 
++/**
++ * drm_panel_dim_correction - make a darkened picture keep its colours
++ * @panel: DRM panel
++ * @alpha: how much it is darkened, as in &struct drm_panel_dim_req
++ * @lut: gamma table to change, or NULL to ask for the return value only
++ * @size: its number of entries
++ *
++ * Return: a number that stands for the correction, 0 if there is none.
++ */
++u32 drm_panel_dim_correction(struct drm_panel *panel, u8 alpha,
++			     struct drm_color_lut *lut, unsigned int size)
++{
++	if (!panel || !panel->funcs || !panel->funcs->dim_correction)
++		return 0;
++	return panel->funcs->dim_correction(panel, alpha, lut, size);
++}
++EXPORT_SYMBOL(drm_panel_dim_correction);
++
+ /**
+  * drm_panel_frame_sent - tell a panel that a frame to it has been started
+  * @panel: DRM panel
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 82a7c0f7973814b108eff9a3394ddf1b6c37760b..b80fbf2667908cdd227067976d4c14b3ba895a94 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1027,14 +1027,19 @@ static u32 _dpu_crtc_gc_value(u16 v, bool steps)
+  * and 1020 is the same white in 8, so a grey would get up to 3/4 of a step
+  * brighter.  So correct the 8 bits that the panel gets otherwise, and leave
+  * only the correction's own fraction in the other two.
++ *
++ * A picture darkened for the fingerprint reader is dithered in any case and
++ * needs all 10 bits: it has only some of the 256 steps left.
+  */
+ static struct dpu_hw_gc_lut *_dpu_crtc_get_gc_lut(struct dpu_crtc *dpu_crtc,
+ 						  struct drm_crtc_state *state)
+ {
+ 	struct drm_color_lut *lut, *tmp = NULL;
+ 	struct dpu_hw_gc_lut *gc_lut;
++	u8 alpha = dpu_crtc->correction_alpha;
+ 	int i;
+ 	u32 val_even, val_odd;
++	bool steps;
+ 
+ 	if (!state->gamma_lut && !dpu_crtc->idle_correction)
+ 		return NULL;
+@@ -1055,26 +1060,29 @@ static struct dpu_hw_gc_lut *_dpu_crtc_get_gc_lut(struct dpu_crtc *dpu_crtc,
+ 			u32 g = lut ? drm_color_lut_extract(lut[i].green, 10) : i;
+ 			u32 b = lut ? drm_color_lut_extract(lut[i].blue, 10) : i;
+ 
+-			tmp[i].red = (r >> 2) * 257;
+-			tmp[i].green = (g >> 2) * 257;
+-			tmp[i].blue = (b >> 2) * 257;
++			tmp[i].red = alpha ? r * 65535 / 1023 : (r >> 2) * 257;
++			tmp[i].green = alpha ? g * 65535 / 1023 : (g >> 2) * 257;
++			tmp[i].blue = alpha ? b * 65535 / 1023 : (b >> 2) * 257;
+ 		}
+-		dpu_crtc->idle_correction =
++		dpu_crtc->idle_correction = alpha ?
++			drm_panel_dim_correction(dpu_crtc_panel(state), alpha,
++						 tmp, DPU_GAMMA_LUT_SIZE) :
+ 			drm_panel_idle_correction(dpu_crtc_panel(state), tmp,
+ 						  DPU_GAMMA_LUT_SIZE);
+ 		lut = tmp;
+ 	}
++	steps = tmp && !alpha;
+ 
+ 	/* Pack 1024 10-bit entries in 512 32-bit registers */
+ 	for (i = 0; i < PGC_TBL_LEN; i++) {
+-		val_even = _dpu_crtc_gc_value(lut[i * 2].green, tmp);
+-		val_odd = _dpu_crtc_gc_value(lut[i * 2 + 1].green, tmp);
++		val_even = _dpu_crtc_gc_value(lut[i * 2].green, steps);
++		val_odd = _dpu_crtc_gc_value(lut[i * 2 + 1].green, steps);
+ 		gc_lut->c0[i] = val_even | (val_odd << 16);
+-		val_even = _dpu_crtc_gc_value(lut[i * 2].blue, tmp);
+-		val_odd = _dpu_crtc_gc_value(lut[i * 2 + 1].blue, tmp);
++		val_even = _dpu_crtc_gc_value(lut[i * 2].blue, steps);
++		val_odd = _dpu_crtc_gc_value(lut[i * 2 + 1].blue, steps);
+ 		gc_lut->c1[i] = val_even | (val_odd << 16);
+-		val_even = _dpu_crtc_gc_value(lut[i * 2].red, tmp);
+-		val_odd = _dpu_crtc_gc_value(lut[i * 2 + 1].red, tmp);
++		val_even = _dpu_crtc_gc_value(lut[i * 2].red, steps);
++		val_odd = _dpu_crtc_gc_value(lut[i * 2 + 1].red, steps);
+ 		gc_lut->c2[i] = val_even | (val_odd << 16);
+ 	}
+ 	kfree(tmp);
+@@ -1384,6 +1392,7 @@ static void dpu_crtc_idle_refresh_begin(struct drm_crtc *crtc)
+ 	unsigned int run = max(READ_ONCE(idle_refresh_run), 1u);
+ 	ktime_t now = ktime_get();
+ 	u32 correction = 0;
++	u8 alpha = 0;
+ 	bool idle;
+ 
+ 	dpu_crtc->idle_refresh_next = DPU_IDLE_REFRESH_KEEP;
+@@ -1422,8 +1431,15 @@ static void dpu_crtc_idle_refresh_begin(struct drm_crtc *crtc)
+ 		dpu_crtc->idle_refresh_next != DPU_IDLE_REFRESH_LEAVE);
+ 	if (idle)
+ 		correction = drm_panel_idle_correction(panel, NULL, 0);
+-	if (correction != dpu_crtc->idle_correction) {
++	else if (cstate->dim_alpha)
++		correction = drm_panel_dim_correction(panel, cstate->dim_alpha,
++						      NULL, 0);
++	if (correction && !idle)
++		alpha = cstate->dim_alpha;
++	if (correction != dpu_crtc->idle_correction ||
++	    alpha != dpu_crtc->correction_alpha) {
+ 		dpu_crtc->idle_correction = correction;
++		dpu_crtc->correction_alpha = alpha;
+ 		dpu_crtc->idle_correction_changed = true;
+ 	}
+ }
+@@ -1872,6 +1888,7 @@ static void dpu_crtc_disable(struct drm_crtc *crtc,
+ 	}
+ 	/* the gamma table is programmed again with the mode-set that follows */
+ 	dpu_crtc->idle_correction = 0;
++	dpu_crtc->correction_alpha = 0;
+ 	dpu_crtc->idle_refresh_next = DPU_IDLE_REFRESH_KEEP;
+ 
+ 	dpu_core_perf_crtc_update(crtc, 0);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+index 852537b6c1e59c2399cd6993658f21d61e9a0f5f..02449317b67a969f46ee668d4a682a289eb5611f 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+@@ -201,6 +201,8 @@ struct dpu_crtc {
+ 	} idle_refresh_next;
+ 	struct drm_display_mode idle_refresh_mode;
+ 	u32 idle_correction;
++	/* it is for a picture darkened by this much, 0: for the idle mode */
++	u8 correction_alpha;
+ 	bool idle_correction_changed;
+ 	ktime_t last_commit;
+ 	ktime_t last_fast;
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index 2bc0d17f47f6fcd84e8770da07002effffe24c7f..d9f2c0882615e2840414728bc9c31fd8b1e12d93 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -262,6 +262,9 @@ struct ana38407 {
+ 	/* for the picture in the 60 Hz drive; counts its changes */
+ 	struct ana38407_corr corr;
+ 	u16 corr_serial;
++	/* the same for the fingerprint mode: "fod_correction" */
++	struct ana38407_corr fod_corr;
++	u16 fod_corr_serial;
+ 	u8 id[3];
+ 	char cell_id[23];
+ };
+@@ -1280,50 +1283,105 @@ static int ana38407_corr_add(const struct ana38407_corr *corr, int l, int t,
+ 		(s16)le16_to_cpu(corr->add[l + 1][i][c]) * t) / 256;
+ }
+ 
++/* what to add at every point of @corr at this brightness */
++static void ana38407_corr_level(const struct ana38407_corr *corr, u16 level,
++				s32 add[ANA38407_CORR_POINTS][3])
++{
++	int n = le16_to_cpu(corr->levels), l = 0, t = 0, i, c;
++
++	while (l < n - 1 && le16_to_cpu(corr->level[l + 1]) <= level)
++		l++;
++	if (l < n - 1 && level > le16_to_cpu(corr->level[l])) {
++		int from = le16_to_cpu(corr->level[l]);
++
++		t = (level - from) * 256 /
++		    (le16_to_cpu(corr->level[l + 1]) - from);
++	}
++	for (i = 0; i < ANA38407_CORR_POINTS; i++)
++		for (c = 0; c < 3; c++)
++			add[i][c] = ana38407_corr_add(corr, l, t, i, c);
++}
++
++/* and for the value @v of 65535, in 1/256 of an 8-bit step */
++static int ana38407_corr_value(s32 add[ANA38407_CORR_POINTS][3], int c, u32 v)
++{
++	u32 x = v * (ANA38407_CORR_POINTS - 1);
++	int i = x / 65535, f = x % 65535, d = add[i][c];
++
++	if (f)
++		d += (add[i + 1][c] - d) * (f >> 4) / 4096;
++	return d;
++}
++
+ /* drm_panel_funcs.idle_correction: for the 60 Hz drive at this brightness */
+ static u32 ana38407_idle_correction(struct drm_panel *panel,
+ 				    struct drm_color_lut *lut, unsigned int size)
+ {
+ 	struct ana38407 *ctx = to_ana38407(panel);
+-	const struct ana38407_corr *corr = &ctx->corr;
+ 	s32 add[ANA38407_CORR_POINTS][3];
+-	int l = 0, t = 0, n, i, c;
+ 	unsigned int e;
+ 	u32 id = 0;
++	int c;
+ 
+ 	mutex_lock(&ctx->lock);
+-	n = le16_to_cpu(corr->levels);
+-	if (!n)
++	if (!ctx->corr.levels)
+ 		goto out;
+ 	id = (u32)ctx->corr_serial << 16 | ctx->user_brightness;
+ 	if (!lut)
+ 		goto out;
+ 
+-	while (l < n - 1 &&
+-	       le16_to_cpu(corr->level[l + 1]) <= ctx->user_brightness)
+-		l++;
+-	if (l < n - 1 && ctx->user_brightness > le16_to_cpu(corr->level[l])) {
+-		int from = le16_to_cpu(corr->level[l]);
++	ana38407_corr_level(&ctx->corr, ctx->user_brightness, add);
++	for (e = 0; e < size; e++) {
++		u16 *v[3] = { &lut[e].red, &lut[e].green, &lut[e].blue };
+ 
+-		t = (ctx->user_brightness - from) * 256 /
+-		    (le16_to_cpu(corr->level[l + 1]) - from);
+-	}
+-	for (i = 0; i < ANA38407_CORR_POINTS; i++)
++		/* an 8-bit step is 257 */
+ 		for (c = 0; c < 3; c++)
+-			add[i][c] = ana38407_corr_add(corr, l, t, i, c);
++			*v[c] = clamp((int)*v[c] +
++				      ana38407_corr_value(add, c, *v[c]) * 257 / 256,
++				      0, 65535);
++	}
++out:
++	mutex_unlock(&ctx->lock);
++
++	return id;
++}
++
++/*
++ * drm_panel_funcs.dim_correction: for the fingerprint mode at this brightness.
++ * The table is for the picture before it is darkened.  Above its white there
++ * is only the light over the reader with its edge: it stays as it is, and the
++ * correction runs out towards it.
++ */
++static u32 ana38407_dim_correction(struct drm_panel *panel, u8 alpha,
++				   struct drm_color_lut *lut, unsigned int size)
++{
++	struct ana38407 *ctx = to_ana38407(panel);
++	s32 add[ANA38407_CORR_POINTS][3];
++	int pass = 255 - alpha, c;
++	u32 white = pass * 257;
++	unsigned int e;
++	u32 id = 0;
++
++	mutex_lock(&ctx->lock);
++	if (!ctx->fod_corr.levels || !pass)
++		goto out;
++	id = (u32)ctx->fod_corr_serial << 16 | ctx->user_brightness;
++	if (!lut)
++		goto out;
+ 
++	ana38407_corr_level(&ctx->fod_corr, ctx->user_brightness, add);
+ 	for (e = 0; e < size; e++) {
+ 		u16 *v[3] = { &lut[e].red, &lut[e].green, &lut[e].blue };
+ 
+ 		for (c = 0; c < 3; c++) {
+-			u32 x = *v[c] * (ANA38407_CORR_POINTS - 1);
+-			int f = x % 65535, d;
+-
+-			i = x / 65535;
+-			d = add[i][c];
+-			if (f)
+-				d += (add[i + 1][c] - d) * (f >> 4) / 4096;
+-			/* an 8-bit step is 257 */
++			int d = ana38407_corr_value(add, c,
++						    min(*v[c] * 255u / pass, 65535u));
++
++			/* a step of the picture is pass / 255 of one now */
++			d = d * pass / 255;
++			if (*v[c] > white)
++				d = d * (int)((65535 - *v[c]) >> 4) /
++				    (int)max((65535 - white) >> 4, 1u);
+ 			*v[c] = clamp((int)*v[c] + d * 257 / 256, 0, 65535);
+ 		}
+ 	}
+@@ -1337,6 +1395,7 @@ static const struct drm_panel_funcs ana38407_panel_funcs = {
+ 	.switch_mode = ana38407_switch_mode,
+ 	.idle_mode = ana38407_idle_mode,
+ 	.idle_correction = ana38407_idle_correction,
++	.dim_correction = ana38407_dim_correction,
+ 	.prepare = ana38407_prepare,
+ 	.enable = ana38407_enable,
+ 	.frame_sent = ana38407_frame_sent,
+@@ -1992,62 +2051,108 @@ static ssize_t panel_drive_show(struct device *dev,
+ }
+ static DEVICE_ATTR_RO(panel_drive);
+ 
+-static ssize_t idle_correction_read(struct file *file, struct kobject *kobj,
+-				    const struct bin_attribute *attr, char *buf,
+-				    loff_t off, size_t count)
++static bool ana38407_corr_valid(const struct ana38407_corr *corr)
++{
++	int l, i, c, n = le16_to_cpu(corr->levels);
++
++	if (le32_to_cpu(corr->magic) != ANA38407_CORR_MAGIC ||
++	    n > ANA38407_CORR_LEVELS)
++		return false;
++	for (l = 0; l < n; l++) {
++		if (l && le16_to_cpu(corr->level[l]) <=
++			 le16_to_cpu(corr->level[l - 1]))
++			return false;
++		for (i = 0; i < ANA38407_CORR_POINTS; i++)
++			for (c = 0; c < 3; c++)
++				if (abs((s16)le16_to_cpu(corr->add[l][i][c])) >
++				    ANA38407_CORR_MAX)
++					return false;
++	}
++	return true;
++}
++
++static ssize_t ana38407_corr_read(struct ana38407 *ctx,
++				  const struct ana38407_corr *corr, char *buf,
++				  loff_t off, size_t count)
+ {
+-	struct ana38407 *ctx = ana38407_from_bl_dev(kobj_to_dev(kobj));
+ 	ssize_t ret;
+ 
+ 	mutex_lock(&ctx->lock);
+-	ret = memory_read_from_buffer(buf, count, &off, &ctx->corr,
+-				      sizeof(ctx->corr));
++	ret = memory_read_from_buffer(buf, count, &off, corr, sizeof(*corr));
+ 	mutex_unlock(&ctx->lock);
+ 
+ 	return ret;
+ }
+ 
+ /* all of struct ana38407_corr in one write */
+-static ssize_t idle_correction_write(struct file *file, struct kobject *kobj,
+-				     const struct bin_attribute *attr, char *buf,
+-				     loff_t off, size_t count)
++static ssize_t ana38407_corr_write(struct ana38407 *ctx,
++				   struct ana38407_corr *corr, u16 *serial,
++				   const char *buf, loff_t off, size_t count)
+ {
+-	struct ana38407 *ctx = ana38407_from_bl_dev(kobj_to_dev(kobj));
+ 	const struct ana38407_corr *new = (const void *)buf;
+-	int l, i, c, n;
+ 
+-	if (off || count != sizeof(*new) ||
+-	    le32_to_cpu(new->magic) != ANA38407_CORR_MAGIC)
++	if (off || count != sizeof(*new) || !ana38407_corr_valid(new))
+ 		return -EINVAL;
+-	n = le16_to_cpu(new->levels);
+-	if (n > ANA38407_CORR_LEVELS)
+-		return -EINVAL;
+-	for (l = 0; l < n; l++) {
+-		if (l && le16_to_cpu(new->level[l]) <=
+-			 le16_to_cpu(new->level[l - 1]))
+-			return -EINVAL;
+-		for (i = 0; i < ANA38407_CORR_POINTS; i++)
+-			for (c = 0; c < 3; c++)
+-				if (abs((s16)le16_to_cpu(new->add[l][i][c])) >
+-				    ANA38407_CORR_MAX)
+-					return -EINVAL;
+-	}
+ 
+ 	mutex_lock(&ctx->lock);
+-	ctx->corr = *new;
++	*corr = *new;
+ 	/* never 0: that stands for no correction */
+-	if (!++ctx->corr_serial)
+-		ctx->corr_serial = 1;
++	if (!++*serial)
++		*serial = 1;
+ 	mutex_unlock(&ctx->lock);
+-	drm_panel_idle_correction_changed(&ctx->panel);
+ 
+ 	return count;
+ }
++
++static ssize_t idle_correction_read(struct file *file, struct kobject *kobj,
++				    const struct bin_attribute *attr, char *buf,
++				    loff_t off, size_t count)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(kobj_to_dev(kobj));
++
++	return ana38407_corr_read(ctx, &ctx->corr, buf, off, count);
++}
++
++static ssize_t idle_correction_write(struct file *file, struct kobject *kobj,
++				     const struct bin_attribute *attr, char *buf,
++				     loff_t off, size_t count)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(kobj_to_dev(kobj));
++	ssize_t ret = ana38407_corr_write(ctx, &ctx->corr, &ctx->corr_serial,
++					  buf, off, count);
++
++	if (ret > 0)
++		drm_panel_idle_correction_changed(&ctx->panel);
++	return ret;
++}
+ static const BIN_ATTR(idle_correction, 0600, idle_correction_read,
+ 		      idle_correction_write, sizeof(struct ana38407_corr));
+ 
++static ssize_t fod_correction_read(struct file *file, struct kobject *kobj,
++				   const struct bin_attribute *attr, char *buf,
++				   loff_t off, size_t count)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(kobj_to_dev(kobj));
++
++	return ana38407_corr_read(ctx, &ctx->fod_corr, buf, off, count);
++}
++
++/* counts from the next time the reader is lit */
++static ssize_t fod_correction_write(struct file *file, struct kobject *kobj,
++				    const struct bin_attribute *attr, char *buf,
++				    loff_t off, size_t count)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(kobj_to_dev(kobj));
++
++	return ana38407_corr_write(ctx, &ctx->fod_corr, &ctx->fod_corr_serial,
++				   buf, off, count);
++}
++static const BIN_ATTR(fod_correction, 0600, fod_correction_read,
++		      fod_correction_write, sizeof(struct ana38407_corr));
++
+ static const struct bin_attribute *const ana38407_bl_bin_attrs[] = {
+ 	&bin_attr_idle_correction,
++	&bin_attr_fod_correction,
+ 	NULL,
+ };
+ 
+diff --git a/include/drm/drm_panel.h b/include/drm/drm_panel.h
+index d576ed3eaed780727ccb8f0fc2f1fb1ec398d944..3d0d43327f6c65c3a2b32e1b9cc4d6d5110c0079 100644
+--- a/include/drm/drm_panel.h
++++ b/include/drm/drm_panel.h
+@@ -263,6 +263,17 @@ struct drm_panel_funcs {
+ 	u32 (*idle_correction)(struct drm_panel *panel,
+ 			       struct drm_color_lut *lut, unsigned int size);
+ 
++	/**
++	 * @dim_correction:
++	 *
++	 * Optional, for a panel that shows other colours in the mode that it
++	 * asks drm_panel_dim_sync() for: the same as @idle_correction for a
++	 * picture that is darkened by @alpha.  @lut is applied behind the
++	 * darkening.
++	 */
++	u32 (*dim_correction)(struct drm_panel *panel, u8 alpha,
++			      struct drm_color_lut *lut, unsigned int size);
++
+ 	/**
+ 	 * @frame_sent:
+ 	 *
+@@ -527,6 +538,8 @@ bool drm_panel_idle_mode(struct drm_panel *panel,
+ u32 drm_panel_idle_correction(struct drm_panel *panel,
+ 			      struct drm_color_lut *lut, unsigned int size);
+ void drm_panel_idle_correction_changed(struct drm_panel *panel);
++u32 drm_panel_dim_correction(struct drm_panel *panel, u8 alpha,
++			     struct drm_color_lut *lut, unsigned int size);
+ void drm_panel_set_host(struct drm_panel *panel,
+ 			const struct drm_panel_host_funcs *funcs, void *host);
+ bool drm_panel_can_dim_sync(struct drm_panel *panel);
