@@ -6,7 +6,7 @@
 # github.com/yzddmr6/libssc (branch erhai) and our own.
 pkgname=gts9p-sensors
 pkgver=0.4.4
-pkgrel=4
+pkgrel=5
 pkgdesc="Sensor DSP stack for SM-X810: hexagonrpc, libssc, pd-mapper and a libssc-enabled iio-sensor-proxy"
 arch=('aarch64')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
@@ -27,6 +27,7 @@ source=("$_base/hexagonrpc-0.4.0-1.gts9p.fc45.aarch64.rpm"
         'iio-sensor-proxy-0002-Announce-the-discovered-sensors-to-every-listener-no.patch'
         'iio-sensor-proxy-0003-drv-ssc-light-forward-only-the-last-reading-of-a-bat.patch'
         'iio-sensor-proxy-0004-drv-ssc-accel-let-the-sensor-core-say-when-the-accel.patch'
+        'iio-sensor-proxy-0005-drv-ssc-light-report-a-new-light-level-only-when-it-lasts.patch'
         'libssc-0001-sensor-propagate-GError-when-open-close-fails.patch'
         'libssc-0002-sensor-use-g_autoptr-for-the-task-in-open-close-call.patch'
         'libssc-0003-sensor-Remove-trailing-whitespace.patch'
@@ -53,6 +54,7 @@ sha256sums=('ef053122071b5dd9085fdf9762ffb1b3fc13090e3dd60520293fea0871d8ce53'
             '1f0d3f12b40ef7b32a7d4794a20b1d9d5cc04a6ca2661c46106315e04ce1401e'
             '5a73f84ae6300ef1a020c4a75f536ffc317ba8abbc49fd00a8ba5097e2a94d89'
             '04cac53695a21a1493f5d8627d924e45eef03f1da49c16a170afa13741f1f929'
+            '64f688902e98f0d51deb6d28fbd1d2ac8ef436935d03c96e37d771796fb47bdd'
             'f248db501657e2af4072137fd6178acc8d9d9d8800431522d9df1c6f974d8f49'
             '22d61376238c536835462ce3780b5a8f234a8f97ad0733d64265a28614d894c6'
             '3cf56a2e07fa21c7b428bfbbe198456f9c9940440dc2aee2122f1167ac5aa959'
