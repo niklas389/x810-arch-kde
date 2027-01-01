@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] power: supply: sm5714_battery: full charge, cycles and the
+ current's range
+
+UPower, and through it every desktop, has the health of a battery, its power
+and the time left from charge_full and cycle_count. The driver had neither,
+because the gauge cannot tell: its counter and its estimate of the ageing
+start over with each reset of the gauge. The stock system keeps the cycles in
+user space and writes them to the kernel at every start. Do the same: both
+properties can be written, and read as no data until then.
+
+The stock driver also multiplies the gauge's current by 2.5 when a bit of
+AUX_STAT is set. Follow it, and say in the log which range is in use: a gauge
+in the larger one was reported with two fifths of its current so far.
+---
+ drivers/power/supply/sm5714_battery.c | 61 +++++++++++++++++++++++++--
+ 1 file changed, 57 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/power/supply/sm5714_battery.c b/drivers/power/supply/sm5714_battery.c
+index ee786d53e9a8f387427f962dbc1db64c7ec97ef5..feff1f58fe132f34752520a2516d9ffa24281885 100644
+--- a/drivers/power/supply/sm5714_battery.c
++++ b/drivers/power/supply/sm5714_battery.c
+@@ -91,6 +91,8 @@
+ 
+ /* Fuel gauge block (16-bit registers, at SM5714_FG_I2C_ADDR). */
+ #define SM5714_FG_REG_DEVICE_ID		0x00
++#define SM5714_FG_REG_AUX_STAT		0x22
++#define  SM5714_FG_AUX_STAT_CURRENT_X2_5	BIT(10)
+ #define SM5714_FG_REG_SRAM_RADDR	0x8c
+ #define SM5714_FG_REG_SRAM_RDATA	0x8d
+ 
+@@ -103,6 +105,9 @@
+ #define SM5714_FG_SRAM_VBAT_AVG		0x08
+ #define SM5714_FG_SRAM_CURRENT_AVG	0x09
+ 
++/* the highest cycle count user space may set */
++#define SM5714_CYCLES_MAX		20000
++
+ #define SM5714_POLL_INTERVAL_MS		1000
+ #define SM5714_CAPACITY_POLL_DIVIDER	10
+ /* How long the poll stays fast after a Type-C event, probe or resume. */
+@@ -179,6 +184,11 @@ struct sm5714_battery {
+ 	 * decides; the kernel has nowhere to keep such a count.
+ 	 */
+ 	int float_uv;
++	/* From user space, see sm5714_bat_set_property(); -1: not known. */
++	int charge_full_uah;
++	int cycle_count;
++	/* The gauge's range for currents as last seen, -1: never. */
++	int current_x2_5;
+ };
+ 
+ #define SM5714_FLOAT_RATED_UV	4400000
+@@ -1103,19 +1113,29 @@ static int sm5714_get_ocv(struct sm5714_battery *sm, int *val)
+ /*
+  * Current is a sign-magnitude value in units of 1/2044 A.  Bit 15 marks a
+  * discharge, which matches the power supply class convention of negative
+- * current flowing out of the battery.
++ * current flowing out of the battery.  The gauge has a second range in which
++ * the unit is 2.5 times that; a bit in AUX_STAT tells which one is in use.
+  */
+ static int sm5714_get_current(struct sm5714_battery *sm, u8 sram_addr, int *val)
+ {
+ 	int raw = sm5714_fg_read_sram(sm, sram_addr);
+-	int ma;
++	int aux, x2_5, ma;
+ 
+ 	if (raw < 0)
+ 		return raw;
++	aux = i2c_smbus_read_word_data(sm->fg, SM5714_FG_REG_AUX_STAT);
++	if (aux < 0)
++		return aux;
+ 
+ 	ma = ((raw & 0x7fff) * 1000) / 2044;
+ 	if (raw & 0x8000)
+ 		ma = -ma;
++	x2_5 = !!(aux & SM5714_FG_AUX_STAT_CURRENT_X2_5);
++	if (x2_5)
++		ma = ma * 5 / 2;
++	if (xchg(&sm->current_x2_5, x2_5) != x2_5)
++		dev_info(sm->dev, "gauge current range: x%s (AUX_STAT 0x%04x)\n",
++			 x2_5 ? "2.5" : "1", aux);
+ 
+ 	*val = ma * 1000;
+ 	return 0;
+@@ -1292,6 +1312,12 @@ static int sm5714_bat_get_property(struct power_supply *psy,
+ 			return -ENODATA;
+ 		val->intval = sm->info->charge_full_design_uah;
+ 		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_FULL:
++		val->intval = READ_ONCE(sm->charge_full_uah);
++		return val->intval < 0 ? -ENODATA : 0;
++	case POWER_SUPPLY_PROP_CYCLE_COUNT:
++		val->intval = READ_ONCE(sm->cycle_count);
++		return val->intval < 0 ? -ENODATA : 0;
+ 	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
+ 		if (!sm->info ||
+ 		    sm->info->voltage_max_design_uv < 0)
+@@ -1334,15 +1360,35 @@ static void sm5714_release_limit(struct sm5714_battery *sm)
+ 		sm5714_configure_charging(sm);
+ }
+ 
++/*
++ * What the pack still holds and how often it was charged, the gauge cannot
++ * tell: its estimate of the ageing and its counter begin anew with each reset
++ * of the gauge.  On the stock system a service keeps both, and writes them to
++ * the kernel at every start.  The same here, for everything that reads them
++ * from the battery.  Neither changes how the pack is charged.
++ */
+ static int sm5714_bat_set_property(struct power_supply *psy,
+ 				   enum power_supply_property psp,
+ 				   const union power_supply_propval *val)
+ {
+ 	struct sm5714_battery *sm = power_supply_get_drvdata(psy);
+ 	int v = val->intval;
+-	int ret;
++	int design, ret;
+ 
+ 	switch (psp) {
++	case POWER_SUPPLY_PROP_CHARGE_FULL:
++		design = sm->info ? sm->info->charge_full_design_uah : -1;
++		if (design <= 0 || v < design / 4 || v > design / 4 * 5)
++			return -EINVAL;
++		WRITE_ONCE(sm->charge_full_uah, v);
++		power_supply_changed(sm->psy_bat);
++		return 0;
++	case POWER_SUPPLY_PROP_CYCLE_COUNT:
++		if (v < 0 || v > SM5714_CYCLES_MAX)
++			return -EINVAL;
++		WRITE_ONCE(sm->cycle_count, v);
++		power_supply_changed(sm->psy_bat);
++		return 0;
+ 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+ 		/* Resuming needs a start below the end (end 100 = no limit). */
+ 		if (v < 0 || v > 99 ||
+@@ -1386,7 +1432,9 @@ static int sm5714_bat_property_is_writeable(struct power_supply *psy,
+ {
+ 	return psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
+ 	       psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD ||
+-	       psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE;
++	       psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE ||
++	       psp == POWER_SUPPLY_PROP_CHARGE_FULL ||
++	       psp == POWER_SUPPLY_PROP_CYCLE_COUNT;
+ }
+ 
+ static int sm5714_usb_get_property(struct power_supply *psy,
+@@ -1437,6 +1485,8 @@ static enum power_supply_property sm5714_bat_props[] = {
+ 	POWER_SUPPLY_PROP_CURRENT_NOW,
+ 	POWER_SUPPLY_PROP_CURRENT_AVG,
+ 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
++	POWER_SUPPLY_PROP_CHARGE_FULL,
++	POWER_SUPPLY_PROP_CYCLE_COUNT,
+ 	POWER_SUPPLY_PROP_TEMP,
+ 	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+ 	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+@@ -1660,6 +1710,9 @@ static int sm5714_probe(struct i2c_client *client)
+ 	/* No limit until userspace (UPower/GNOME) asks for one. */
+ 	sm->charge_start = 95;
+ 	sm->charge_end = 100;
++	sm->charge_full_uah = -1;
++	sm->cycle_count = -1;
++	sm->current_x2_5 = -1;
+ 
+ 	sm->dev = dev;
+ 	sm->chg = client;
