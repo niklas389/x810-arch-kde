@@ -30,7 +30,7 @@ by the desktop, which flashed at the start and end of every read, because a
 desktop cannot match its frames to a panel command. The kernel can. How it works
 is in the [patch series](../packages/linux-gts9p/patches/README.md).
 
-- The rectangle of the reader on this tablet is `798 2583 954 2738` (left, top,
+- The rectangle of the reader on this tablet is `798 2535 953 2690` (left, top,
   right, bottom, in pixels of the panel in portrait).
 - How much is darkened follows a curve that was fitted by eye on this tablet.
 - On the lock screen, KWin shows other programs only if they ask for it

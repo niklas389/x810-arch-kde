@@ -43,11 +43,16 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
       correct it; left: photos for the table, load it at the start, try it.
 - [x] `linux-gts9p` -70 and `gts9p-battery-health` 0.3.0 on the tablet: health, cycles, power and time
       left in UPower; the gauge's current needs no factor.
-- [ ] Charging with -70: as usual, and with a warm and a cool battery (0240).
+- [ ] `linux-gts9p` -71 on the tablet: fast charging with the PPS charger that failed (0244), then the
+      charging limits with a warm and a cool battery (0240).
+- [ ] The fingerprint reader's real place (0245, `gts9p-fingerprint` -9, `galaxy-companion-gts9p` -31):
+      install all three together, enrol the fingers again, count the first tries again.
 - [ ] `gts9p-mtp.service` starts again every minute while no computer is connected: needless wakeups.
-- [ ] Fingerprint light: does `acl=0` already stop the change of colours? If not, the photos. Then the
-      stock system's brightness against misses (`fod_level` 1975).
+- [x] Fingerprint light: `acl=0` does not stop the change of colours (blind test, 2027-01-01).
+- [ ] Fingerprint light at the stock system's brightness (`fod_level` 1975) against misses, after the
+      reader's place is right.
 - [ ] What `acl=1` and `elvss_temp` save. If `acl` stays on, switch it off while the reader is lit.
+- [ ] Device tree, comment only: the Bluetooth chip is a WCN6855, not a WCN7850.
 - [ ] Battery capacity: one measured discharge with `gts9p-battery-measure`; it replaces the estimate.
 - [ ] Extra brightness for sunlight: the panel's 650 instead of 420 cd/m². The owner's decision.
 - [x] 60 Hz by itself on a still picture (0229, 0230, 0238; `gts9p-still-rate`): on the tablet since 2027-01-01.

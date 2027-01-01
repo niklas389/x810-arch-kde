@@ -7,7 +7,7 @@
 # DAC2AEFA5D1814BE, tools/verify-upstream.sh).
 pkgname=gts9p-fingerprint
 pkgver=1.94.100.935
-pkgrel=8
+pkgrel=9
 _upstream=3ce9561441099a2a8a8ea21470a8262756c8adfe
 # libfprint tag v1.94.100; pinned by commit because the archive of a tag is
 # not byte-stable on gitlab.freedesktop.org.
@@ -38,6 +38,7 @@ source=("$_base/fprintd-1.94.5-6.gts9p2.fc45.aarch64.rpm"
         '0005-el721-close-the-k250a-bus-after-the-restore.patch'
         '0006-el721-arm-only-with-the-display-on.patch'
         '0007-el721-qtee-close-the-connection-from-its-own-thread.patch'
+        '0008-el721-the-reader-s-real-place-on-the-X810.patch'
         'check-hwvault-commands'
         'generic-finger-prompt')
 noextract=('fprintd-1.94.5-6.gts9p2.fc45.aarch64.rpm' 'fprintd-pam-1.94.5-6.gts9p2.fc45.aarch64.rpm')
@@ -47,13 +48,14 @@ sha256sums=('40d2ad627d27831b3d528d382b2b39162c698ce5058a451a320ca7196b326c48'
             '993f2205013ee049229b5b4239b6e55543fb2fe5035914637aa081258371cad1'
             '887ace80e98c0dc67163a44fdd280c9a9cf0e46a9671ebf33643def261fc405a'
             '4f3f2a2b3fd132f348df8cb4b632bd046fa8f58c789a973c4c0d037fc6660fb1'
-            '7ea7d7135d9567eddc65569016e6d5a4bc1003b8ba853c9744d06f5df7b77613'
+            '7925dd61eecf410f3e62e5e03425308bf1993f288a7e6588d30f3ed11c439fc6'
             '034a7f3f0447a3a0612c8d9b9a2c75fdcfcda013fd36bf4c315bf97a2ded4af9'
             '91fe08abfe2263b3ef40a1f24e8ee3095941bac1f7bb51c8ca3d120cdef958ea'
             '462875fb6425380400fe8dd302e304c6c13f70e8aa0cdcba935c656b323ca46f'
             '96b6ce5ca076bf0ad6414c98c34e99bde70775c7d7c70ca70bef3d024285690c'
             'c82f9f4c5933a35bf3fe5f60a7c837581f2dc67efbda2c101f990f44a7f447ff'
             '8d13164b3a9d71ccb02dbff5b829c3c99f4f58cdc873978e6dcfefeff35a3c38'
+            '9003aace788466d23b9721e7143681bd3a627fe958cd64a237c0c8f8339d042f'
             '9e4628820eda7b694446a4ec683d2c19207cad89c8501f7872570c7de2dc849d'
             'cb7824ebf6087e3f78076b19392a7a348921cbeb40f4f22c70813cefd6f7da52')
 
@@ -73,6 +75,8 @@ prepare() {
   patch -d "$up" -p1 < "$srcdir/0006-el721-arm-only-with-the-display-on.patch"
   # Every close of the reader left a descriptor of /dev/tee0 open.
   patch -d "$up" -p1 < "$srcdir/0007-el721-qtee-close-the-connection-from-its-own-thread.patch"
+  # The place that this tablet's own stock system gives the touchscreen.
+  patch -d "$up" -p1 < "$srcdir/0008-el721-the-reader-s-real-place-on-the-X810.patch"
   if grep -q '"/dev/k250a' "$drv/el721-qtee.c"; then
     echo "el721-qtee.c still opens the secure element" >&2; return 1
   fi

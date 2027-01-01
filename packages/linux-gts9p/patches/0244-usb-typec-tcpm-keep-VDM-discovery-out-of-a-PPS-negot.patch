@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH 244/245] usb: typec: tcpm: keep VDM discovery out of a PPS
+ negotiation
+
+A charger that supports PD 3.0 but no structured VDMs beyond Discover
+Identity answers Discover SVIDs with Not_Supported.  TCPM ends the VDM
+then, but leaves the discovery where it was, so it asks again at every
+return to SNK_READY.  A PPS contract passes there with every change of
+its voltage or current, and the next Request follows within a few
+milliseconds: into the open VDM.  Its Not_Supported arrives while the
+port waits for the answer to the Request, and passes for a refusal.
+The port goes back to a fixed contract, gets the accepts of both
+Requests, loses track, and the charger answers with a hard reset.
+
+On the Galaxy Tab S9+ with a 45 W PPS charger: every start of the direct
+charger failed with -EOPNOTSUPP, and the charger then offered no PD at
+all, which left 5 V 3 A of 9 V 2.2 A.
+
+Take Not_Supported for the end of the discovery, as a NAK is.  And let an
+open VDM finish before a Request for PPS or AVS, because an answer of any
+kind in the middle of the negotiation ends in a soft or hard reset.
+---
+ drivers/usb/typec/tcpm/tcpm.c | 52 ++++++++++++++++++++++++++++++++---
+ 1 file changed, 48 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/usb/typec/tcpm/tcpm.c b/drivers/usb/typec/tcpm/tcpm.c
+index f8334a10c6c8c57af6708b606ffcacc0a141f40c..a5c2d15c1257b8f9099e8c776e6483c7a51674bf 100644
+--- a/drivers/usb/typec/tcpm/tcpm.c
++++ b/drivers/usb/typec/tcpm/tcpm.c
+@@ -3763,6 +3763,28 @@ static void tcpm_aug_supply_req_complete(struct tcpm_port *port, int result)
+ 	}
+ }
+ 
++/*
++ * Not_Supported is how a partner that knows no (further) structured VDMs
++ * answers one.  The same question would get the same answer, so discovery
++ * ends here: left open, it starts over at every return to the ready state,
++ * which a sink that adjusts a PPS contract enters every few seconds.
++ */
++static void tcpm_vdm_not_supported(struct tcpm_port *port)
++{
++	port->vdm_state = VDM_STATE_DONE;
++	if (tcpm_vdm_ams(port))
++		tcpm_ams_finish(port);
++
++	if (port->tx_sop_type == TCPC_TX_SOP &&
++	    port->vdm_discovery_state != VDM_DISCOVERY_COMPLETE) {
++		if (port->vdm_discovery_state == VDM_DISCOVERY_PARTNER_MODES)
++			tcpm_register_partner_altmodes(port);
++		tcpm_update_vdm_discovery_state(port, VDM_DISCOVERY_COMPLETE);
++	}
++
++	mod_vdm_delayed_work(port, 0);
++}
++
+ static void tcpm_pd_ctrl_request(struct tcpm_port *port,
+ 				 const struct pd_message *msg,
+ 				 enum tcpm_transmit_type rx_sop_type)
+@@ -3913,10 +3935,7 @@ static void tcpm_pd_ctrl_request(struct tcpm_port *port,
+ 		case SRC_READY:
+ 		case SNK_READY:
+ 			if (port->vdm_state > VDM_STATE_READY) {
+-				port->vdm_state = VDM_STATE_DONE;
+-				if (tcpm_vdm_ams(port))
+-					tcpm_ams_finish(port);
+-				mod_vdm_delayed_work(port, 0);
++				tcpm_vdm_not_supported(port);
+ 				break;
+ 			}
+ 			fallthrough;
+@@ -7672,6 +7691,27 @@ static int tcpm_try_role(struct typec_port *p, int role)
+ 	return ret;
+ }
+ 
++/*
++ * A Request would interrupt a VDM that the partner is still to answer.  Some
++ * partners answer both, and neither a VDM nor Not_Supported is expected during
++ * the negotiation: the latter passes for a refusal of the Request, and it ends
++ * in a hard reset.  Let the VDM finish first, it takes 30 ms at the most; the
++ * limit is for a longer discovery.  Called and left with port->lock held.
++ */
++static void tcpm_wait_for_vdm(struct tcpm_port *port)
++{
++	int tries = 40;
++
++	while (port->state == SNK_READY && tries-- &&
++	       (port->vdm_sm_running ||
++		(port->vdm_discovery_armed &&
++		 port->vdm_discovery_state != VDM_DISCOVERY_COMPLETE))) {
++		mutex_unlock(&port->lock);
++		usleep_range(5000, 6000);
++		mutex_lock(&port->lock);
++	}
++}
++
+ static int tcpm_aug_set_op_curr(struct tcpm_port *port, u16 req_op_curr_ma)
+ {
+ 	unsigned int target_mw;
+@@ -7679,6 +7719,7 @@ static int tcpm_aug_set_op_curr(struct tcpm_port *port, u16 req_op_curr_ma)
+ 
+ 	mutex_lock(&port->swap_lock);
+ 	mutex_lock(&port->lock);
++	tcpm_wait_for_vdm(port);
+ 
+ 	if (port->pps_data.active) {
+ 		req_op_curr_ma = req_op_curr_ma -
+@@ -7745,6 +7786,7 @@ static int tcpm_aug_set_out_volt(struct tcpm_port *port, u16 req_out_volt_mv)
+ 
+ 	mutex_lock(&port->swap_lock);
+ 	mutex_lock(&port->lock);
++	tcpm_wait_for_vdm(port);
+ 
+ 	if (port->pps_data.active) {
+ 		req_out_volt_mv = req_out_volt_mv - (req_out_volt_mv %
+@@ -7807,6 +7849,7 @@ static int tcpm_pps_activate(struct tcpm_port *port, bool activate)
+ 
+ 	mutex_lock(&port->swap_lock);
+ 	mutex_lock(&port->lock);
++	tcpm_wait_for_vdm(port);
+ 
+ 	if (!port->pps_data.supported) {
+ 		ret = -EOPNOTSUPP;
+@@ -7865,6 +7908,7 @@ static int tcpm_spr_avs_activate(struct tcpm_port *port, bool activate)
+ 
+ 	mutex_lock(&port->swap_lock);
+ 	mutex_lock(&port->lock);
++	tcpm_wait_for_vdm(port);
+ 
+ 	if (port->spr_avs_data.port_snk_status == SPR_AVS_NOT_SUPPORTED ||
+ 	    port->spr_avs_data.port_partner_src_status == SPR_AVS_NOT_SUPPORTED) {

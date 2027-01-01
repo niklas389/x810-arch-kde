@@ -19,7 +19,7 @@ if len(sys.argv) > 1 and sys.argv[1] == "--inside":
     session = Gio.bus_get_sync(Gio.BusType.SESSION)
     system = Gio.bus_get_sync(Gio.BusType.SYSTEM)
     log, failed = [], []
-    state = {"SensorRect": GLib.Variant("(iiii)", (798, 2583, 156, 155)), "Active": GLib.Variant("b", False),
+    state = {"SensorRect": GLib.Variant("(iiii)", (798, 2535, 155, 155)), "Active": GLib.Variant("b", False),
              "Illuminated": GLib.Variant("b", False), "Owner": GLib.Variant("s", "fallback")}
     XML = f"""<node><interface name="{TARGET}">
       <property name="SensorRect" type="(iiii)" access="read"/><property name="Active" type="b" access="read"/>
@@ -147,7 +147,7 @@ if len(sys.argv) > 1 and sys.argv[1] == "--inside":
     log.clear()
 
     # the reader's rectangle, as the panel lies: x from the top, y from the right
-    lying = (2583, 1752 - 798 - 156, 2583 + 155, 1752 - 798)
+    lying = (2535, 1752 - 798 - 155, 2535 + 155, 1752 - 798)
     waiting = picture("1-claimed")
     if locked:
         found = box(waiting, empty)
@@ -207,7 +207,7 @@ if len(sys.argv) > 1 and sys.argv[1] == "--inside":
     if not locked:
         outputs = json.loads(subprocess.run(["kscreen-doctor", "-j"], capture_output=True, text=True).stdout)["outputs"]
         name = outputs[0]["name"]
-        x, y, w, h = 798, 2583, 156, 155
+        x, y, w, h = 798, 2535, 155, 155
         # As seen on the tablet with the overlay before this one.
         want = {"left": (x, y, x + w, y + h), "right": (1752 - x - w, 2800 - y - h, 1752 - x, 2800 - y),
                 "inverted": (2800 - y - h, x, 2800 - y, x + w), "none": lying}

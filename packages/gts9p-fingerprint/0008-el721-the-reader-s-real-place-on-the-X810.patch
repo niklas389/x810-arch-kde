@@ -1,0 +1,36 @@
+The reader's real place on the SM-X810
+
+Upstream calculated the rectangle from a value in the device tree, by a rule
+that fits the SM-X910.  The stock system of the SM-X810 itself has another: it
+sends the touchscreen "set_fod_rect,798,2535,953,2690" and draws its target on
+2552..2677, 814..938 of the tablet lying down.  Both have their middle 48
+pixels, 4.6 mm, further from the edge.  The finger was guided next to the
+reader, and a part of the reader stayed dark.
+
+The same place is in the kernel's device tree (samsung,fod-rect) and in
+Galaxy Companion's device profile (sensor_rect); they change together.
+
+No command of the HwVault trusted app is added or sent differently.
+---
+--- a/packaging/libfprint/el721.c
++++ b/packaging/libfprint/el721.c
+@@ -25,15 +25,14 @@
+  *    the stock FOD coordinates.
+  *  - Galaxy Tab S9+ (X810): ST FTS1BA90A (stm-fts1ba90a, address 0x49; the
+  *    adapter number moves with the enabled buses, so it is looked up by
+- *    driver).  Its 155 px rectangle centred on (876, 2660) comes from the
+- *    stock etspi-position "13.30,...,14.80,..." by the rule that reproduces
+- *    the X910 rectangle from its "16.70,...": 14.8 mm target, 13.3 mm from
+- *    the edge, 2800 px per 267 mm.
++ *    driver).  Its 155 px rectangle is the one that the tablet's stock
++ *    system gives the touchscreen (set_fod_rect); the stock target on the
++ *    screen has the same middle, (876, 2614).
+  */
+ #define EL721_TOUCH_GTS9U "/sys/bus/i2c/devices/13-005d"
+ #define EL721_TOUCH_GTS9P_DRIVER "/sys/bus/i2c/drivers/stm-fts1ba90a"
+ #define EL721_FOD_RECT_GTS9U "854 2732 994 2872\n"
+-#define EL721_FOD_RECT_GTS9P "798 2583 954 2738\n"
++#define EL721_FOD_RECT_GTS9P "798 2535 953 2690\n"
+ #define EL721_PANEL "/sys/class/backlight/ae94000.dsi.0"
+ #define EL721_VISUAL_STATE "/run/gts9u-fingerprint/active"
+ #define EL721_UI_LEASE "/run/gts9u-fingerprint-ui/ready"

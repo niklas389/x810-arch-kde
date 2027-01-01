@@ -3,7 +3,7 @@
 # taken after verifying signature DAC2AEFA5D1814BE (tools/verify-upstream.sh).
 pkgname=galaxy-companion-gts9p
 pkgver=1.1.0.166
-pkgrel=30
+pkgrel=31
 pkgdesc="Galaxy Companion: S Pen, battery, dual boot and fingerprint settings for Galaxy tablets"
 arch=('any')
 url='https://github.com/kat1ewolf/fedora-galaxy-tab-s9-plus'
@@ -56,6 +56,13 @@ package() {
   # It read the fingerprint driver's files every 40 ms as long as fprintd runs,
   # 25 wakeups a second also in the dark.  Now it is told when they change.
   patch -d "$pkgdir" -Np1 < "$srcdir/fingerprint-watch.patch"
+  # The fingerprint reader's place, as this tablet's stock system has it;
+  # upstream's was calculated.  Also in the kernel's device tree
+  # (samsung,fod-rect) and in gts9p-fingerprint (0008).
+  local profile=$pkgdir/usr/share/galaxy-companion/devices/gts9pwifi.json
+  sed -i 's/"sensor_rect": \[798, 2583, 156, 155\]/"sensor_rect": [798, 2535, 155, 155]/' "$profile"
+  grep -q '"sensor_rect": \[798, 2535, 155, 155\]' "$profile"
+  python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$profile"
   install -Dm644 /dev/stdin "$pkgdir/usr/share/glib-2.0/schemas/91_x810-power-menu.gschema.override" <<'OVERRIDE'
 [io.github.agcarbajo.GalaxyCompanion]
 button-power-hold='power-menu'
