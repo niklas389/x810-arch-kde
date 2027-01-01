@@ -43,10 +43,12 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
       correct it; left: photos for the table, load it at the start, try it.
 - [x] `linux-gts9p` -70 and `gts9p-battery-health` 0.3.0 on the tablet: health, cycles, power and time
       left in UPower; the gauge's current needs no factor.
-- [ ] `linux-gts9p` -71 on the tablet: fast charging with the PPS charger that failed (0244), then the
-      charging limits with a warm and a cool battery (0240).
-- [ ] The fingerprint reader's real place (0245, `gts9p-fingerprint` -9, `galaxy-companion-gts9p` -31):
-      install all three together, enrol the fingers again, count the first tries again.
+- [x] Fast charging with the PPS charger that fell back to 5 V (0244, -71): works, 5.5 A.
+- [ ] The charging limits with a warm and a cool battery (0240).
+- [x] The fingerprint reader's real place (0245, `gts9p-fingerprint` -9, `galaxy-companion-gts9p` -31).
+- [ ] Count the first tries at the lock screen again after some days (7 of 8 on the first evening).
+- [ ] The direct charger writes a line to the kernel log every second while charging (`direct: pack=`):
+      for debugging only from the next kernel on.
 - [ ] `gts9p-mtp.service` starts again every minute while no computer is connected: needless wakeups.
 - [x] Fingerprint light: `acl=0` does not stop the change of colours (blind test, 2027-01-01).
 - [ ] Fingerprint light at the stock system's brightness (`fod_level` 1975) against misses, after the

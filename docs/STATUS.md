@@ -9,7 +9,7 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 | Part | State |
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
-| Kernel | `linux-gts9p` 7.4.0-71 (build r86), mainline 7.4 with the patch series. Installed 2027-01-01, not started yet (-70 was); a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
+| Kernel | `linux-gts9p` 7.4.0-71 (build r86), mainline 7.4 with the patch series. Installed and started 2027-01-01; a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
 | Device packages | `gts9p-device` 1.0.982-37, `gts9p-sensors` 0.4.4-5, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1, `qqc2-desktop-style` 6.33.0-1.1 |
 | Galaxy Companion | `galaxy-companion-kde` 0.6.1, `galaxy-companion-gts9p` 1.1.0.166-30 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
@@ -50,6 +50,7 @@ installation has the same packages.
 | Cameras | All three, in Snapshot |
 | Fingerprint | Enrolment, lock screen, `sudo` |
 | USB-C | Monitor at 3840x2160 and 60 Hz, sleep with a monitor, USB sticks, network to a computer |
+| Charging | Fast charging with a PPS charger: 5.5 A, 23 W into the battery (69 %, 29 °C) |
 | Storage | 1.6 to 1.8 GB/s for large files, encrypted ([STORAGE-SPEED.md](STORAGE-SPEED.md)) |
 | Memory | 10.88 GiB usable; compressed swap in memory first (zswap), then `super` |
 | Video | H.264, HEVC, VP9 and AV1 decoded in hardware through ffmpeg; Firefox uses it for H.264 and HEVC only |
@@ -66,9 +67,6 @@ installation has the same packages.
   2027-01-01. Below about level 150 each change shows a very slight flicker.
 - **Standby drain** is down since two supplies go off in sleep (-58): 0.07 % per hour over 4.4 hours
   (-67), before it was 0.85. The exact figure of a whole night is missing.
-- **Fast chargers with PPS** can fall back to 5 V 3 A after some seconds, instead of 9 V or fast
-  charging (one charger, -70). Cause found; 0244 in -71 passes with a simulated charger, not
-  tried on the tablet yet. Until then: a charger without PPS charges as before.
 - **Warm and cool battery**: since -69 a warm one (from 42 °C) is charged to 4.15 V instead of
   4.38 V, and a cool one (up to 15 °C) with 2.35 A at most, as on the stock system. Not seen at
   these temperatures yet.
@@ -76,10 +74,9 @@ installation has the same packages.
   hold of what it let go of. Most likely KWin's bugs 522419 and 526831; the fix is left to KDE.
 - **Automatic brightness** (Plasma's) swung in dim light: the light on the sensor jumps, and
   Plasma follows. `gts9p-sensors` 0.4.4-5 reports only lasting changes; the effect is not seen yet.
-- **Fingerprint at the lock screen**: the first try matches in 13 of 34 cases (counted
-  2026-12-30 and 31). A likely cause: our place of the reader was 4.6 mm off (log of
-  2027-01-01). Corrected in `linux-gts9p` -71, `gts9p-fingerprint` -9 and
-  `galaxy-companion-gts9p` -31: installed, not tried yet.
+- **Fingerprint at the lock screen**: to be counted again after some days. Since the reader's place
+  is right (2027-01-01) the first try matched in 7 of 8 cases, before in 13 of 34. A finger
+  enrolled before that has to be enrolled again.
 - **Power key at the login screen.** With the display off but the tablet awake,
   the first press shows the picture briefly and sends the tablet to sleep; the
   second wakes it. After a normal sleep the picture comes with the first press,
