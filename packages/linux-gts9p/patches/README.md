@@ -1,10 +1,10 @@
 # Kernel patch series for the SM-X810
 
-227 patches on mainline Linux **v7.4** (commit
+228 patches on mainline Linux **v7.4** (commit
 `87b69755cfd30f028f8f8822a7f1ea88036f7d88`). `series` lists them in order, by
 topic. `tools/build-kernel-series.sh` applies them with `git am`, exact matches
 only, checks that the result is tree
-`34b758aca302b272f8e5622b17f3909de39bbd83`, and builds it with `../config`.
+`8979218db8e6ff108ad10f623fc0c262dc561551`, and builds it with `../config`.
 
 Each patch explains itself in its message. This page is the overview: where the
 patches come from, what they are for and which switches they add. What has been
@@ -29,7 +29,7 @@ seen on the tablet is in [docs/STATUS.md](../../../docs/STATUS.md) and
 | 14. Storage and encryption | 0181–0183 | Ours |
 | 15. Battery, pen, watchdog | 0184–0187 | Ours |
 | 16. Device tree | 0188–0193 | Ours |
-| 17. Power | 0194–0227 | Ours; 0195 from [ROCKNIX](https://github.com/ROCKNIX/distribution), 0199 from the linux-phy list, 0213 to 0215 from linux-next |
+| 17. Power | 0194–0228 | Ours; 0195 from [ROCKNIX](https://github.com/ROCKNIX/distribution), 0199 from the linux-phy list, 0213 to 0215 from linux-next |
 
 The series was put in this order on 2026-12-31. Logs and documents written before
 that use the old numbers: see [the table at the end](#old-numbers).
@@ -155,6 +155,7 @@ source for the SM8550.
 | 0211, 0212 | Several ways to change between the 120 and 60 Hz drive, to find one that does not show; off by default |
 | 0213–0220 | Bluetooth's serial port off while Bluetooth is idle, woken by its RX line; off by default. 0213 to 0215 from linux-next |
 | 0221–0227 | The Wi-Fi link handed to the co-processor also while awake, as the stock system does; off by default |
+| 0228 | Bluetooth: the votes for the serial clock go with the power, or the port stays up after Bluetooth was off and on |
 
 ## Switches
 

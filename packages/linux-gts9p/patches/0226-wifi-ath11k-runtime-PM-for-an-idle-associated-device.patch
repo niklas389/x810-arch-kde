@@ -31,8 +31,8 @@ Do the same with runtime PM:
    crashed. After three failures it is not suspended any more
 
 Off by default: the parameter runtime_pm, read at probe, and power/control
-of the device. Needs drv_sleep at the start of the firmware, for the host
-capabilities. The attribute runtime_pm_stats has the counters.
+of the device. The firmware gets the host capabilities for DRV with it, also
+with drv_sleep off. The attribute runtime_pm_stats has the counters.
 
 Not verified on hardware. In particular: that the frame that wakes the host
 is delivered, and how long a resume takes.
@@ -48,12 +48,13 @@ is delivered, and how long a resume takes.
  drivers/net/wireless/ath/ath11k/pci.c    | 156 ++++++-
  drivers/net/wireless/ath/ath11k/pci.h    |   2 +
  drivers/net/wireless/ath/ath11k/pcic.c   |   9 +
+ drivers/net/wireless/ath/ath11k/qmi.c    |   5 +-
  drivers/net/wireless/ath/ath11k/rpm.c    | 493 +++++++++++++++++++++++
  drivers/net/wireless/ath/ath11k/rpm.h    |  82 ++++
- drivers/net/wireless/ath/ath11k/wmi.c    |   4 +
+ drivers/net/wireless/ath/ath11k/wmi.c    |  17 +-
  drivers/net/wireless/ath/ath11k/wow.c    | 109 ++++-
  drivers/net/wireless/ath/ath11k/wow.h    |  12 +
- 16 files changed, 959 insertions(+), 43 deletions(-)
+ 17 files changed, 972 insertions(+), 48 deletions(-)
  create mode 100644 drivers/net/wireless/ath/ath11k/rpm.c
  create mode 100644 drivers/net/wireless/ath/ath11k/rpm.h
 
@@ -482,7 +483,7 @@ index bca495e11eb1472b8267cabb000075184470e4a7..4678e49d21d371978a9666ec5a971acd
  	}
  
 diff --git a/drivers/net/wireless/ath/ath11k/pci.c b/drivers/net/wireless/ath/ath11k/pci.c
-index 0475b384174580d1427b3f7ef39aaa31a839d014..3ff7948a81270b82f484fc7e28f11ed550dc0d19 100644
+index 0475b384174580d1427b3f7ef39aaa31a839d014..cc8f1289a377e5e538f3a0d26c3e0148ee5f342b 100644
 --- a/drivers/net/wireless/ath/ath11k/pci.c
 +++ b/drivers/net/wireless/ath/ath11k/pci.c
 @@ -7,6 +7,7 @@
@@ -730,7 +731,7 @@ index 0475b384174580d1427b3f7ef39aaa31a839d014..3ff7948a81270b82f484fc7e28f11ed5
  	.probe = ath11k_pci_probe,
  	.remove = ath11k_pci_remove,
  	.shutdown = ath11k_pci_shutdown,
-+	.driver.dev_groups = ath11k_pci_groups,
++	.dev_groups = ath11k_pci_groups,
  #ifdef CONFIG_PM
  	.driver.pm = &ath11k_pci_pm_ops,
  #endif
@@ -781,9 +782,26 @@ index 2259adc3bbdc67e6c2488ec4bd8c139fff0a9c11..56796f34bfd8c9e6f8bb3ef6d5d88b18
  	/* for offset beyond BAR + 4K - 32, may
  	 * need to wakeup the device to access.
  	 */
+diff --git a/drivers/net/wireless/ath/ath11k/qmi.c b/drivers/net/wireless/ath/ath11k/qmi.c
+index 9e719df9fb00743f5d5a76fab0fe00ee5dbc4539..f999bfa98673d756268ed269ede06ab8eaa8cbb4 100644
+--- a/drivers/net/wireless/ath/ath11k/qmi.c
++++ b/drivers/net/wireless/ath/ath11k/qmi.c
+@@ -1763,9 +1763,10 @@ int ath11k_qmi_host_cap_send(struct ath11k_base *ab)
+ 	 * As Qualcomm's cnss2 on a Qualcomm SoC with DRV (One UI on the Galaxy
+ 	 * Tab S9+): no nm_modem bits (not a non-Qualcomm host, external sleep
+ 	 * clock, no PCIe global reset or PME in D3cold) and the feature list
+-	 * with CNSS_DRV_SUPPORT (bit 1), for a DRV sleep (ath11k.drv_sleep).
++	 * with CNSS_DRV_SUPPORT (bit 1), for a DRV sleep (ath11k.drv_sleep)
++	 * and for runtime PM, whatever is set for the sleep.
+ 	 */
+-	ab->fw_qcom_caps = ath11k_core_drv_sleep_wanted() &&
++	ab->fw_qcom_caps = (ath11k_core_drv_sleep_wanted() || ab->rpm.capable) &&
+ 			   ab->hif.bus == ATH11K_BUS_PCI;
+ 	if (ab->fw_qcom_caps) {
+ 		req.feature_list_valid = 1;
 diff --git a/drivers/net/wireless/ath/ath11k/rpm.c b/drivers/net/wireless/ath/ath11k/rpm.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..312e158215b5aae71947d05b2d065b9d69a9a63f
+index 0000000000000000000000000000000000000000..d320da03ad58a2ae11319fd645807b47824f2a57
 --- /dev/null
 +++ b/drivers/net/wireless/ath/ath11k/rpm.c
 @@ -0,0 +1,493 @@
@@ -826,7 +844,7 @@ index 0000000000000000000000000000000000000000..312e158215b5aae71947d05b2d065b9d
 +static bool runtime_pm;
 +module_param(runtime_pm, bool, 0644);
 +MODULE_PARM_DESC(runtime_pm,
-+		 "Runtime suspend an idle, associated device (needs drv_sleep); read at probe, then switched by power/control of the device (default: off)");
++		 "Runtime suspend an idle, associated device; read at probe, then switched by power/control of the device (default: off)");
 +
 +bool ath11k_rpm_wanted(void)
 +{
@@ -1369,10 +1387,18 @@ index 0000000000000000000000000000000000000000..6b92303bdf0eeae9baacee414d53d57b
 +
 +#endif
 diff --git a/drivers/net/wireless/ath/ath11k/wmi.c b/drivers/net/wireless/ath/ath11k/wmi.c
-index 755926603d75e2d89504564545a3c4c86a0aa886..69808711d10cc61768a554efc15742231175c218 100644
+index 755926603d75e2d89504564545a3c4c86a0aa886..425df97f163ee81fdec3c8c0300e996c78c4a5b8 100644
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
-@@ -312,6 +312,8 @@ int ath11k_wmi_cmd_send(struct ath11k_pdev_wmi *wmi, struct sk_buff *skb,
+@@ -12,6 +12,7 @@
+ #include <linux/types.h>
+ #include <linux/pci.h>
+ #include <linux/uuid.h>
++#include <linux/pm_runtime.h>
+ #include <linux/time.h>
+ #include <linux/of.h>
+ #include "core.h"
+@@ -312,6 +313,8 @@ int ath11k_wmi_cmd_send(struct ath11k_pdev_wmi *wmi, struct sk_buff *skb,
  
  	might_sleep();
  
@@ -1381,7 +1407,26 @@ index 755926603d75e2d89504564545a3c4c86a0aa886..69808711d10cc61768a554efc1574223
  	if (ab->hw_params.credit_flow) {
  		wait_event_timeout(wmi_ab->tx_credits_wq, ({
  			ret = ath11k_wmi_cmd_send_nowait(wmi, skb, cmd_id);
-@@ -9420,6 +9422,8 @@ int ath11k_wmi_wow_enable(struct ath11k *ar)
+@@ -8619,9 +8622,15 @@ static int ath11k_wmi_tlv_wow_wakeup_host_parse(struct ath11k_base *ab,
+ 	switch (tag) {
+ 	case WMI_TAG_WOW_EVENT_INFO:
+ 		memcpy(ev, ptr, sizeof(*ev));
+-		/* Logged always: which event woke the host from WoW sleep. */
+-		ath11k_info(ab, "wow wakeup host reason %d %s\n",
+-			    ev->wake_reason, wow_reason(ev->wake_reason));
++		/* Logged always: which event woke the host from WoW sleep. With
++		 * runtime PM this comes several times a second.
++		 */
++		if (pm_runtime_active(ab->dev))
++			ath11k_info(ab, "wow wakeup host reason %d %s\n",
++				    ev->wake_reason, wow_reason(ev->wake_reason));
++		else
++			ath11k_dbg(ab, ATH11K_DBG_WMI, "wow wakeup host reason %d %s\n",
++				   ev->wake_reason, wow_reason(ev->wake_reason));
+ 		break;
+ 
+ 	case WMI_TAG_ARRAY_BYTE:
+@@ -9420,6 +9429,8 @@ int ath11k_wmi_wow_enable(struct ath11k *ar)
  	/* DRV sleep: WMI_WOW_FLAG_ENABLE_DRV_PCIE_L1SS_SLEEP and _SYSTEM_SUSPEND_WOW */
  	if (ar->ab->drv_sleep)
  		cmd->flags = BIT(4) | BIT(5);

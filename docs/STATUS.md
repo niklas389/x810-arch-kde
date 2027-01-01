@@ -123,5 +123,6 @@ Kept as written at the time; later entries correct earlier ones.
 | [2026-12-29](log/2026-12-29.md) | Early boot, the secure element, storage speed, idle power and the 60 Hz drive |
 | [2026-12-30](log/2026-12-30.md) | The root encrypted, the hardware engine, the PIN, swap on `super`, OrangeFox, the fingerprint target in Qt, the signed repository |
 | [2026-12-31](log/2026-12-31.md) | The graphics bug and the scrolling stutter solved, the security checks, the kernel patches sorted |
+| [2027-01-01](log/2027-01-01.md) | Awake power: the 60 Hz drive, memory clock, Bluetooth and Wi-Fi at rest |
 | [Encryption plan, as it grew](log/2026-12-29-encryption-plan.md) | Questions and answers behind [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md) |
 | [Fingerprint checklist](log/2026-12-24-fingerprint-checklist.md) | The steps to a working fingerprint reader |

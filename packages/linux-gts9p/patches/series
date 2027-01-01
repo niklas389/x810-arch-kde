@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: 34b758aca302b272f8e5622b17f3909de39bbd83
+# tree: 8979218db8e6ff108ad10f623fc0c262dc561551
 #
 # 1. The port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased to v7.4
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -261,3 +261,4 @@
 0225-wifi-ath11k-let-the-shadow-timers-start-again-after-.patch
 0226-wifi-ath11k-runtime-PM-for-an-idle-associated-device.patch
 0227-bus-mhi-host-look-at-the-device-after-an-interrupt-i.patch
+0228-Bluetooth-hci_qca-take-the-votes-back-on-power-off.patch

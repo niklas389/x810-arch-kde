@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Bluetooth: hci_qca: take the votes back on power off
+
+qca_power_off() puts both sides of the in-band sleep protocol back to
+asleep, but leaves the votes for the serial clock as they were. The
+controller is mostly awake when it is switched off, so its vote stays. The
+sleep indications of the next session then find the receive side asleep
+already and take no vote back, until the controller has been awake once
+more.
+
+Seen on the tablet with hci_uart.qca_idle_uart=1: after Bluetooth was
+switched off and on, rx_vote stayed set and the UART stayed up, until the
+next HCI command.
+
+Cancel the work that takes the votes back and do it directly.
+---
+ drivers/bluetooth/hci_qca.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/bluetooth/hci_qca.c b/drivers/bluetooth/hci_qca.c
+index 0ac3190e8b19816a8eb4b4859d80f478e39b4db5..b01385b6e168c9e7f42f2f94d84e772e9f1d6d09 100644
+--- a/drivers/bluetooth/hci_qca.c
++++ b/drivers/bluetooth/hci_qca.c
+@@ -2333,6 +2333,16 @@ static void qca_power_off(struct hci_uart *hu)
+ 	cancel_work_sync(&qca->ws_awake_rx);
+ 	timer_delete_sync(&qca->wake_retrans_timer);
+ 	timer_delete_sync(&qca->tx_idle_timer);
++	cancel_work_sync(&qca->ws_rx_vote_off);
++	cancel_work_sync(&qca->ws_tx_vote_off);
++
++	/* Nobody is awake any more: a vote left from this session would keep
++	 * the UART up in the next one until both sides have voted again.
++	 */
++	if (qca->rx_vote)
++		serial_clock_vote(HCI_IBS_RX_VOTE_CLOCK_OFF, hu);
++	if (qca->tx_vote)
++		serial_clock_vote(HCI_IBS_TX_VOTE_CLOCK_OFF, hu);
+ 
+ 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
+ 	qca_flush(hu);
