@@ -4,8 +4,8 @@
 # with one discharge between two rested points.  gts9p-battery-age counts the
 # cycles as Android did and lowers the charge voltage by Samsung's table.
 pkgname=gts9p-battery-health
-pkgver=0.2.0
-pkgrel=3
+pkgver=0.3.0
+pkgrel=1
 pkgdesc="Galaxy Tab S9+ battery: measure its capacity, count its cycles, charge voltage by age"
 arch=('any')
 license=('MIT')

@@ -3,6 +3,7 @@
 """Count the battery's cycles and lower its charge voltage as it ages.
 
     gts9p-battery-age run             the service
+    gts9p-battery-age report          hand the kernel the figures once (the service)
     gts9p-battery-age status          the count and the voltage that goes with it
     gts9p-battery-age set-cycles N    set the count (root; stop the service first)
 
@@ -28,6 +29,11 @@ The voltage is set through the battery's `constant_charge_voltage`, which a
 kernel without that attribute does not have: then only the count is kept.
 Below the first step nothing is written at all, the charger stays as the
 bootloader left it.
+
+The kernel gets the cycles and the full charge as well (`cycle_count`,
+`charge_full`), which is where Plasma has the battery's health, its power and
+the time left from.  The full charge is the measured one; until there is one
+it is an estimate, what the same table of Samsung's gives for the cycles.
 """
 import json
 import os
@@ -60,6 +66,24 @@ def cycles_for_health(percent):
             return few + (many - few) * (high - percent) / (high - low)
     (high, few), (low, many) = points[-2:]
     return many + (many - few) * (low - percent) / (high - low)
+
+
+def health_for_cycles(cycles):
+    """The remaining capacity Samsung's table equates with a count, percent."""
+    points = HEALTH_AS_CYCLES
+    for (high, few), (low, many) in zip(points, points[1:]):
+        if cycles <= many:
+            break
+    return max(high - (high - low) * (cycles - few) / (many - few), 30.0)
+
+
+def measured_capacity(results):
+    """The newest measurement as it is, in percent of the design."""
+    try:
+        percent = float(results[-1]["health_percent"])
+    except (IndexError, KeyError, TypeError, ValueError):
+        return None
+    return percent if 30 <= percent <= 120 else None
 
 
 def measured_health(results):
@@ -151,12 +175,41 @@ def save(state, path=STATE):
     os.replace(path + ".new", path)
 
 
-def read_health(path=MEASURED):
+def read_results(path=MEASURED):
     try:
         with open(path, encoding="utf-8") as handle:
-            return measured_health(json.load(handle))
+            return json.load(handle)
     except (OSError, ValueError):
         return None
+
+
+def read_health(path=MEASURED):
+    return measured_health(read_results(path))
+
+
+def write_figure(name, value, supply=SUPPLY):
+    """Set a property that only keeps what it is told.  A kernel without it is
+    left alone, and so is one that has the value already."""
+    path = os.path.join(supply, name)
+    if not os.path.exists(path) or read_number(name, supply) == value:
+        return
+    try:
+        with open(path, "w", encoding="ascii") as handle:
+            handle.write(str(value))
+    except OSError as error:
+        log(f"{name} not set: {error}")
+
+
+def report(hundredths, results, supply=SUPPLY):
+    """Cycles and full charge for everything that asks the kernel."""
+    write_figure("cycle_count", hundredths // 100, supply)
+    design = read_number("charge_full_design", supply)
+    if not design:
+        return
+    percent = measured_capacity(results)
+    if percent is None:
+        percent = health_for_cycles(hundredths // 100)
+    write_figure("charge_full", round(design * percent / 100 / 1000) * 1000, supply)
 
 
 def apply_voltage(cycles, supply=SUPPLY):
@@ -180,7 +233,7 @@ def apply_voltage(cycles, supply=SUPPLY):
     return wanted
 
 
-def run():
+def load_or_begin():
     state = load()
     if state is None:
         seed = android_count()
@@ -188,6 +241,11 @@ def run():
                  "start": "android" if seed is not None else "zero"}
         log(f"count starts at {state['hundredths'] / 100:.2f} cycles ({state['start']})")
         save(state)
+    return state
+
+
+def run():
+    state = load_or_begin()
     in_force = None
     while True:
         level = read_number("capacity")
@@ -195,7 +253,9 @@ def run():
             state["hundredths"] = counted(state["hundredths"], state["level"], level)
             state["level"] = level
             save(state)
-        age = age_in_cycles(state["hundredths"], read_health())
+        results = read_results()
+        report(state["hundredths"], results)
+        age = age_in_cycles(state["hundredths"], measured_health(results))
         if voltage_for(age) != in_force:
             apply_voltage(age)
             in_force = voltage_for(age)
@@ -212,7 +272,8 @@ def status():
     cycles = age_in_cycles(state["hundredths"], health)
     print(f"cycles counted: {counted_cycles:.2f} (count began with: {state['start']})")
     if health is None:
-        print("capacity: not measured (gts9p-battery-measure)")
+        print(f"capacity: not measured (gts9p-battery-measure), estimated from the cycles:"
+              f" {health_for_cycles(counted_cycles):.0f} % of the design")
     else:
         print(f"capacity measured: at most {health:.1f} % of the design,"
               f" which stands for {cycles_for_health(health):.0f} cycles")
@@ -245,6 +306,8 @@ def set_cycles(text):
 def main(argv):
     if argv[1:] == ["run"]:
         run()
+    elif argv[1:] == ["report"]:
+        report(load_or_begin()["hundredths"], read_results())
     elif argv[1:] == ["status"]:
         return status()
     elif len(argv) == 3 and argv[1] == "set-cycles":

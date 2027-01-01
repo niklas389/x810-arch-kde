@@ -2,9 +2,12 @@
 [Unit]
 Description=Count the battery's cycles, lower its charge voltage with age
 ConditionPathExists=/sys/class/power_supply/sm5714-battery
+# UPower looks once whether a battery has a full charge at all
+Before=upower.service
 
 [Service]
 Type=simple
+ExecStartPre=-/usr/bin/gts9p-battery-age report
 ExecStart=/usr/bin/gts9p-battery-age run
 Restart=on-failure
 RestartSec=60
