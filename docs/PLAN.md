@@ -41,10 +41,14 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
 - [ ] Automatic brightness in dim light: look at it with the filter of `gts9p-sensors` 0.4.4-5.
 - [ ] Fingerprint light: the rest of the screen still changes its colours slightly. 0239 (-68) can
       correct it; left: photos for the table, load it at the start, try it.
-- [ ] `linux-gts9p` -69 on the tablet (0239 to 0242), then: charging at a warm and a cool battery (0240),
-      bit 10 of the gauge's `AUX_STAT` (a factor of 2.5 in the current), the stock system's brightness
-      for the fingerprint light against misses (`fod_level` 1975), what `acl` and `elvss_temp` save.
-- [ ] Battery capacity: one measured discharge with `gts9p-battery-measure`, then report it to Plasma.
+- [x] `linux-gts9p` -70 and `gts9p-battery-health` 0.3.0 on the tablet: health, cycles, power and time
+      left in UPower; the gauge's current needs no factor.
+- [ ] Charging with -70: as usual, and with a warm and a cool battery (0240).
+- [ ] `gts9p-mtp.service` starts again every minute while no computer is connected: needless wakeups.
+- [ ] Fingerprint light: does `acl=0` already stop the change of colours? If not, the photos. Then the
+      stock system's brightness against misses (`fod_level` 1975).
+- [ ] What `acl=1` and `elvss_temp` save. If `acl` stays on, switch it off while the reader is lit.
+- [ ] Battery capacity: one measured discharge with `gts9p-battery-measure`; it replaces the estimate.
 - [ ] Extra brightness for sunlight: the panel's 650 instead of 420 cd/m². The owner's decision.
 - [x] 60 Hz by itself on a still picture (0229, 0230, 0238; `gts9p-still-rate`): on the tablet since 2027-01-01.
       Three choices in Galaxy Companion: always, only when bright (from level 170; the default), off.

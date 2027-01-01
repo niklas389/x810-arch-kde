@@ -9,7 +9,7 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 | Part | State |
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
-| Kernel | `linux-gts9p` 7.4.0-67 (build r82), mainline 7.4 with the patch series. Installed and started 2027-01-01; a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
+| Kernel | `linux-gts9p` 7.4.0-70 (build r85), mainline 7.4 with the patch series. Installed and started 2027-01-01; a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
 | Device packages | `gts9p-device` 1.0.982-37, `gts9p-sensors` 0.4.4-5, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1, `qqc2-desktop-style` 6.33.0-1.1 |
 | Galaxy Companion | `galaxy-companion-kde` 0.6.1, `galaxy-companion-gts9p` 1.1.0.166-30 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
@@ -53,7 +53,7 @@ installation has the same packages.
 | Storage | 1.6 to 1.8 GB/s for large files, encrypted ([STORAGE-SPEED.md](STORAGE-SPEED.md)) |
 | Memory | 10.88 GiB usable; compressed swap in memory first (zswap), then `super` |
 | Video | H.264, HEVC, VP9 and AV1 decoded in hardware through ffmpeg; Firefox uses it for H.264 and HEVC only |
-| Power | Temperature alarms, watchdog, charge voltage lowered with battery age, three power profiles |
+| Power | Temperature alarms, watchdog, charge voltage lowered with battery age, three power profiles; battery health (estimated from the cycles until it is measured), cycles, power and time left in UPower |
 | Applications | Galaxy Companion, Obsidian, 1Password (starts and updates itself; signing in not tried yet), Steam for ARM64 (one game played with the ARM Proton) |
 
 ## Known problems
@@ -64,10 +64,10 @@ installation has the same packages.
   120 Hz. The 60 Hz drive saves 0.6 to 0.8 W. With -67 the kernel can use it by itself
   while nothing moves (Galaxy Companion 0.6.0); on the tablet since
   2027-01-01. Below about level 150 each change shows a very slight flicker.
-- **Standby drain** is at most about a quarter of a percent per hour since two supplies go
-  off in sleep (-58); before it was 0.85. The exact figure of a whole night is missing.
-- **Charging a warm battery** (from 42 °C) goes to 4.38 V, where the stock system stops at 4.15 V;
-  a cool one (10 to 15 °C) gets more current than there. Corrected in -69, not on the tablet yet.
+- **Standby drain** is down since two supplies go off in sleep (-58): 0.07 % per hour over 4.4 hours
+  (-67), before it was 0.85. The exact figure of a whole night is missing.
+- **Charging with -70** is not checked yet. Since -69 a warm battery (from 42 °C) is charged to
+  4.15 V instead of 4.38 V, and a cool one (up to 15 °C) with 2.35 A at most, as on the stock system.
 - **S Pen** sometimes goes dead in a window until it is lifted away from the screen, or keeps
   hold of what it let go of. Most likely KWin's bugs 522419 and 526831; the fix is left to KDE.
 - **Automatic brightness** (Plasma's) swung in dim light: the light on the sensor jumps, and
