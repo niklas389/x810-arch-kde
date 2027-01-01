@@ -9,16 +9,16 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 order=(qrtr rmtfs tqftpserv lv2-bankstown gts9p-wifi-firmware gts9p-sensors
   gts9p-fingerprint gts9p-camera unl0kr gts9p-early-boot linux-gts9p gts9p-speaker-dsp gts9p-device galaxy-companion-gts9p
   galaxy-companion-kde gts9p-screen-corners gts9p-fingerprint-target gts9p-pen-cursor gts9p-display-calibration gts9p-battery-health networkmanager
-  ffmpeg x810-keyring)
+  ffmpeg qqc2-desktop-style x810-keyring)
 [ $# = 0 ] || order=("$@")
 pacman -S --needed --noconfirm base-devel git meson rust zstd linux-firmware-atheros
 id builder >/dev/null 2>&1 || useradd -m builder
 work=/home/builder/work; mkdir -p "$work" "${SRCDEST:=/home/builder/src}"
 for p in "${order[@]}"; do
   # makepkg runs with -d: what a package needs to build is installed here.
-  # ffmpeg is built against the libraries it depends on: these as well.
+  # These are built against the libraries they depend on: these as well.
   mapfile -t need < <(source "$root/packages/$p/PKGBUILD" >/dev/null 2>&1; printf '%s\n' "${makedepends[@]}"
-    [ "$p" != ffmpeg ] || printf '%s\n' "${depends[@]}")
+    case $p in ffmpeg|qqc2-desktop-style) printf '%s\n' "${depends[@]}" ;; esac)
   # Only what is missing: pacman -S would also put back the version of its
   # database where the builder has a newer one of a package.
   [ ${#need[@]} = 0 ] || [ -z "${need[0]}" ] || mapfile -t need < <(pacman -T "${need[@]}")

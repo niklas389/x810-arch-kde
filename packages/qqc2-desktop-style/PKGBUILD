@@ -1,0 +1,52 @@
+# Arch Linux's qqc2-desktop-style 6.33.0-1 with one patch: a pen can hold the
+# scroll bar.  KDE's Qt Quick applications only show where the view stands while
+# the tablet is in tablet mode or was touched last, and then the bar took nothing,
+# the S Pen included (x810-scrollbar-pen.patch).
+#
+# Differences from Arch's PKGBUILD, all marked "x810": the architecture, the
+# release and the patch.  The release sorts above Arch's -1 and below its next
+# one: an update of Arch's package replaces this build.
+#
+# Maintainer: Antonio Rojas <arojas@archlinux.org>
+
+pkgname=qqc2-desktop-style
+pkgver=6.33.0
+pkgrel=1.1 # x810
+pkgdesc='A style for Qt Quick Controls 2 to make it follow your desktop theme'
+arch=(aarch64) # x810
+url='https://develop.kde.org/products/frameworks/'
+license=(LGPL-2.0-only
+         LGPL-3.0-only)
+depends=(libstdc++
+         glibc
+         kcolorscheme
+         kconfig
+         kiconthemes
+         kirigami
+         qt6-base
+         qt6-declarative
+         sonnet)
+makedepends=(extra-cmake-modules
+             qt6-tools)
+groups=(kf6)
+source=(https://download.kde.org/stable/frameworks/${pkgver%.*}/$pkgname-$pkgver.tar.xz{,.sig}
+        x810-scrollbar-pen.patch) # x810
+sha256sums=('5624e9c7c5f6d42bc9fe156566b54c03bc055c9e75b486dd03e499d28566b914'
+            'SKIP'
+            '3c98b179a0013025174beeedba4a2aa26e28188e2f5ed3634a5046b283e5f017')
+validpgpkeys=(53E6B47B45CEA3E0D5B7457758D0EE648A48B3BB  # David Faure <faure@kde.org>
+              90A968ACA84537CC27B99EAF2C8DF587A6D4AAC1) # Nicolas Fella <nicolas.fella@kde.org>
+
+prepare() { # x810
+  patch -d $pkgname-$pkgver -Np1 < x810-scrollbar-pen.patch
+}
+
+build() {
+  cmake -B build -S $pkgname-$pkgver \
+    -DBUILD_TESTING=OFF
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+}

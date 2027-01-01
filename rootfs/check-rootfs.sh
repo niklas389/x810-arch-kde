@@ -77,6 +77,8 @@ grep -q 'kept its connection through sleep' "$new/usr/bin/NetworkManager" || err
 # ffmpeg is this repository's build: Firefox, Qt Multimedia and mpv reach the
 # tablet's video decoder through it (the text is of its last patch).
 grep -q 'buffers are still with the user' "$new"/usr/lib/libavcodec.so.[0-9]* || err "ffmpeg is not the patched build (packages/ffmpeg)"
+ls -d "$new"/var/lib/pacman/local/qqc2-desktop-style-[0-9]*.1 >/dev/null 2>&1 || err "qqc2-desktop-style is not the patched build (packages/qqc2-desktop-style)"
+[ -x "$new/usr/libexec/gts9p-still-rate" ] && [ -e "$new/usr/lib/systemd/system/multi-user.target.wants/gts9p-still-rate.service" ] || err "the choice for the screen's 60 Hz is not applied at the start"
 grep -q 'av1_v4l2m2m' "$new"/usr/lib/libavcodec.so.[0-9]* || err "ffmpeg has no V4L2 decoder for AV1"
 grep -q 'the decoder has stopped without a frame' "$new"/usr/lib/libavcodec.so.[0-9]* || err "ffmpeg is older than 2:9.1-4.2 (the end of a stream)"
 [ ! -e "$new/usr/lib/systemd/user/galaxy-companion-idle-refresh.service" ] || err "the Mutter-only idle refresh service is in the image"

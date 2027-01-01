@@ -1,0 +1,30 @@
+--- a/org.kde.desktop/ScrollBar.qml
++++ b/org.kde.desktop/ScrollBar.qml
+@@ -21,7 +21,26 @@
+     hoverEnabled: true
+ 
+     stepSize: 0.02
+-    interactive: !Kirigami.Settings.hasTransientTouchInput
++    // With touch the bar only shows the position, so that a finger scrolls the
++    // view beside it.  A pen is precise and has no other way to hold the bar:
++    // it may while it is over it, and until it lets go.
++    interactive: !Kirigami.Settings.hasTransientTouchInput || penOver.running || pressed
++
++    // An item of its own: a handler makes its item accept every press.
++    Item {
++        anchors.fill: parent
++
++        HoverHandler {
++            acceptedDevices: PointerDevice.Stylus
++            onPointChanged: penOver.restart()
++        }
++    }
++
++    // A handler is not told that the pen has left, only each movement over it.
++    Timer {
++        id: penOver
++        interval: 1000
++    }
+ 
+     // Workaround for https://bugreports.qt.io/browse/QTBUG-106118
+     Binding on visible {

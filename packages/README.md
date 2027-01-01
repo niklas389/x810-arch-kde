@@ -50,6 +50,7 @@ These replace Arch's package of the same name. Each PKGBUILD says what differs.
 | `networkmanager` | Keeps a Wi-Fi connection that stayed up during sleep |
 | `ffmpeg` | Hands over the hardware decoder's pictures without a copy; AV1 |
 | `vulkan-freedreno` | A fix from Mesa's main branch for wrong pictures in GTK 4; goes when Arch has it |
+| `qqc2-desktop-style` | Lets the S Pen drag scroll bars in KDE's touch-friendly apps |
 | `gtk2` | Needed by Steam; no longer in Arch's repositories |
 
 ## Applications
