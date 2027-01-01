@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Home: which device this is.
+// Home: which device this is and how it is doing; the rows of the upper card
+// open the page with the details.
 
 import QtQuick
 import QtQuick.Controls as QQC2
@@ -9,6 +10,11 @@ import org.kde.kirigamiaddons.formcard as FormCard
 import GalaxyCompanion
 
 FormCard.FormCardPage {
+    // The readings are only refreshed while the page is on screen.
+    onVisibleChanged: Home.active = visible
+    Component.onCompleted: Home.active = visible
+    Component.onDestruction: Home.active = false
+
     ColumnLayout {
         Layout.fillWidth: true
         Layout.topMargin: Kirigami.Units.gridUnit
@@ -43,14 +49,69 @@ FormCard.FormCardPage {
 
     FormCard.FormCard {
         Layout.topMargin: Kirigami.Units.gridUnit
+        visible: battery.visible || Home.shows.pen || Home.shows.keyboard || check.visible
+
+        LinkDelegate {
+            id: battery
+
+            visible: value.length > 0
+            page: "battery"
+            icon.name: "battery-good-symbolic"
+            text: App.tr("Battery")
+            description: Home.status.battery.note
+            value: Home.status.battery.value
+        }
+
+        LinkDelegate {
+            visible: value.length > 0
+            page: "battery"
+            icon.name: "weather-clear-night-symbolic"
+            text: "Last sleep"
+            description: Home.status.sleep.note
+            value: Home.status.sleep.value
+        }
+
+        LinkDelegate {
+            visible: Home.shows.pen
+            page: "pen"
+            icon.name: "input-tablet-symbolic"
+            text: App.tr("S Pen")
+            description: Pen.status.pen
+            // Nothing in place of a level it has not read yet.
+            value: Pen.status.battery.level > 0 ? Pen.status.battery.text : ""
+        }
+
+        LinkDelegate {
+            visible: Home.shows.keyboard
+            page: "keyboard"
+            icon.name: "input-keyboard-symbolic"
+            text: App.tr("Cover keyboard")
+            value: CoverKeyboard.cover.connected ? App.tr("Connected") : App.tr("Disconnected")
+        }
+
+        LinkDelegate {
+            id: check
+
+            visible: value.length > 0
+            page: "encryption"
+            icon.name: "security-high-symbolic"
+            text: "Startup check"
+            description: Home.status.check.note
+            value: Home.status.check.value
+        }
+    }
+
+    FormCard.FormCard {
+        Layout.topMargin: Kirigami.Units.gridUnit
 
         Repeater {
-            model: Home.rows
+            model: Home.status.rows
 
             ValueDelegate {
                 required property var modelData
 
                 text: modelData.title
+                description: modelData.note
                 value: modelData.value
             }
         }

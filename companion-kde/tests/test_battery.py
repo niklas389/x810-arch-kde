@@ -3,7 +3,7 @@ import unittest
 
 from tests.fake_tablet import FakeTablet, application, settle, wait_for
 
-from galaxy_companion_kde import battery_bridge
+from galaxy_companion_kde import battery_bridge, last_sleep
 from galaxy_companion_kde.battery_bridge import BatteryBridge
 
 
@@ -35,6 +35,19 @@ class Readings(unittest.TestCase):
             "Full charge capacity": "9,585 mAh", "Design voltage": "up to 4.47 V",
             "Charge thresholds": "No limit", "Technology": "Lithium-ion",
         })
+
+    def test_the_last_sleep(self):
+        self.assertEqual(self.shown()["lastSleep"], {
+            "value": "8 h 0 min", "note": "Battery used: 1.0 % (0.13 % per hour)"})
+        for line, value, note in (
+                ("1500000 20090 20080 -9 -9", "25 min", "Battery used: 0.0 %"),
+                ("20000 20090 20092 -9 -9", "Less than a minute", "Battery used: 0.0 %"),
+                ("7200000 10000 15000 9 9", "2 h 0 min", "Charged by 19.9 %"),
+                ("0 0 0 0 0", "", ""), ("", "", "")):
+            self.tablet.write("gauge", {"last_sleep": line})
+            self.assertEqual(self.shown()["lastSleep"], {"value": value, "note": note}, line)
+        (self.tablet.root / "gauge/last_sleep").unlink()
+        self.assertIsNone(last_sleep.read())
 
     def test_on_battery(self):
         self.tablet.write("power_supply/sm5714-battery",

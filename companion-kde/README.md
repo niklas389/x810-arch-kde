@@ -1,8 +1,10 @@
 # Galaxy Companion for KDE Plasma
 
-A Kirigami window for [Galaxy Companion](https://github.com/kat1ewolf/galaxy-companion),
-the hardware settings application of the Galaxy Tab S9 Linux ports. Upstream's
-window is GTK 4 / libadwaita; this one is Qt Quick, for Plasma.
+Galaxy Companion brings the settings for your tablet's hardware together in one
+app: S Pen actions, battery protection, screen mode, sound, fingerprints and
+encryption. This is the version for KDE Plasma, built with Kirigami, of
+[Galaxy Companion](https://github.com/kat1ewolf/galaxy-companion) for the
+Galaxy Tab S9 Linux ports.
 
 Only the window is new. Everything it reads and changes goes through
 upstream's own Python modules, device profiles, session service, privileged
@@ -83,19 +85,19 @@ pages say so when it does not run, and what does not work without it.
 
 | Page | What it has |
 |---|---|
-| Home | The device, its picture and model, and the system summary |
+| Home | The device, its picture and model; battery, last sleep, S Pen, cover keyboard and startup check, each leading to its page; storage and memory in use and the system summary |
 | S Pen | Picture and state of the pen, its information and battery, touch rejection and digitizer switches, remote features and mode, an action for the button and each air gesture, pointer mode, and a box to try the pen in (pressure, tilt, button) |
 | Cover keyboard | The connected cover, the compatible covers, "Forget" for a remembered cover, an action for every special key, "Restore defaults" |
-| Sound & vibration | Equalizer presets and bands, speaker protection status, vibration for notifications |
-| Display & touch | Automatic brightness (`gts9p-auto-brightness`) and forgetting the level it learned from brightness set by hand, the refresh rate (120 Hz, or 60 Hz in the panel's power-saving drive, a mode KWin is asked for through `kscreen-doctor`), screen colours (Vivid or Natural, with `gts9p-display-calibration`), increased touch sensitivity, double tap to wake. Not a page of upstream's: upstream has touch sensitivity on System and double tap on Battery |
+| Sound & vibration | Presets for the speakers, speaker protection status, vibration for notifications |
+| Display & touch | Automatic brightness (`gts9p-auto-brightness`) and resetting what it learned, a fixed refresh rate of 60 Hz (the panel's power-saving drive, set through `kscreen-doctor`), the adaptive refresh rate (`gts9p-still-rate`: 60 Hz while nothing moves; always, only when the screen is bright, or off), screen mode (Vivid or Natural, with `gts9p-display-calibration`), increased touch sensitivity, double tap to wake. Not a page of upstream's: upstream has touch sensitivity on System and double tap on Battery |
 | System | Torch and its brightness, an action for a double press and a hold of each hardware button, USB data |
 | Dualboot | The saved systems with "On next restart" / "Restart now" / "Keep this system", the storage shares, restart into recovery or Download mode, switching without the password, factory reset |
 | Fingerprint | The fingers fprintd has, adding one (it becomes "Fingerprint N"; progress, cancel), an optional name of one's own for each, testing, deleting, the diagnostics log |
-| Background apps | Which applications stand still while the screen is off. Not a page of upstream's; shown when `/usr/libexec/gts9p-app-freeze` is there. See below |
+| Background apps | Which apps are paused while the screen is off. Not a page of upstream's; shown when `/usr/libexec/gts9p-app-freeze` is there. See below |
 | Encryption | Whether the tablet is encrypted, by what, the boot PIN, the recovery key, the copy of the header, what the next start is asked for and what came of the last PIN; asking for a new boot PIN or for the encryption at the next start, taking that back, Plasma's restart screen; the commands for what needs a key typed; a warning while the storage is not encrypted, when a locked tablet switches off, and what the check at the start found. Not a page of upstream's; shown when `/usr/bin/gts9p-encryption` (`packages/linux-gts9p`) is there. See below |
-| Battery | Level and readings, charger, fast charging, charge limit, Wi-Fi in sleep, details |
+| Battery | Level and readings, charger, fast charging, charge limit, what the last sleep used, Wi-Fi in sleep, details |
 | Sensors | Compass, accelerometer, gyroscope, magnetometer and ambient light, read while the page is on screen |
-| Developer | USB and wireless debugging with the allowed computers, revoking them, deep sleep |
+| Developer | USB and wireless debugging with the allowed computers, revoking them |
 | About | Versions, the device profile and its features, credits |
 
 An action is chosen in a dialog: the list of actions, and for three of them a
@@ -125,8 +127,8 @@ fingerprint data warning with its Developer options.
 
 ## The Background apps page
 
-Applications chosen here stand still while the screen is off. Steam is chosen
-from the start. Not a page of upstream's.
+Apps selected here are paused while the screen is off. Steam is selected by
+default. Upstream has no such page.
 
 - **The service.** `gts9p-app-freeze` (`app_freeze.py`, without Qt) runs in the
   session. Once every connected screen has been off for 30 seconds it watches
@@ -190,7 +192,7 @@ The rest of the page is about three protections of `packages/linux-gts9p`:
 - **Language.** Upstream speaks a language only if GNOME Shell's translation
   for it is installed, which on a Plasma system means always English. This
   window follows the locale (`i18n.py`). The texts upstream does not have are
-  English only: the notes about the session service, about a missing
+  English only: the notes about the session service and a missing
   fingerprint reader, the Encryption page, and those named below.
 - **Errors are shown.** Where upstream silently puts a switch back, this
   window also says why, with the helper's own message, in a notification at
@@ -205,16 +207,23 @@ The rest of the page is about three protections of `packages/linux-gts9p`:
 - **Speaker protection** is on the Sound page; upstream has it on its
   Developer page. The Developer page is shown for debugging or deep sleep
   only.
-- **System.** The USB data row ends "Applies only while Linux runs."
-  (upstream: "…while Fedora runs.").
+- **Sleep mode.** Upstream's Developer page has a switch for what the kernel
+  calls deep sleep. It is left out: light sleep, the kernel's name for the
+  normal mode, already takes the whole processor to its deepest state, and the
+  other one saves nothing more and has failed to wake. Where it was switched
+  on before, the page offers the way back.
+- **Equalizer.** The presets only, without the eight bands. Balanced is
+  Samsung's original tuning, unchanged. Upstream shaped the other presets on
+  top of it; they aren't measured from One UI.
+- **System.** The USB data row says "while Linux is running" (upstream: "while
+  Fedora runs").
 - **Sensors.** Upstream's sentence about GNOME's automatic brightness is left
   out. The streams are upstream's own `SensorStream` (`Gio.Subprocess`), not
   a `QProcess`: it already parses and smooths the readings.
 - **Dualboot.** Upstream has no confirmation window for a switch or a
   special restart: its polkit password is the confirmation, and "Switch
   systems without the password" removes that too. Here every one of them asks
-  first and says what is written and whether the device restarts (our own
-  texts, English in every language); the description of the password switch
+  first and says what happens next (our own texts, English in every language); the description of the password switch
   is ours for the same reason. The factory reset asks with upstream's text.
   Also different: while something is being written every button of the page
   is disabled, and after a failure the helper's reason stays on screen above
@@ -232,8 +241,8 @@ The rest of the page is about three protections of `packages/linux-gts9p`:
   page does not watch the lock screen (upstream stops an operation when
   GNOME's screen locks). Closing the window cancels a running operation first.
 - **S Pen.** The test box draws from the window's tablet events. "Show the
-  pen when it goes back in" has a note that the panel is drawn by a GNOME
-  Shell extension.
+  pen when it goes back in" has a note that the panel isn't available on
+  Plasma: a GNOME Shell extension draws it.
 - **Actions.** The whole row opens the chooser. The command dialog starts
   empty unless the row has a command (upstream fills in whatever the row's
   target is, an application's desktop file included). An application's icon
@@ -281,7 +290,7 @@ repeats from upstream's GTK modules (which cannot be imported without GTK)
 against upstream's source; that every translated text is one upstream has and
 every icon exists; and the window itself, loaded without a screen: every page
 at 1400×876, 876×1400 and 420×760 without a warning from these files, and the
-taps that matter (a confirmation before USB debugging, deep sleep, the factory
+taps that matter (a confirmation before USB debugging, the factory
 reset, deleting a fingerprint, a boot PIN and encrypting; a switch that goes back after a refusal;
 choosing an action, an application and a key; a system switch; the pen's test
 box).

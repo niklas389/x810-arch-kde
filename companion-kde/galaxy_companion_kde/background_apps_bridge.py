@@ -89,7 +89,7 @@ class BackgroundAppsBridge(PolledBridge):
         try:
             app_freeze.save(choice)
         except OSError as error:
-            self.changeFailed.emit(f"The choice could not be saved: {error.strerror}")
+            self.changeFailed.emit(f"Couldn't save your selection: {error.strerror}")
         # Whatever happened: show what the service will read.
         self._show()
 

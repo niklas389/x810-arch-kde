@@ -25,14 +25,14 @@ class Developer(unittest.TestCase):
 
     def test_features(self):
         features = self.bridge.features
-        self.assertTrue(features["debugging"] and features["usbSupported"] and features["sleep"])
+        self.assertTrue(features["debugging"] and features["usbSupported"])
         self.assertIn("on port 5555", features["wirelessBody"])
 
     def test_everything_off(self):
         self.assertEqual(self.read(), {
             "usb": False, "wireless": False, "approved": "2 computers always allowed",
             "addresses": "Not connected", "daemon": "Off",
-            "deepSleep": False, "sleepInUse": "Light sleep"})
+            "deepSleep": False})
 
     def test_turning_debugging_on_runs_the_helper(self):
         self.bridge.setDebugging(True, True)
@@ -70,20 +70,18 @@ class Developer(unittest.TestCase):
         self.tablet.adb_keys.write_text("key-one laptop\n")
         self.assertEqual(self.read()["approved"], "1 computer always allowed")
 
-    def test_deep_sleep(self):
-        self.bridge.setDeepSleep(True)
-        self.assertEqual(self.tablet.helper_runs, [["sleep-mode", "set", "deep"]])
-        self.assertTrue(wait_until(lambda: self.bridge.state["deepSleep"]))
-        self.tablet.write("power", {"mem_sleep": "s2idle [deep]"})
-        self.assertEqual(self.read()["sleepInUse"], "Deep sleep")
-        self.tablet.helper_runs.clear()
-        self.bridge.setDeepSleep(False)
+    def test_deep_sleep_left_on_can_be_switched_off(self):
+        self.tablet.deep_flag.touch()
+        self.assertTrue(self.read()["deepSleep"])
+        self.bridge.useNormalSleep()
         self.assertEqual(self.tablet.helper_runs, [["sleep-mode", "set", "light"]])
         self.assertTrue(wait_until(lambda: not self.bridge.state["deepSleep"]))
+        self.tablet.write("power", {"mem_sleep": "s2idle [deep]"})
+        self.assertTrue(self.read()["deepSleep"])
 
-    def test_deep_sleep_refused(self):
+    def test_normal_sleep_refused(self):
         self.tablet.helper_failure = "not authorized"
-        self.bridge.setDeepSleep(True)
+        self.bridge.useNormalSleep()
         self.assertTrue(wait_until(lambda: self.failures))
         self.assertEqual(self.failures, ["Sleep mode could not be changed: not authorized"])
 

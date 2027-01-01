@@ -15,12 +15,12 @@ class Refused(str):
 def failure(exit_code, crashed, output):
     """Why a helper run failed, in words for the user; None when it worked."""
     if crashed:
-        return output or "the helper crashed"
+        return output or "something went wrong"
     if exit_code == 0:
         return None
     if exit_code in PKEXEC_REFUSED:
         return Refused(output or "not authorized")
-    return output or f"the helper exited with {exit_code}"
+    return output or f"something went wrong (code {exit_code})"
 
 
 def run_privileged(parent, argv, done, typed=None):

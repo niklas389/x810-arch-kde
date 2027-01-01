@@ -22,7 +22,7 @@ from tests.fake_tablet import (FakeBoot, FakeEncryption, FakeFingerprintManager,
                                sensor_stream, settle, wait_for, wait_until)
 from tests import upstream_source
 from tests.test_app_freeze import details
-from tests.test_display import FakeBrightness, FakeColour, FakeRefresh
+from tests.test_display import FakeBrightness, FakeColour, FakeRefresh, FakeStill
 from tests.test_hardware import DOCKED
 from tests.test_system import FakeTorchService
 
@@ -160,9 +160,9 @@ class Helper(unittest.TestCase):
         self.assertIsNone(helper.failure(0, False, ""))
         self.assertEqual(helper.failure(1, False, "this device has no charge limit"),
                          "this device has no charge limit")
-        self.assertEqual(helper.failure(3, False, ""), "the helper exited with 3")
+        self.assertEqual(helper.failure(3, False, ""), "something went wrong (code 3)")
         self.assertEqual(helper.failure(126, False, ""), "not authorized")
-        self.assertEqual(helper.failure(0, True, ""), "the helper crashed")
+        self.assertEqual(helper.failure(0, True, ""), "something went wrong")
 
     def run_with_fake_pkexec(self, argv, typed=None):
         """pkexec replaced by a script that just runs the command."""
@@ -243,8 +243,11 @@ class Window(unittest.TestCase):
         cls.pen = PenBridge(hardware, settings, app)
         cls.brightness = FakeBrightness()
         cls.refresh = FakeRefresh()
+        cls.still = FakeStill()
+        cls.home = HomeBridge(cls.app_bridge.pages, app)
         cls.display = DisplayBridge(app, privileged=cls.tablet.privileged, colour=FakeColour(),
-                                    brightness=cls.brightness, refresh=cls.refresh)
+                                    brightness=cls.brightness, refresh=cls.refresh,
+                                    still=cls.still)
         main.register({
             "App": cls.app_bridge,
             "Preferences": SettingsBridge(settings, app),
@@ -254,7 +257,7 @@ class Window(unittest.TestCase):
                  "icon": "system-file-manager"},
                 {"id": "org.kde.konsole.desktop", "name": "Konsole",
                  "icon": "utilities-terminal"}]),
-            "Home": HomeBridge(len(cls.app_bridge.pages), app),
+            "Home": cls.home,
             "Pen": cls.pen,
             "CoverKeyboard": KeyboardBridge(hardware, settings, app),
             "Sound": SoundBridge(app, applier=lambda gains: True),
@@ -283,7 +286,7 @@ class Window(unittest.TestCase):
     @classmethod
     def close(cls):
         for polled in (cls.battery, cls.speakers, cls.developer, cls.sensors, cls.pen,
-                       cls.encryption, cls.background_apps):
+                       cls.encryption, cls.background_apps, cls.home):
             polled.active = False
         cls.window.close()
         settle()
@@ -392,7 +395,7 @@ class Window(unittest.TestCase):
         self.tap(self.control("Firefox"))
         self.assertEqual(app_freeze.load()["apps"], ["steam", "firefox"])
         self.assertTrue(self.control("Firefox").property("checked"))
-        self.tap(self.control("Pause chosen apps"))
+        self.tap(self.control("Pause selected apps"))
         self.assertFalse(app_freeze.load()["enabled"])
         self.assertFalse(self.control("Firefox").property("enabled"))
         self.assert_no_messages()
@@ -444,13 +447,38 @@ class Window(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not self.developer.state["usb"]))
         self.assert_no_messages()
 
-    def test_deep_sleep_asks_first(self):
+    def test_sleep_is_only_on_the_developer_page_to_get_out_of_deep_sleep(self):
         self.show("developer")
-        self.tap(self.control("Deep sleep"))
-        self.assertTrue(self.shown("Use deep sleep?"))
-        self.tap(self.control("Cancel"))
-        self.assertEqual(self.tablet.helper_runs, [])
-        self.assertFalse(self.control("Deep sleep").property("checked"))
+        self.assertFalse(self.shown("Use standard sleep mode"))
+        self.tablet.deep_flag.touch()
+        self.developer.refresh()
+        self.assertTrue(wait_until(lambda: self.developer.state["deepSleep"]))
+        pause(200)
+        self.tap(self.control("Use standard sleep mode", "description"))
+        self.assertEqual(self.tablet.helper_runs, [["sleep-mode", "set", "light"]])
+        self.assertTrue(wait_until(lambda: not self.developer.state["deepSleep"]))
+        self.assert_no_messages()
+
+    def test_home_leads_to_the_pages(self):
+        self.assertTrue(wait_until(lambda: self.home.status["battery"]["value"]))
+        pause(200)
+        self.assertEqual(self.control("Battery", "value").property("value"), "76 %")
+        self.assertEqual(self.control("Cover keyboard", "value").property("value"), "Connected")
+        self.tap(self.control("Last sleep", "value"))
+        self.assertEqual(self.window.property("currentPage"), "battery")
+        self.assertFalse(self.home.active)
+        self.assert_no_messages()
+
+    def test_choosing_when_a_still_picture_goes_to_60_hz(self):
+        self.show("display")
+        self.assertTrue(self.control("Only when the screen is bright").property("checked"))
+        self.tap(self.control("Always"))
+        self.assertEqual(self.tablet.helper_runs, [["gts9p-still-rate", "set", "all"]])
+        # The helper here saves nothing: the page goes back to what is in effect.
+        self.assertTrue(wait_until(lambda: not self.display.stillRate["busy"]))
+        pause(100)
+        self.assertTrue(self.control("Only when the screen is bright").property("checked"))
+        self.assertFalse(self.control("Always").property("checked"))
         self.assert_no_messages()
 
     def test_choosing_an_action_for_a_button(self):
@@ -501,19 +529,19 @@ class Window(unittest.TestCase):
     def test_forgetting_the_learned_brightness(self):
         self.brightness.factor = 1.5
         self.show("display")
-        self.assertTrue(self.shown("Learned from your changes: 50 % brighter than the built-in levels."))
-        self.tap(self.control("Forget the learned brightness"))
+        self.assertTrue(self.shown("Your preference: 50 % brighter than standard."))
+        self.tap(self.control("Reset learned brightness"))
         self.assertEqual(self.brightness.factor, 1.0)
-        self.assertTrue(self.shown("Nothing learned: the built-in levels are in use."))
-        self.assertFalse(self.control("Forget the learned brightness").property("enabled"))
+        self.assertTrue(self.shown("No changes learned yet."))
+        self.assertFalse(self.control("Reset learned brightness").property("enabled"))
         self.assert_no_messages()
 
     def test_the_power_saving_refresh_rate_is_a_switch(self):
         self.show("display")
-        self.tap(self.control("Power-saving 60 Hz"))
+        self.tap(self.control("Always use 60 Hz"))
         self.assertTrue(self.refresh.on)
         self.assertTrue(self.display.savingRefresh)
-        self.tap(self.control("Power-saving 60 Hz"))
+        self.tap(self.control("Always use 60 Hz"))
         self.assertFalse(self.refresh.on)
         self.assert_no_messages()
 
@@ -544,7 +572,7 @@ class Window(unittest.TestCase):
         self.tap(self.control("Restart now"))
         self.assertTrue(self.shown("Restart into One UI?"))
         self.assertEqual(self.boot.calls, [("status",)])
-        self.tap(self.control("Write and restart"))
+        self.tap(self.control("Switch and restart"))
         self.assertEqual(self.boot.calls, [("status",), ("switch", "android", True)])
         self.assertFalse(self.control("Restart now").property("enabled"))
         self.assertTrue(self.shown("The boot partitions are written."))
@@ -553,7 +581,7 @@ class Window(unittest.TestCase):
     def test_a_cancelled_switch_writes_nothing(self):
         self.show("dualboot")
         for button, question in (("Restart now", "Restart into One UI?"),
-                                 ("On next restart", "Start One UI on the next restart?")):
+                                 ("On next restart", "Use One UI after the next restart?")):
             self.tap(self.control(button))
             self.assertTrue(self.shown(question))
             self.tap(self.control("Cancel"))
@@ -565,7 +593,7 @@ class Window(unittest.TestCase):
     def test_on_next_restart_asks_first(self):
         self.show("dualboot")
         self.tap(self.control("On next restart"))
-        self.tap(self.control("Write boot partitions"))
+        self.tap(self.control("Confirm"))
         self.assertEqual(self.boot.calls[:2], [("status",), ("switch", "android", False)])
         self.assert_no_messages()
 
@@ -580,7 +608,7 @@ class Window(unittest.TestCase):
         self.assertEqual(self.boot.calls, [("status",)])
         self.tap(restart[0])
         self.assertTrue(self.shown("Restart into Recovery?"))
-        self.tap(self.control("Restart the device"))
+        self.tap(self.control("Restart tablet"))
         self.assertEqual(self.boot.calls, [("status",), ("reboot", "recovery")])
 
     # Encryption: the states and what each tap leads to.  Pictures of the
@@ -827,7 +855,7 @@ class Window(unittest.TestCase):
 
     def test_without_a_reader_the_page_says_so(self):
         self.show("fingerprint", prints=None)
-        self.assertTrue(self.shown("fprintd found no fingerprint reader on this device."))
+        self.assertTrue(self.shown("No fingerprint reader was found."))
         for gone in ("Saved fingerprints", "Fingerprint 4", "Test fingerprints", "Reader", "Ready"):
             self.assertFalse(self.shown(gone), gone)
         self.assert_no_messages()

@@ -27,7 +27,7 @@ from galaxy_companion import spen_info, touch_sensitivity, usb_data, wifi_sleep
 from galaxy_companion.fingerprint_state import FingerprintState
 from galaxy_companion.hardware import HardwareState
 
-from galaxy_companion_kde import background_apps_bridge, battery_bridge, boot_check
+from galaxy_companion_kde import background_apps_bridge, battery_bridge, boot_check, last_sleep
 from galaxy_companion_kde import dualboot_bridge, encryption_bridge
 from galaxy_companion_kde import fingerprint_bridge
 from galaxy_companion_kde.settings_bridge import SCHEMA
@@ -365,6 +365,8 @@ class FakeTablet:
         root = self.root
         self.write("power_supply/sm5714-battery", BATTERY)
         self.write("power_supply/sm5714-usb", CHARGER)
+        # Eight hours, 1.0 % of the battery: 980 tenths of raw percent are full.
+        self.write("gauge", {"last_sleep": "28800000 20090 19839 -9 -9", "capacity_max": "980"})
         self.write("parameters", {"fast_charge": "Y", "active": "Y", "double_tap_wake": "N",
                                   "high_sensitivity": "N"})
         self.write("speakers", {"status.json": json.dumps({"state": "active", "detail": ""})})
@@ -408,6 +410,7 @@ class FakeTablet:
              partial(speaker_protection.read_status, path=root / "speakers/status.json")),
             (speaker_protection, "read_live", lambda: LIVE_SPEAKERS),
             (battery_bridge, "upower_times", lambda: self.upower),
+            (last_sleep, "read", partial(last_sleep.read, gauge=root / "gauge")),
             # What the port installs, whatever the machine running the tests has.
             (boot_sets, "available", lambda: True),
             (boot_core, "set_ids", lambda: ["android", "ubuntu"]),
@@ -486,6 +489,9 @@ class FakeTablet:
 
     def _sleep_mode(self, _command, mode):
         self._flag(self.deep_flag, mode == "deep")
+
+    def _gts9p_still_rate(self, _command, _choice):
+        """tests/test_display.py runs the real one."""
 
     def _usb_data(self, state):
         self._flag(self.usb_data_flag, state == "off")

@@ -265,8 +265,7 @@ FormCard.FormCardPage {
             text: App.tr("Switch systems without the password")
             // Upstream's sentence starts "There is no confirmation window: the
             // password is the confirmation."  This window has one.
-            description: "Without the password, anyone holding the unlocked device can "
-                + "restart it into the other system."
+            description: "Anyone holding the unlocked tablet can then restart it into the other system."
             checked: Dualboot.noask.enabled
             onToggled: Dualboot.setNoask(checked)
         }
@@ -298,16 +297,14 @@ FormCard.FormCardPage {
     function askSwitch(system, action) {
         if (action.reboot) {
             restartQuestion.title = "Restart into " + system + "?";
-            restartQuestion.subtitle = "The boot partitions are written with the images of "
-                + system + " and the device restarts right away. Unsaved work in open "
-                + "applications is lost.";
-            restartQuestion.confirmText = "Write and restart";
+            restartQuestion.subtitle = "The tablet switches to " + system
+                + " and restarts immediately. Unsaved work will be lost.";
+            restartQuestion.confirmText = "Switch and restart";
         } else {
-            restartQuestion.title = "Start " + system + " on the next restart?";
-            restartQuestion.subtitle = "The boot partitions are written now with the images of "
-                + system + ". The device keeps running; " + system
-                + " starts the next time it restarts.";
-            restartQuestion.confirmText = "Write boot partitions";
+            restartQuestion.title = "Use " + system + " after the next restart?";
+            restartQuestion.subtitle = "You can keep using the tablet. " + system
+                + " starts the next time you restart it.";
+            restartQuestion.confirmText = "Confirm";
         }
         restartQuestion.run = () => Dualboot.switchTo(action.set, action.reboot);
         restartQuestion.open();
@@ -315,9 +312,8 @@ FormCard.FormCardPage {
 
     function askRestart(mode) {
         restartQuestion.title = "Restart into " + mode.title + "?";
-        restartQuestion.subtitle = "The device restarts right away. Unsaved work in open "
-            + "applications is lost.";
-        restartQuestion.confirmText = "Restart the device";
+        restartQuestion.subtitle = "The tablet restarts immediately. Unsaved work will be lost.";
+        restartQuestion.confirmText = "Restart tablet";
         restartQuestion.run = () => Dualboot.rebootInto(mode.mode);
         restartQuestion.open();
     }

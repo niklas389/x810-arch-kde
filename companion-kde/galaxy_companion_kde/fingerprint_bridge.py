@@ -80,9 +80,9 @@ def finger_label(finger, names=None):
 
 def error_text(error):
     if error in NO_READER:
-        return "fprintd found no fingerprint reader on this device."
+        return "No fingerprint reader was found."
     if error in NO_SERVICE:
-        return "The fingerprint service (fprintd) is not installed or could not be started."
+        return "Fingerprint recognition isn't available right now. Try restarting the tablet."
     if error in ("AlreadyInUse", "ClaimDevice"):
         return _("The reader is in use. Close the fingerprint dialog in Settings and try again.")
     if error in ("PermissionDenied", "NotAuthorized"):

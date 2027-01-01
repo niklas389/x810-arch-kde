@@ -15,6 +15,5 @@ Kirigami.InlineMessage {
     Layout.margins: Kirigami.Units.largeSpacing
     visible: Hardware.missing
     type: Kirigami.MessageType.Warning
-    text: "Galaxy Companion's hardware service is not running. " + consequence
-        + " Start it with: systemctl --user start galaxy-companion-hardware.service"
+    text: "Some features aren't available right now. " + consequence + " Try restarting the tablet."
 }

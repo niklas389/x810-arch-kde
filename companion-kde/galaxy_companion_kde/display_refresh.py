@@ -62,5 +62,5 @@ class DisplayRefresh:
         found = self._modes()
         rate = SAVING if wanted else FULL
         if found is None or rate not in found[1]:
-            return f"The screen has no {rate} Hz mode."
+            return f"This screen doesn't support {rate} Hz."
         return self._call(f"output.{self._output}.mode.{found[1][rate]}")[1]

@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: MIT
 import json
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
-from galaxy_companion import double_tap, touch_sensitivity
-
 from tests.fake_tablet import FakeTablet, application, settle
+
+from galaxy_companion import double_tap, touch_sensitivity
 
 from galaxy_companion_kde import display_bridge
 from galaxy_companion_kde.auto_brightness import AutoBrightness
 from galaxy_companion_kde.display_bridge import DisplayBridge
 from galaxy_companion_kde.display_refresh import DisplayRefresh
+from galaxy_companion_kde.display_still import DisplayStill
 from galaxy_companion_kde.helper import Refused
 
 
@@ -78,6 +81,21 @@ class FakeRefresh:
         return self.error
 
 
+class FakeStill:
+    """display_still.DisplayStill without the helper's files."""
+
+    helper = "/usr/libexec/gts9p-still-rate"
+
+    def __init__(self, present=True):
+        self.present, self.saved = present, "bright"
+
+    def available(self):
+        return self.present
+
+    def choice(self):
+        return self.saved
+
+
 class Display(unittest.TestCase):
     def setUp(self):
         application()
@@ -90,8 +108,10 @@ class Display(unittest.TestCase):
         self.colour = getattr(self, "colour", None) or FakeColour()
         self.brightness = getattr(self, "brightness", None) or FakeBrightness()
         self.refresh = getattr(self, "refresh", None) or FakeRefresh()
+        self.still = getattr(self, "still", None) or FakeStill()
         bridge = DisplayBridge(privileged=self.tablet.privileged, colour=self.colour,
-                               brightness=self.brightness, refresh=self.refresh)
+                               brightness=self.brightness, refresh=self.refresh,
+                               still=self.still)
         bridge.changeFailed.connect(self.failures.append)
         bridge.sync()
         return bridge
@@ -123,6 +143,33 @@ class Display(unittest.TestCase):
         bridge.setSavingRefresh(True)
         self.assertFalse(bridge.savingRefresh)
         self.assertEqual(self.failures, ["no such output"])
+
+    def test_the_still_picture_s_rate_goes_through_the_helper(self):
+        bridge = self.bridge()
+        self.assertTrue(bridge.features["stillRate"])
+        self.assertEqual(bridge.stillRate, {"choice": "bright", "busy": False})
+        bridge.setStillRate("all")
+        self.assertEqual(self.tablet.helper_runs, [["gts9p-still-rate", "set", "all"]])
+        self.assertEqual(bridge.stillRate, {"choice": "all", "busy": True})
+        self.still.saved = "all"
+        settle()
+        self.assertEqual(bridge.stillRate, {"choice": "all", "busy": False})
+        self.tablet.helper_failure = "no colour table for the 60 Hz drive"
+        bridge.setStillRate("off")
+        settle()
+        self.assertEqual(bridge.stillRate, {"choice": "all", "busy": False})
+        self.assertEqual(self.failures, ["no colour table for the 60 Hz drive"])
+        self.tablet.helper_runs.clear()
+        for choice in ("all", "sometimes"):
+            bridge.setStillRate(choice)
+        self.assertEqual(self.tablet.helper_runs, [])
+
+    def test_no_still_rate_without_the_colour_table(self):
+        self.still = FakeStill(present=False)
+        bridge = self.bridge()
+        self.assertFalse(bridge.features["stillRate"])
+        bridge.setStillRate("all")
+        self.assertEqual(self.tablet.helper_runs, [])
 
     def test_no_refresh_rate_without_both_modes(self):
         self.refresh = FakeRefresh(present=False)
@@ -164,12 +211,12 @@ class Display(unittest.TestCase):
         bridge = self.bridge()
         self.assertTrue(bridge.brightnessLearned)
         self.assertEqual(bridge.brightnessLearnedText,
-                         "Learned from your changes: 35 % brighter than the built-in levels.")
+                         "Your preference: 35 % brighter than standard.")
         bridge.resetAutoBrightness()
         self.assertEqual(self.brightness.factor, 1.0)
         self.assertFalse(bridge.brightnessLearned)
         self.assertEqual(bridge.brightnessLearnedText,
-                         "Nothing learned: the built-in levels are in use.")
+                         "No changes learned yet.")
         self.assertEqual(self.failures, [])
 
     def test_a_learned_level_set_elsewhere_shows_when_the_page_does(self):
@@ -179,7 +226,7 @@ class Display(unittest.TestCase):
         bridge.sync()
         self.assertTrue(bridge.brightnessLearned)
         self.assertEqual(bridge.brightnessLearnedText,
-                         "Learned from your changes: 40 % darker than the built-in levels.")
+                         "Your preference: 40 % darker than standard.")
 
     def test_a_reset_that_fails_is_said_and_forgets_nothing(self):
         self.brightness = FakeBrightness()
@@ -199,7 +246,8 @@ class Display(unittest.TestCase):
     def test_features(self):
         features = self.bridge().features
         self.assertEqual(features, {"touchSensitivity": True, "displayColour": True,
-                                    "autoBrightness": True, "refreshRate": True})
+                                    "autoBrightness": True, "refreshRate": True,
+                                    "stillRate": True})
 
     def test_touch_sensitivity_runs_the_battery_helper(self):
         bridge = self.bridge()
@@ -294,7 +342,7 @@ class Modes(unittest.TestCase):
         low = self.screen(current="7")
         tool = self.tool(low)
         self.assertFalse(tool.available())
-        self.assertEqual(tool.set_saving(False), "The screen has no 120 Hz mode.")
+        self.assertEqual(tool.set_saving(False), "This screen doesn't support 120 Hz.")
         self.assertEqual(self.runs, ["-j", "-j"])
 
 
@@ -308,7 +356,90 @@ class Shown(unittest.TestCase):
                 self.assertFalse(display_bridge.available(FakeColour(False), absent, still))
                 self.assertTrue(display_bridge.available(FakeColour(False), FakeBrightness(), still))
                 self.assertTrue(display_bridge.available(FakeColour(), absent, still))
-                self.assertTrue(display_bridge.available(FakeColour(False), absent, FakeRefresh()))
+                self.assertTrue(display_bridge.available(FakeColour(False), absent, FakeRefresh(), FakeStill(False)))
+
+
+class StillRateHelper(unittest.TestCase):
+    """gts9p-still-rate of gts9p-device, on files in place of the kernel's."""
+
+    SOURCE = Path(__file__).resolve().parents[2] / "packages/gts9p-device/gts9p-still-rate"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.state = self.root / "var/lib/gts9p-display"
+        self.parameters = {
+            "ms": self.root / "sys/module/msm/parameters/idle_refresh_ms",
+            "min": self.root / "sys/module/panel_samsung_ana38407/parameters/idle_min_brightness"}
+        self.node = self.root / "sys/class/backlight/panel/idle_correction"
+        for path in (self.state / "x", *self.parameters.values(), self.node):
+            path.parent.mkdir(parents=True, exist_ok=True)
+        for path in self.parameters.values():
+            path.write_text("0\n")
+        self.node.write_bytes(b"")
+        self.table = self.state / "idle-correction.bin"
+        self.table.write_bytes(bytes(range(167)) * 24)
+        self.script = self.root / "gts9p-still-rate"
+        text = self.SOURCE.read_text()
+        for place in ("/var/lib/", "/sys/"):
+            self.assertIn(place, text)
+            text = text.replace(place, str(self.root) + place)
+        self.script.write_text(text)
+        self.still = DisplayStill(str(self.script), str(self.state), str(self.parameters["min"]))
+
+    def run_it(self, *arguments):
+        return subprocess.run(["bash", self.script, *arguments], capture_output=True, text=True)
+
+    def kernel(self):
+        return tuple(int(self.parameters[name].read_text()) for name in ("ms", "min"))
+
+    def test_each_choice_is_applied_and_kept(self):
+        self.assertTrue(self.still.available())
+        self.assertEqual(self.still.choice(), "bright")
+        for choice, kernel in (("all", (3000, 0)), ("bright", (3000, 170)), ("off", (0, 170))):
+            self.node.write_bytes(b"")
+            self.assertEqual(self.run_it("set", choice).returncode, 0)
+            self.assertEqual(self.kernel(), kernel)
+            self.assertEqual(self.node.read_bytes(), self.table.read_bytes())
+            self.assertEqual(self.still.choice(), choice)
+            for path in self.parameters.values():       # the next start
+                path.write_text("0\n")
+            self.assertEqual(self.run_it("apply").returncode, 0)
+            self.assertEqual(self.kernel(), kernel)
+        self.assertEqual(sorted(path.name for path in self.state.iterdir()),
+                         ["idle-correction.bin", "still-rate"])
+
+    def test_without_a_choice_or_with_a_damaged_one_only_when_bright(self):
+        for saved in (None, "", "sometimes\n"):
+            if saved is not None:
+                (self.state / "still-rate").write_text(saved)
+            self.assertEqual(self.run_it("apply").returncode, 0)
+            self.assertEqual(self.kernel(), (3000, 170))
+            self.assertEqual(self.still.choice(), "bright")
+
+    def test_nothing_is_switched_on_without_a_whole_table(self):
+        for table in (b"short", None):
+            if table is None:
+                self.table.unlink()
+            else:
+                self.table.write_bytes(table)
+            run = self.run_it("set", "all")
+            self.assertEqual((run.returncode, run.stderr),
+                             (1, "no colour table for the 60 Hz drive\n"))
+            self.assertEqual(self.kernel(), (0, 0))
+            self.assertFalse((self.state / "still-rate").exists())
+        self.assertFalse(self.still.available())
+
+    def test_an_older_kernel_is_said(self):
+        self.parameters["min"].unlink()
+        self.assertEqual(self.run_it("apply").returncode, 1)
+        self.assertEqual(self.parameters["ms"].read_text(), "0\n")
+        self.assertFalse(self.still.available())
+
+    def test_other_words_are_refused(self):
+        for arguments in ((), ("set",), ("set", "sometimes"), ("apply", "all"),
+                          ("set", "all", "off")):
+            self.assertEqual(self.run_it(*arguments).returncode, 1, arguments)
+            self.assertEqual(self.kernel(), (0, 0))
 
 
 if __name__ == "__main__":

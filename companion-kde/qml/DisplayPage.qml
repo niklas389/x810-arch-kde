@@ -18,7 +18,7 @@ FormCard.FormCardPage {
 
     FormCard.FormHeader {
         visible: Display.features.autoBrightness
-        title: "Screen brightness"
+        title: "Brightness"
     }
 
     FormCard.FormCard {
@@ -27,8 +27,7 @@ FormCard.FormCardPage {
         FormCard.FormSwitchDelegate {
             icon.name: "video-display-brightness-symbolic"
             text: "Automatic brightness"
-            description: "Follows the light around the tablet. "
-                + "A brightness you set yourself becomes the level for that light."
+            description: "Adjusts the brightness to the light around you and learns from the changes you make."
             checked: Display.autoBrightness
             onToggled: Display.setAutoBrightness(checked)
         }
@@ -37,7 +36,7 @@ FormCard.FormCardPage {
 
         FormCard.FormButtonDelegate {
             icon.name: "edit-undo-symbolic"
-            text: "Forget the learned brightness"
+            text: "Reset learned brightness"
             description: Display.brightnessLearnedText
             enabled: Display.brightnessLearned
             onClicked: Display.resetAutoBrightness()
@@ -54,23 +53,57 @@ FormCard.FormCardPage {
 
         FormCard.FormSwitchDelegate {
             icon.name: "battery-profile-powersave-symbolic"
-            text: "Power-saving 60 Hz"
-            description: "The built-in screen at 60 Hz in place of 120 Hz. "
-                + "The tablet draws about 0.6 W less; motion is less smooth."
+            text: "Always use 60 Hz"
+            description: "Extends battery life. Scrolling and animations look less smooth."
             checked: Display.savingRefresh
             onToggled: Display.setSavingRefresh(checked)
         }
     }
 
+    // Means nothing while the screen is at 60 Hz all the time.
     FormCard.FormHeader {
-        visible: Display.features.displayColour
-        title: "Screen colours"
+        visible: stillCard.visible
+        title: "Adaptive refresh rate"
     }
 
     FormCard.FormSectionText {
+        visible: stillCard.visible
+        text: "Saves battery by lowering the refresh rate from 120 Hz to 60 Hz while nothing on the screen moves."
+    }
+
+    FormCard.FormCard {
+        id: stillCard
+
+        visible: Display.features.stillRate && !Display.savingRefresh
+
+        FormCard.FormRadioDelegate {
+            text: "Always"
+            description: "Saves the most battery. You may notice a very faint flicker when the screen is dim."
+            enabled: !Display.stillRate.busy
+            checked: Display.stillRate.choice === "all"
+            onClicked: Display.setStillRate("all")
+        }
+
+        FormCard.FormRadioDelegate {
+            text: "Only when the screen is bright"
+            description: "Saves battery without a visible change."
+            enabled: !Display.stillRate.busy
+            checked: Display.stillRate.choice === "bright"
+            onClicked: Display.setStillRate("bright")
+        }
+
+        FormCard.FormRadioDelegate {
+            text: "Off"
+            description: "The screen always runs at 120 Hz."
+            enabled: !Display.stillRate.busy
+            checked: Display.stillRate.choice === "off"
+            onClicked: Display.setStillRate("off")
+        }
+    }
+
+    FormCard.FormHeader {
         visible: Display.features.displayColour
-        text: "For the built-in screen, as Screen mode on Android. "
-            + "Natural is built from Samsung's tuning for this panel."
+        title: "Screen mode"
     }
 
     FormCard.FormCard {
@@ -78,14 +111,14 @@ FormCard.FormCardPage {
 
         FormCard.FormRadioDelegate {
             text: "Vivid"
-            description: "The panel's own, wide colours."
+            description: "Rich, vibrant colours."
             checked: !Display.naturalColours
             onClicked: Display.setNaturalColours(false)
         }
 
         FormCard.FormRadioDelegate {
             text: "Natural"
-            description: "Accurate sRGB colours, less saturated."
+            description: "Accurate, true-to-life colours."
             checked: Display.naturalColours
             onClicked: Display.setNaturalColours(true)
         }

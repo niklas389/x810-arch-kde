@@ -29,11 +29,10 @@ class Equalizer(unittest.TestCase):
 
     def test_starts_balanced(self):
         self.assertEqual(self.bridge.preset, "balanced")
-        self.assertEqual(self.bridge.gains, [0.0] * 8)
+        # Balanced is Samsung's tuning with nothing added, as the page says.
+        self.assertEqual(list(equalizer.load().gains), [0.0] * 8)
         self.assertEqual([preset["key"] for preset in self.bridge.presets],
-                         list(equalizer.CHOICES))
-        self.assertEqual([band["label"] for band in self.bridge.bands],
-                         ["125", "250", "500", "1k", "2k", "4k", "8k", "16k"])
+                         list(equalizer.PRESETS))
 
     def test_preset_is_saved_and_applied_at_once(self):
         self.bridge.selectPreset("bass-boost")
@@ -46,25 +45,18 @@ class Equalizer(unittest.TestCase):
         self.assertEqual(self.tablet.equalizer_file.read_text(),
                          json.dumps(settings.to_json(), indent=1) + "\n")
 
-    def test_moving_a_band_switches_to_custom_from_what_was_playing(self):
-        self.bridge.selectPreset("bass-boost")
-        self.bridge.setBand(7, 3.5)
-        self.bridge.setBand(6, 99)
+    def test_bands_set_elsewhere_play_until_a_preset_is_picked(self):
+        settings = equalizer.Settings("custom")
+        settings.custom = [3.0] * 8
+        equalizer.save(settings)
+        self.bridge.reload()
         self.assertEqual(self.bridge.preset, "custom")
-        self.assertEqual(self.bridge.gains, [6.0, 4.0, 1.5, 0.0, 0.0, 0.0, 6.0, 3.5])
-        # A drag is committed once per interval, not once per step.
-        self.assertEqual(len(self.applied), 1)
-        self.assertTrue(wait_for(self.bridge._commit_timer.timeout))
-        self.assertEqual(len(self.applied), 2)
-        self.assertEqual(self.saved()["preset"], "custom")
-        self.assertEqual(self.saved()["gains"], self.bridge.gains)
-        self.assertEqual(self.saved()["custom"], self.bridge.gains)
-
-    def test_custom_is_kept_across_presets(self):
-        self.bridge.setBand(0, -4)
-        self.bridge.selectPreset("clear")
         self.bridge.selectPreset("custom")
-        self.assertEqual(self.bridge.gains[0], -4.0)
+        self.assertEqual(self.applied, [])
+        self.bridge.selectPreset("clear")
+        self.assertEqual(self.bridge.preset, "clear")
+        # Upstream's window would still find them.
+        self.assertEqual(self.saved()["custom"], [3.0] * 8)
 
     def test_reload_shows_a_choice_saved_elsewhere(self):
         equalizer.save(equalizer.Settings("dynamic"))

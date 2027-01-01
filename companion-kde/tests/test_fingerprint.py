@@ -66,8 +66,8 @@ class Operation(unittest.TestCase):
     def test_errors(self):
         text = fingerprint_bridge.error_text
         self.assertEqual(text("NoSuchDevice"),
-                         "fprintd found no fingerprint reader on this device.")
-        self.assertIn("fprintd", text("ServiceUnknown"))
+                         "No fingerprint reader was found.")
+        self.assertIn("isn't available", text("ServiceUnknown"))
         self.assertTrue(text("PermissionDenied").startswith("Authorization was denied."))
         self.assertTrue(text(None).startswith("The reader could not complete the request."))
 
@@ -98,7 +98,7 @@ class Fingerprint(unittest.TestCase):
         self.bridge.refresh()
         self.manager.finish("failed", "NoSuchDevice")
         saved = self.bridge.saved
-        self.assertEqual(saved["error"], "fprintd found no fingerprint reader on this device.")
+        self.assertEqual(saved["error"], "No fingerprint reader was found.")
         self.assertEqual((saved["loaded"], saved["canAdd"], saved["canTest"], saved["prints"]),
                          (False, False, False, []))
         self.assertFalse(saved["canDelete"])
@@ -110,8 +110,8 @@ class Fingerprint(unittest.TestCase):
         self.bridge.refresh()
         self.manager.finish("failed", "ServiceUnknown")
         self.assertEqual(self.bridge.saved["error"],
-                         "The fingerprint service (fprintd) is not installed or could not be "
-                         "started.")
+                         "Fingerprint recognition isn't available right now. Try restarting "
+                         "the tablet.")
 
     def test_a_reader_that_appears_later_clears_the_message(self):
         self.bridge.refresh()
@@ -284,7 +284,7 @@ class UpstreamManager(unittest.TestCase):
                 bridge.refresh()
             self.assertTrue(wait_until(lambda: bridge.saved["error"]))
         self.assertEqual(bridge.saved["error"],
-                         "fprintd found no fingerprint reader on this device.")
+                         "No fingerprint reader was found.")
         self.assertFalse(bridge.saved["canAdd"])
 
 

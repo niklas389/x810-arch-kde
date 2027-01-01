@@ -10,6 +10,7 @@ from galaxy_companion import double_tap, touch_sensitivity
 from .auto_brightness import AutoBrightness
 from .display_colour import DisplayColour
 from .display_refresh import DisplayRefresh
+from .display_still import CHOICES, DisplayStill
 from .helper import Refused, run_privileged
 
 # Upstream's battery helper keeps this choice too and applies it at boot.
@@ -18,23 +19,25 @@ TOUCH_HELPER = "/usr/libexec/galaxy-companion-charge-limit"
 NO_FACTOR = 0.02
 
 
-def available(colour=None, brightness=None, refresh=None):
+def available(colour=None, brightness=None, refresh=None, still=None):
     """Whether the page has anything to show."""
     colour = colour if colour is not None else DisplayColour()
     brightness = brightness if brightness is not None else AutoBrightness()
     refresh = refresh if refresh is not None else DisplayRefresh()
+    still = still if still is not None else DisplayStill()
     return (touch_sensitivity.available() or double_tap.available()
-            or colour.available() or brightness.available() or refresh.available())
+            or colour.available() or brightness.available() or refresh.available()
+            or still.available())
 
 
 def learned_text(gain):
     """What the service learned from brightness set by hand, in words."""
     if abs(gain - 1.0) < NO_FACTOR:
-        return "Nothing learned: the built-in levels are in use."
+        return "No changes learned yet."
     percent = round(abs(gain - 1.0) * 100)
     if gain > 1.0:
-        return f"Learned from your changes: {percent} % brighter than the built-in levels."
-    return f"Learned from your changes: {percent} % darker than the built-in levels."
+        return f"Your preference: {percent} % brighter than standard."
+    return f"Your preference: {percent} % darker than standard."
 
 
 class DisplayBridge(QObject):
@@ -42,10 +45,11 @@ class DisplayBridge(QObject):
     displayColourChanged = Signal()
     autoBrightnessChanged = Signal()
     refreshChanged = Signal()
+    stillRateChanged = Signal()
     changeFailed = Signal(str)
 
     def __init__(self, parent=None, privileged=run_privileged, colour=None, brightness=None,
-                 refresh=None):
+                 refresh=None, still=None):
         super().__init__(parent)
         self._privileged = privileged
         self._colour = colour if colour is not None else DisplayColour()
@@ -55,10 +59,13 @@ class DisplayBridge(QObject):
         self._gain = 1.0
         self._refresh = refresh if refresh is not None else DisplayRefresh()
         self._saving = False
+        self._still = still if still is not None else DisplayStill()
+        self._still_rate = {"choice": "", "busy": False}
         self._features = {"touchSensitivity": touch_sensitivity.available(),
                           "displayColour": self._colour.available(),
                           "autoBrightness": self._brightness.available(),
-                          "refreshRate": self._refresh.available()}
+                          "refreshRate": self._refresh.available(),
+                          "stillRate": self._still.available()}
         self._touch = {"enabled": touch_sensitivity.available() and touch_sensitivity.enabled(),
                        "busy": False}
 
@@ -84,6 +91,12 @@ class DisplayBridge(QObject):
         if self._features["refreshRate"]:
             self._saving = self._refresh.saving()
             self.refreshChanged.emit()
+        if self._features["stillRate"] and not self._still_rate["busy"]:
+            self._show_still_rate(self._still.choice())
+
+    def _show_still_rate(self, choice, busy=False):
+        self._still_rate = {"choice": choice, "busy": busy}
+        self.stillRateChanged.emit()
 
     def _read_brightness(self):
         self._auto_brightness = self._brightness.enabled()
@@ -138,6 +151,25 @@ class DisplayBridge(QObject):
         self.refreshChanged.emit()
         if reason is not None:
             self.changeFailed.emit(reason)
+
+    @Property("QVariantMap", notify=stillRateChanged)
+    def stillRate(self):
+        """When a still picture is shown at 60 Hz: display_still.CHOICES."""
+        return self._still_rate
+
+    @Slot(str)
+    def setStillRate(self, wanted):
+        if (not self._features["stillRate"] or self._still_rate["busy"] or wanted not in CHOICES
+                or wanted == self._still.choice()):
+            return
+        self._show_still_rate(wanted, busy=True)
+
+        def done(reason):
+            self._show_still_rate(self._still.choice())
+            if reason is not None and not isinstance(reason, Refused):
+                self.changeFailed.emit(reason)
+
+        self._privileged(self, [self._still.helper, "set", wanted], done)
 
     @Property(bool, notify=displayColourChanged)
     def naturalColours(self):

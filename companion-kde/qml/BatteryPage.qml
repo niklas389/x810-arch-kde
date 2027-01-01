@@ -125,13 +125,24 @@ FormCard.FormCardPage {
     FormCard.FormCard {
         id: sleepCard
 
-        visible: Battery.features.wifiSleep
+        visible: Battery.features.wifiSleep || lastSleep.visible
+
+        ValueDelegate {
+            id: lastSleep
+
+            visible: value.length > 0
+            icon.name: "weather-clear-night-symbolic"
+            text: "Last sleep"
+            description: Battery.readings.lastSleep.note
+            value: Battery.readings.lastSleep.value
+        }
 
         FormCard.FormSwitchDelegate {
+            visible: Battery.features.wifiSleep
             icon.name: "network-wireless-symbolic"
             text: App.tr("Stay connected to Wi-Fi while asleep")
             // Our own text: upstream has no translation for it.
-            description: "On: Wi-Fi stays connected in a low-power mode, and the tablet can be woken over the network. Uses some battery. Off: Wi-Fi is switched off and reconnects a few seconds after waking up. Turning this on reconnects Wi-Fi once."
+            description: "Keeps the tablet reachable over the network while it sleeps. Uses slightly more battery. When this is off, Wi-Fi reconnects a few seconds after you wake the tablet."
             checked: Battery.settings.wifiSleep
             onToggled: Battery.setWifiSleep(checked)
         }

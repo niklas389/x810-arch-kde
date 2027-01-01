@@ -83,7 +83,7 @@ def main(argv):
         "Preferences": SettingsBridge(settings, application),
         "Hardware": hardware,
         "Actions": ActionsBridge(settings, application),
-        "Home": HomeBridge(len(app.pages), application),
+        "Home": HomeBridge(app.pages, application),
         "Pen": pen,
         "CoverKeyboard": KeyboardBridge(hardware, settings, application),
         "Sound": SoundBridge(application),

@@ -19,9 +19,9 @@ FormCard.FormCardPage {
     FormCard.FormCard {
         FormCard.FormSwitchDelegate {
             icon.name: "media-playback-pause-symbolic"
-            text: "Pause chosen apps"
-            description: "They stand still from half a minute after the screen went off, "
-                + "which saves battery, and go on when it is on again."
+            text: "Pause selected apps"
+            description: "Saves battery by pausing the apps you select shortly after the screen turns off. "
+                + "They continue when you turn it back on."
             checked: BackgroundApps.enabled
             onToggled: BackgroundApps.setEnabled(checked)
         }
@@ -32,9 +32,9 @@ FormCard.FormCardPage {
     }
 
     FormCard.FormSectionText {
-        text: "A paused app gets no messages and shows no notifications. "
-            + "An app is left alone while it plays or records sound, sends, receives or saves a lot, "
-            + "works hard, or runs a Steam game. Do not choose an alarm clock."
+        text: "Paused apps can't receive messages, show notifications or sound alarms. "
+            + "Apps that are playing or recording audio, transferring data, running a game or "
+            + "otherwise busy aren't paused."
     }
 
     FormCard.FormCard {
@@ -55,11 +55,11 @@ FormCard.FormCardPage {
 
         FormCard.FormTextDelegate {
             visible: BackgroundApps.apps.length === 0
-            text: "No app has been open yet"
+            text: "No apps yet"
         }
     }
 
     FormCard.FormSectionText {
-        text: "An app is listed once it has been open, and stays here."
+        text: "Apps appear here after you open them for the first time."
     }
 }

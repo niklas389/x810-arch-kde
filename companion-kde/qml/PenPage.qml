@@ -22,7 +22,7 @@ FormCard.FormCardPage {
     Component.onDestruction: Pen.active = false
 
     ServiceMessage {
-        consequence: "The pen writes as usual, but its state, its remote and the settings below do nothing until it runs."
+        consequence: "You can still write with the S Pen, but its status, its remote and the settings below don't work."
     }
 
     ColumnLayout {
@@ -146,7 +146,7 @@ FormCard.FormCardPage {
 
     FormCard.FormSectionText {
         visible: Pen.features.dock
-        text: "The panel that shows the pen is drawn by a GNOME Shell extension: on Plasma that switch has no effect yet."
+        text: "The S Pen panel isn't available on KDE Plasma yet."
     }
 
     FormCard.FormHeader {

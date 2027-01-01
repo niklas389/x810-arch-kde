@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: MIT
-"""Developer: USB and wireless debugging over adb, and the sleep mode
-(upstream's developer_page.py; its speaker group is on the Sound page)."""
+"""Developer: USB and wireless debugging over adb (upstream's
+developer_page.py; its speaker group is on the Sound page).
+
+Upstream also has a switch for what the kernel calls deep sleep.  It is left
+out: what the kernel calls light sleep already takes the whole processor to
+its deepest state here, and the other mode saves nothing more and has failed
+to wake.  Where it was switched on before, the page offers the way back."""
 from PySide6.QtCore import Property, Signal, Slot
 
 from galaxy_companion import adb, device, sleep_mode
@@ -38,17 +43,12 @@ def read_debugging(user):
 
 
 def read_sleep():
-    state = sleep_mode.in_use()
-    return {
-        "deepSleep": sleep_mode.deep_allowed(),
-        "sleepInUse": {sleep_mode.LIGHT: _("Light sleep"),
-                       sleep_mode.DEEP: _("Deep sleep")}.get(state, state or _("Unknown")),
-    }
+    return {"deepSleep": sleep_mode.deep_allowed() or sleep_mode.in_use() == sleep_mode.DEEP}
 
 
 # Shown until the first reading arrives.
 NO_STATE = {"usb": False, "wireless": False, "approved": "", "addresses": "", "daemon": "",
-            "deepSleep": False, "sleepInUse": ""}
+            "deepSleep": False}
 
 
 class DeveloperBridge(PolledBridge):
@@ -67,7 +67,6 @@ class DeveloperBridge(PolledBridge):
         self._features = {
             "debugging": self._debugging,
             "usbSupported": self._debugging and adb.usb_supported(),
-            "sleep": self._sleep,
             "wirelessBody": _(
                 "Wireless debugging is intended for development purposes only. While it "
                 "is on, computers on the same network can ask to connect to this device "
@@ -144,7 +143,7 @@ class DeveloperBridge(PolledBridge):
         # Computers already connected keep their session until adbd restarts.
         self._run(adb.HELPER, ["restart"], failure)
 
-    @Slot(bool)
-    def setDeepSleep(self, deep):
-        self._run(sleep_mode.HELPER, ["set", "deep" if deep else "light"],
+    @Slot()
+    def useNormalSleep(self):
+        self._run(sleep_mode.HELPER, ["set", "light"],
                   _("Sleep mode could not be changed"))

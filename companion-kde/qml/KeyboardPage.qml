@@ -17,7 +17,7 @@ FormCard.FormCardPage {
     readonly property var cover: CoverKeyboard.cover
 
     ServiceMessage {
-        consequence: "A cover is not recognised and its special keys keep their own actions until it runs."
+        consequence: "Cover keyboards aren't recognised, and their special keys can't be customised."
     }
 
     ColumnLayout {

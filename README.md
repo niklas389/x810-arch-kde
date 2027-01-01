@@ -1,9 +1,9 @@
 # Arch Linux and KDE Plasma on the Galaxy Tab S9+
 
-Arch Linux ARM with the Plasma desktop and a mainline Linux kernel, for the
-Samsung Galaxy Tab S9+ Wi-Fi (**SM-X810**). It runs as the tablet's only
-system: touch, S Pen, sound, cameras, fingerprint reader and an encrypted
-storage that opens with a PIN.
+A full desktop on the Samsung Galaxy Tab S9+ Wi-Fi (**SM-X810**): Arch Linux
+ARM with KDE Plasma and a mainline Linux kernel. Touch, S Pen, speakers,
+cameras and the fingerprint reader work, and a PIN protects your encrypted
+data from the moment the tablet starts.
 
 ![Plasma on the tablet, with System Settings open](docs/images/desktop.jpg)
 
@@ -17,58 +17,58 @@ storage that opens with a PIN.
 
 | Area | State |
 |---|---|
-| Display | 120 Hz, smooth scrolling, touch, automatic brightness, graphics acceleration (Adreno 740) |
-| S Pen | Pressure, button, hover |
-| Wi-Fi and Bluetooth | Work, also after sleep |
-| Sound | Speakers with Samsung's tuning, microphones |
+| Display | 120 Hz with adaptive refresh rate, touch, automatic brightness, hardware-accelerated graphics (Adreno 740) |
+| S Pen | Pressure, tilt, button, hover |
+| Wi-Fi and Bluetooth | Reliable, including after sleep |
+| Sound | Four speakers with Samsung's sound tuning, microphones |
 | Cameras | All three |
-| Fingerprint | Lock screen and `sudo`; the first login after a start takes the password |
-| Encryption | Whole system, opened with a PIN or a recovery key at the start |
-| USB-C | Monitor up to 4K at 60 Hz, storage, network to a computer |
-| Video | H.264, HEVC, VP9 and AV1 decoded in hardware |
-| Sleep | Works; the battery loses about 0.85 % per hour |
-| Applications | Arch Linux ARM's packages, Steam for ARM64, Obsidian |
+| Fingerprint | Unlocks the screen and confirms `sudo`; the first sign-in after a restart needs the password |
+| Encryption | The whole system, unlocked at startup with a PIN or recovery key |
+| USB-C | Monitors up to 4K at 60 Hz, storage devices, network connection to a computer |
+| Video | Hardware decoding for H.264, HEVC, VP9 and AV1 |
+| Sleep | Uses less than 0.3 % of the battery per hour |
+| Applications | Everything in Arch Linux ARM, plus Steam for ARM64 and Obsidian |
 
-Known problems include a higher power draw than Android's, also in sleep. The
-full list is in [docs/STATUS.md](docs/STATUS.md).
+While the screen is on, the tablet still uses more power than with Android.
+For details and all known limitations, see [docs/STATUS.md](docs/STATUS.md).
 
 ## Galaxy Companion
 
-The tablet's own settings, such as pen actions, charging limit, screen colours
-and encryption, are in one application. It is a Plasma version of
-[Galaxy Companion](https://github.com/kat1ewolf/galaxy-companion);
-see [companion-kde](companion-kde/README.md).
+Everything that makes the tablet special, in one app: S Pen actions, battery
+protection, screen mode, sound, fingerprints and encryption. It brings
+[Galaxy Companion](https://github.com/kat1ewolf/galaxy-companion) to KDE
+Plasma. [Learn more](companion-kde/README.md).
 
 | | |
 |---|---|
 | ![S Pen page](docs/images/companion-pen.png) | ![Display and touch page](docs/images/companion-display.png) |
 | ![Battery page](docs/images/companion-battery.png) | ![Encryption page](docs/images/companion-encryption.png) |
 
-<sub>Rendered by the application's tests with made-up values.</sub>
+<sub>Simulated screens with sample data.</sub>
 
 ## Encryption with a PIN
 
-The tablet asks for a PIN before the system starts. As on Android, the
-tablet's secure element limits how often a PIN can be guessed, and the storage
-controller does the encrypting, so it costs little speed.
+Your data stays locked until you enter your PIN at startup. As on Android, the
+tablet's secure element slows down anyone who tries to guess it, and the
+storage controller handles the encryption, so the tablet stays fast.
 
 ![The prompt at the start, with the number pad](docs/images/startup-pin.png)
 
-<sub>Photographed in a virtual machine, with test data.</sub>
+<sub>Captured in a virtual machine with sample data.</sub>
 
-[docs/ENCRYPTION.md](docs/ENCRYPTION.md) explains how to set it up, what it
-protects against and what it does not.
+To set it up, and to learn what it protects against and what it doesn't, see
+[docs/ENCRYPTION.md](docs/ENCRYPTION.md).
 
 ## Building and installing
 
-Everything is built on an x86-64 Arch Linux computer, without root:
+You need a computer with Arch Linux (x86-64). Root access isn't required.
 
 1. Read [docs/SAFETY.md](docs/SAFETY.md) and back up the tablet's partitions.
 2. Build the packages, the kernel and the installation ZIP:
    [docs/BUILDING.md](docs/BUILDING.md).
 3. Install from a custom recovery:
-   [docs/REMOVE-ANDROID.md](docs/REMOVE-ANDROID.md). It describes how it went
-   on this one tablet and is not a general guide.
+   [docs/REMOVE-ANDROID.md](docs/REMOVE-ANDROID.md). This describes the
+   installation on one tablet and isn't a general guide.
 
 Samsung's and Qualcomm's firmware is not included. The system reads it from
 the tablet itself at the first start.

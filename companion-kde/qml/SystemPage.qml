@@ -57,7 +57,7 @@ FormCard.FormCardPage {
     }
 
     ServiceMessage {
-        consequence: "The buttons keep their own behaviour until it runs."
+        consequence: "Custom button actions don't work."
     }
 
     FormCard.FormCard {
@@ -88,8 +88,8 @@ FormCard.FormCardPage {
             icon.name: "drive-removable-media-symbolic"
             text: App.tr("USB data")
             // Upstream's own sentence ends "Applies only while Fedora runs."
-            description: "File access, USB debugging and USB devices over the USB-C port. "
-                + "Charging always works. Applies only while Linux runs."
+            description: "Allows file transfer, USB accessories and USB debugging while Linux is running. "
+                + "Charging always works."
             checked: System.usbData.enabled
             onToggled: System.setUsbData(checked)
         }

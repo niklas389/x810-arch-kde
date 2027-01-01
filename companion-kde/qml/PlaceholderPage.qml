@@ -14,9 +14,7 @@ Kirigami.Page {
         anchors.centerIn: parent
         width: parent.width - Kirigami.Units.gridUnit * 4
         icon.name: page.iconName
-        text: "Not part of the Plasma window"
-        explanation: "This page of Galaxy Companion is for hardware or a system that the Arch "
-            + "image for the Galaxy Tab S9+ does not have. Its settings are in the GTK window "
-            + "(galaxy-companion)."
+        text: "Not available on this tablet"
+        explanation: "This feature isn't supported by this tablet or its software."
     }
 }

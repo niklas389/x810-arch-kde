@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Sound: the speaker equalizer with its presets and bands, whether the
-// amplifiers' protection uses this tablet's calibration, and the vibration
-// for notifications.
+// Sound: how the speakers sound, whether the amplifiers' protection uses this
+// tablet's calibration, and the vibration for notifications.
 
 import QtQuick
 import QtQuick.Controls as QQC2
@@ -24,12 +23,12 @@ FormCard.FormCardPage {
 
     FormCard.FormHeader {
         visible: Sound.equalizerAvailable
-        title: App.tr("Equalizer")
+        title: "Sound quality"
     }
 
     FormCard.FormSectionText {
         visible: Sound.equalizerAvailable
-        text: App.tr("How the built-in speakers sound. Headphones and Bluetooth are not changed.")
+        text: "Choose how the built-in speakers sound."
     }
 
     Kirigami.InlineMessage {
@@ -37,8 +36,7 @@ FormCard.FormCardPage {
         Layout.margins: Kirigami.Units.largeSpacing
         visible: Sound.equalizerAvailable && !Sound.appliesLive
         type: Kirigami.MessageType.Warning
-        text: "pw-cli could not be started, so the speakers were not changed now. "
-            + "The saved choice is used the next time the audio service starts."
+        text: "Your selection couldn't be applied right away. It takes effect the next time you sign in."
     }
 
     FormCard.FormCard {
@@ -54,71 +52,6 @@ FormCard.FormCardPage {
                 description: modelData.subtitle
                 checked: Sound.preset === modelData.key
                 onToggled: Sound.selectPreset(modelData.key)
-            }
-        }
-    }
-
-    FormCard.FormHeader {
-        visible: Sound.equalizerAvailable
-        title: App.tr("Bands")
-    }
-
-    FormCard.FormSectionText {
-        visible: Sound.equalizerAvailable
-        text: App.tr("From -10 to +6 dB. Moving a band switches to Custom.")
-    }
-
-    FormCard.FormCard {
-        visible: Sound.equalizerAvailable
-
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.margins: Kirigami.Units.largeSpacing
-            spacing: Kirigami.Units.smallSpacing
-            uniformCellSizes: true
-
-            Repeater {
-                model: Sound.bands
-
-                ColumnLayout {
-                    id: band
-
-                    required property var modelData
-                    required property int index
-
-                    Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
-
-                    // Filling the width also lets the column grow: a layout
-                    // is never wider than its widest child may be.
-                    QQC2.Label {
-                        Layout.fillWidth: true
-                        horizontalAlignment: Text.AlignHCenter
-                        text: slider.value.toFixed(1)
-                    }
-
-                    QQC2.Slider {
-                        id: slider
-
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.preferredHeight: Kirigami.Units.gridUnit * 12
-                        orientation: Qt.Vertical
-                        from: Sound.minimumDb
-                        to: Sound.maximumDb
-                        stepSize: Sound.stepDb
-                        snapMode: QQC2.Slider.SnapAlways
-                        value: Sound.gains[band.index]
-                        onMoved: Sound.setBand(band.index, value)
-                        Accessible.name: band.modelData.name
-                    }
-
-                    QQC2.Label {
-                        Layout.alignment: Qt.AlignHCenter
-                        text: band.modelData.label
-                        color: Kirigami.Theme.disabledTextColor
-                        font: Kirigami.Theme.smallFont
-                    }
-                }
             }
         }
     }
@@ -163,7 +96,7 @@ FormCard.FormCardPage {
 
     ServiceMessage {
         visible: Sound.vibrationAvailable && Hardware.missing
-        consequence: "Nothing vibrates for a notification until it runs."
+        consequence: "The tablet doesn't vibrate for notifications."
     }
 
     FormCard.FormCard {

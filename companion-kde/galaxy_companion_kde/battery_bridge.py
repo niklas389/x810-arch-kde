@@ -16,6 +16,7 @@ from galaxy_companion import double_tap
 from galaxy_companion import fast_charge
 from galaxy_companion import wifi_sleep
 
+from . import last_sleep
 from .background import BackgroundRead
 from .helper import run_privileged
 from .i18n import _
@@ -58,6 +59,7 @@ def read_snapshot():
         "time_to_empty": time_to_empty,
         "fast_present": fast and fast_charge.present(),
         "fast_running": fast_charge.running() if fast else None,
+        "sleep": last_sleep.read(),
     }
 
 
@@ -161,6 +163,7 @@ def detail_rows(info):
 NO_READINGS = {
     "level": 0, "levelText": "", "levelNote": "", "status": "", "charger": "", "power": "",
     "fastChargePresent": False, "fastChargeState": "", "details": [],
+    "lastSleep": last_sleep.view(None),
 }
 
 
@@ -183,6 +186,7 @@ def readings(snapshot):
         "fastChargePresent": bool(snapshot["fast_present"]),
         "fastChargeState": fast_state,
         "details": detail_rows(info),
+        "lastSleep": last_sleep.view(snapshot["sleep"]),
     }
 
 

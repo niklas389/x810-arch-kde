@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Developer: USB and wireless debugging over adb, and the sleep mode.  Each
-// switch asks once before it is turned on.
+// Developer: USB and wireless debugging over adb.  Each switch asks once
+// before it is turned on.
 
 import QtQuick
 import org.kde.kirigami as Kirigami
@@ -72,31 +72,25 @@ FormCard.FormCardPage {
         }
     }
 
+    // Only to get out of it: see developer_bridge.py.
     FormCard.FormHeader {
-        visible: Developer.features.sleep
+        visible: Developer.state.deepSleep
         title: App.tr("Sleep")
     }
 
     FormCard.FormSectionText {
-        visible: Developer.features.sleep
-        text: App.tr("This tablet uses light sleep. Deep sleep saves no more battery here and has failed to wake, so it is for debugging only.")
+        visible: Developer.state.deepSleep
+        text: "A sleep mode intended for testing is turned on. The tablet might not wake up from it."
     }
 
     FormCard.FormCard {
-        visible: Developer.features.sleep
+        visible: Developer.state.deepSleep
 
-        FormCard.FormSwitchDelegate {
+        FormCard.FormButtonDelegate {
             enabled: !Developer.busy
             icon.name: "weather-clear-night-symbolic"
-            text: App.tr("Deep sleep")
-            description: App.tr("Use deep sleep instead of light sleep")
-            checked: Developer.state.deepSleep
-            onToggled: checked ? deepSleepQuestion.open() : Developer.setDeepSleep(false)
-        }
-
-        ValueDelegate {
-            text: App.tr("Sleep mode in use")
-            value: Developer.state.sleepInUse
+            text: "Use standard sleep mode"
+            onClicked: Developer.useNormalSleep()
         }
     }
 
@@ -128,16 +122,5 @@ FormCard.FormCardPage {
         confirmText: App.tr("OK")
         destructive: true
         onConfirmed: Developer.revoke()
-    }
-
-    ConfirmDialog {
-        id: deepSleepQuestion
-
-        title: App.tr("Use deep sleep?")
-        subtitle: App.tr("Deep sleep is intended for debugging only. On this tablet it saves no battery over light sleep, and it has failed to wake: the tablet then looks switched off until it is forced to restart, and unsaved work is lost.")
-        confirmText: App.tr("OK")
-        destructive: true
-        onConfirmed: Developer.setDeepSleep(true)
-        onCancelled: Developer.refresh()
     }
 }
