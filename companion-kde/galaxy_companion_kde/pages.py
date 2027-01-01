@@ -20,7 +20,7 @@ from galaxy_companion import sleep_mode
 from galaxy_companion import subsystems
 from galaxy_companion import update_bundle
 
-from . import background_apps_bridge, display_bridge, encryption_bridge
+from . import background_apps_bridge, developer_bridge, display_bridge, encryption_bridge
 from .i18n import _
 
 
@@ -53,7 +53,11 @@ def available(device):
     x86, android = subsystems.x86_supported()[0], subsystems.android_supported()[0]
     # Upstream's page also shows the speaker protection, which this window
     # has on its Sound page.
-    developer = (has("adb") and adb.available()) or (has("sleep-mode") and sleep_mode.available())
+    # Of the sleep mode it has only the way out of deep sleep
+    # (developer_bridge.py), so without debugging and with the normal mode the
+    # page would be empty.
+    developer = (has("adb") and adb.available()) or (
+        has("sleep-mode") and sleep_mode.available() and developer_bridge.read_sleep()["deepSleep"])
     # Upstream's other_page.has_options(): the charge limit lives on the
     # battery page when the device has one.
     other = (charge_limit.available() and not battery_info.available()) or has("bixby-key")

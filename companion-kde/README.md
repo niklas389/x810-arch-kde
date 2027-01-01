@@ -205,8 +205,8 @@ The rest of the page is about three protections of `packages/linux-gts9p`:
   service runs the same helper. The saved choices are read again every two
   seconds while the page is on screen.
 - **Speaker protection** is on the Sound page; upstream has it on its
-  Developer page. The Developer page is shown for debugging or deep sleep
-  only.
+  Developer page. The Developer page is shown only where debugging
+  is installed or deep sleep is on; otherwise it would be empty.
 - **Sleep mode.** Upstream's Developer page has a switch for what the kernel
   calls deep sleep. It is left out: light sleep, the kernel's name for the
   normal mode, already takes the whole processor to its deepest state, and the

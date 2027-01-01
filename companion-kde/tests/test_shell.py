@@ -26,7 +26,7 @@ from tests.test_display import FakeBrightness, FakeColour, FakeRefresh, FakeStil
 from tests.test_hardware import DOCKED
 from tests.test_system import FakeTorchService
 
-from galaxy_companion import boot_core
+from galaxy_companion import adb, boot_core
 from galaxy_companion import device
 from galaxy_companion import i18n as upstream_i18n
 from galaxy_companion.hardware import HardwareState
@@ -83,6 +83,14 @@ class Pages(unittest.TestCase):
             tablet.encryption_command.unlink()
             names = [page.name for page in pages.available(device.current())]
         self.assertNotIn("encryption", names)
+
+    def test_no_developer_page_with_nothing_on_it(self):
+        """The Arch image: no adb daemon, and the normal sleep mode."""
+        with FakeTablet() as tablet, mock.patch.object(adb, "available", lambda: False):
+            self.assertNotIn("developer", [page.name for page in pages.available(device.current())])
+            # Left on, deep sleep needs the page's way out.
+            tablet.deep_flag.touch()
+            self.assertIn("developer", [page.name for page in pages.available(device.current())])
 
     def test_every_page_of_the_tab_s9_plus_has_its_qml(self):
         with FakeTablet():

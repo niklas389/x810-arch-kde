@@ -11,7 +11,7 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 | System | Arch Linux ARM, the only system since 2026-12-28 |
 | Kernel | `linux-gts9p` 7.4.0-71 (build r86), mainline 7.4 with the patch series. Installed and started 2027-01-01; a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
 | Device packages | `gts9p-device` 1.0.982-37, `gts9p-sensors` 0.4.4-5, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1, `qqc2-desktop-style` 6.33.0-1.1 |
-| Galaxy Companion | `galaxy-companion-kde` 0.6.1, `galaxy-companion-gts9p` 1.1.0.166-30 |
+| Galaxy Companion | `galaxy-companion-kde` 0.6.2, `galaxy-companion-gts9p` 1.1.0.166-31 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
 | Other firmware | One UI 9 (`X810XXS6FZL2`); `vbmeta` with verification disabled |
 | Recovery | OrangeFox R12 with our device-tree fix, and without entries for `persist`, `efs` and `sec_efs` |
@@ -134,5 +134,6 @@ Kept as written at the time; later entries correct earlier ones.
 | [2026-12-30](log/2026-12-30.md) | The root encrypted, the hardware engine, the PIN, swap on `super`, OrangeFox, the fingerprint target in Qt, the signed repository |
 | [2026-12-31](log/2026-12-31.md) | The graphics bug and the scrolling stutter solved, the security checks, the kernel patches sorted |
 | [2027-01-01](log/2027-01-01.md) | Awake power: the 60 Hz drive, memory clock, Bluetooth and Wi-Fi at rest |
+| [2027-01-02](log/2027-01-02.md) | An empty page less in Galaxy Companion, a quieter kernel log while charging |
 | [Encryption plan, as it grew](log/2026-12-29-encryption-plan.md) | Questions and answers behind [ENCRYPTION-PLAN.md](ENCRYPTION-PLAN.md) |
 | [Fingerprint checklist](log/2026-12-24-fingerprint-checklist.md) | The steps to a working fingerprint reader |
