@@ -1,0 +1,23 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Build the package of one 1Password release.  Started by 1password-update as a
+# user of its own without rights; the result is left in $CACHE_DIRECTORY, which
+# 1password-update empties before and after.
+#   build VERSION
+set -euo pipefail
+version=${1:?VERSION}; share=/usr/share/1password-updater
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]] || { echo "not a version: $version" >&2; exit 1; }
+[ "$(id -u)" != 0 ] || { echo "not as root" >&2; exit 1; }
+out=${CACHE_DIRECTORY:?}
+work=$(mktemp -d "$out/work.XXXXXX"); cd "$work"
+
+cp "$share/1password.install" .
+sed "s/^_tarver=.*/_tarver=$version/" "$share/1password.PKGBUILD" > PKGBUILD
+# A key ring with 1Password's key and no other.  makepkg accepts the archive
+# only with a good signature of the key named in the recipe (validpgpkeys).
+export GNUPGHOME=$work/gnupg HOME=$work
+mkdir -m 700 "$GNUPGHOME"
+gpg --batch --quiet --import "$share/1password.pub"
+# -d: pacman looks at the dependencies when it installs the package.
+env -u SRCDEST -u SRCPKGDEST -u BUILDDIR PKGDEST="$out" PKGEXT=.pkg.tar \
+  makepkg -d --noconfirm --nocheck

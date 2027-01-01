@@ -54,7 +54,7 @@ installation has the same packages.
 | Memory | 10.88 GiB usable; compressed swap in memory first (zswap), then `super` |
 | Video | H.264, HEVC, VP9 and AV1 decoded in hardware through ffmpeg; Firefox uses it for H.264 and HEVC only |
 | Power | Temperature alarms, watchdog, charge voltage lowered with battery age, three power profiles |
-| Applications | Galaxy Companion, Obsidian, Steam for ARM64 (one game played with the ARM Proton) |
+| Applications | Galaxy Companion, Obsidian, 1Password (starts and updates itself; signing in not tried yet), Steam for ARM64 (one game played with the ARM Proton) |
 
 ## Known problems
 

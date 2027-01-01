@@ -59,6 +59,7 @@ These replace Arch's package of the same name. Each PKGBUILD says what differs.
 | `steam-arm64` | Valve's Steam client for ARM64; downloaded at its first start |
 | `steam-guest-mesa` | Graphics drivers for x86 Linux games in Steam |
 | `obsidian` | The publisher's ARM64 build |
+| `1password-updater` | Installs 1Password's ARM64 build and keeps it up to date: `sudo 1password-update --install` |
 
 ## Repository
 
