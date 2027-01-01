@@ -35,10 +35,14 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
       forced PWM bring nothing measurable (2026-12-31).
 - [x] Awake, screen off: Galaxy Companion woke the processor 25 times a second, now about
       once (2026-12-31). What remains is Steam, see below.
+- [ ] S Pen dead or stuck in a window: wait for KDE (bugs 522419 and 526831, KWin merge request
+      9883), then check again. The scroll bar fix (`qqc2-desktop-style` 6.33.0-1.1) goes when KDE has its own.
+- [ ] Compass: turn smoothly between the sensor's five headings a second, with the gyroscope.
+- [ ] Automatic brightness in dim light: what moves the sensor, the room or the picture.
 - [ ] Fingerprint light: the rest of the screen still changes slightly.
-- [ ] Real 60 Hz drive on a still picture: its colours are corrected in the kernel (0229, 0230; 2027-01-01).
-      Up to level 145 a very slight flicker stays at every change, whatever the timing; nothing seen at 170 and 350.
-      Left: accept it with a longer wait or set a lowest level, loading the table at the start, then on by default.
+- [x] 60 Hz by itself on a still picture (0229, 0230, 0238; `gts9p-still-rate`): on the tablet since 2027-01-01.
+      Three choices in Galaxy Companion: always, only when bright (from level 170; the default), off.
+      Up to level 145 each change shows a very slight flicker, whatever the timing.
 - [ ] Wi-Fi link handed over while awake (0221 to 0227) works on the tablet, as does Bluetooth's port off when idle
       (0213 to 0220); no certain saving yet, as storage keeps CX on. Next: storage (0233 to 0237), with the owner's word.
 - [ ] `linux-gts9p` -63 on the tablet: no display hardware left on after a monitor, the panel at 60 Hz on a still picture, a lower

@@ -9,9 +9,9 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 | Part | State |
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
-| Kernel | `linux-gts9p` 7.4.0-66 (build r81), mainline 7.4 with the patch series. Installed and started 2027-01-01; a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
-| Device packages | `gts9p-device` 1.0.982-36, `gts9p-sensors` 0.4.4-4, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1 |
-| Galaxy Companion | `galaxy-companion-kde` 0.5.1, `galaxy-companion-gts9p` 1.1.0.166-30 |
+| Kernel | `linux-gts9p` 7.4.0-67 (build r82), mainline 7.4 with the patch series. Installed and started 2027-01-01; a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
+| Device packages | `gts9p-device` 1.0.982-37, `gts9p-sensors` 0.4.4-4, `gts9p-fingerprint-target` 0.1.0-2, `vulkan-freedreno` 26.3.3-1.1, `qqc2-desktop-style` 6.33.0-1.1 |
+| Galaxy Companion | `galaxy-companion-kde` 0.6.0, `galaxy-companion-gts9p` 1.1.0.166-30 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
 | Other firmware | One UI 9 (`X810XXS6FZL2`); `vbmeta` with verification disabled |
 | Recovery | OrangeFox R12 with our device-tree fix, and without entries for `persist`, `efs` and `sec_efs` |
@@ -61,10 +61,14 @@ installation has the same packages.
 - **Scrolling** still has single late frames, mostly with fast flicks: 0.6 % of
   the frames in Steam, 2.0 % with fast flicks.
 - **Idle power.** With the screen on, a still picture draws about 2.7 W at
-  120 Hz. The 60 Hz mode (a switch in Galaxy Companion) saves 0.6 to 0.8 W; the
-  screen may flash slightly when it changes over.
+  120 Hz. The 60 Hz drive saves 0.6 to 0.8 W. With -67 the kernel can use it by itself
+  while nothing moves (Galaxy Companion 0.6.0); on the tablet since
+  2027-01-01. Below about level 150 each change shows a very slight flicker.
 - **Standby drain** is at most about a quarter of a percent per hour since two supplies go
   off in sleep (-58); before it was 0.85. The exact figure of a whole night is missing.
+- **S Pen** sometimes goes dead in a window until it is lifted away from the screen, or keeps
+  hold of what it let go of. Most likely KWin's bugs 522419 and 526831; the fix is left to KDE.
+- **Automatic brightness** (Plasma's) swings in dim light. Cause unknown.
 - **Fingerprint at the lock screen**: the first try matches in 13 of 34 cases (counted
   2026-12-30 and 31). Cause unknown.
 - **Power key at the login screen.** With the display off but the tablet awake,
