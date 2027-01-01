@@ -321,8 +321,8 @@ class FakeLight:
     def release(self):
         self.claimed = False
 
-    def reading(self):
-        return (312.0, "lux")
+    def available(self):
+        return True
 
     def orientation(self):
         return "left-up"
@@ -332,6 +332,7 @@ def sensor_stream(sensor, callback):
     """Upstream's stream reading a stand-in for ssccli: three measurements."""
     lines = {
         "compass": "Compass sensor measurement: 90.0",
+        "light": "Light sensor measurement: 312.000000 Lux",
         "accelerometer": "Accelerometer sensor measurement: X=0.10 Y=-0.20 Z=9.81",
         "gyroscope": "Gyroscope sensor measurement: X=0.10 Y=0.00 Z=-0.20",
         "magnetometer": "Magnetometer sensor measurement: X=20.0 Y=-30.0 Z=40.0",

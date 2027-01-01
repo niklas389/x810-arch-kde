@@ -12,7 +12,7 @@ from .i18n import _
 
 LABEL_MS = 200
 DIAL_MS = 100
-STREAMS = ("compass", "accelerometer", "gyroscope", "magnetometer")
+STREAMS = ("compass", "accelerometer", "gyroscope", "magnetometer", "light")
 
 
 def point(degrees):
@@ -34,7 +34,8 @@ def readings(latest, light):
     orientations = {"normal": _("Normal"), "bottom-up": _("Upside down"),
                     "left-up": _("Left side up"), "right-up": _("Right side up"),
                     "undefined": _("Flat")}
-    level = light.reading() if light is not None else None
+    # From the sensor itself: iio-sensor-proxy reports only lasting changes.
+    level = latest.get("light")
     return {
         "heading": f"{heading:.0f}° {point(heading)}" if heading is not None else waiting,
         "accelerometer": ("  ".join(f"{v:+.2f}" for v in accel)
@@ -45,7 +46,8 @@ def readings(latest, light):
         "rotation": f"{sensors.magnitude(gyro):.1f} °/s" if gyro is not None else "—",
         "magnetometer": "  ".join(f"{v:+.0f}" for v in mag) if mag is not None else waiting,
         "field": f"{sensors.magnitude(mag):.0f} µT" if mag is not None else "—",
-        "light": f"{level[0]:.0f} {level[1]}" if level is not None else _("Not available"),
+        "light": (f"{level[0]:.0f} lux" if level is not None else
+                  waiting if light is not None and light.available() else _("Not available")),
     }
 
 

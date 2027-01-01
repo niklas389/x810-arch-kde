@@ -17,12 +17,16 @@ class Readings(unittest.TestCase):
 
     def test_values(self):
         latest = {"compass": (359.6,), "accelerometer": (0.1, -0.2, 9.81),
-                  "gyroscope": (0.1, 0.0, -0.2), "magnetometer": (20.0, -30.0, 40.0)}
+                  "gyroscope": (0.1, 0.0, -0.2), "magnetometer": (20.0, -30.0, 40.0), "light": (312.4,)}
         self.assertEqual(sensors_bridge.readings(latest, FakeLight()), {
             "heading": "360° N", "accelerometer": "+0.10  -0.20  +9.81",
             "acceleration": "9.81 m/s²", "orientation": "Left side up",
             "gyroscope": "+5.7  +0.0  -11.5", "rotation": "12.8 °/s",
             "magnetometer": "+20  -30  +40", "field": "54 µT", "light": "312 lux"})
+
+    def test_light_sensor_that_has_not_reported_yet(self):
+        self.assertEqual(sensors_bridge.readings({}, FakeLight())["light"],
+                         "Waiting for the sensor…")
 
     def test_compass_points(self):
         self.assertEqual([sensors_bridge.point(degrees) for degrees in (0, 44, 90, 225, 338)],
@@ -55,7 +59,8 @@ class Sensors(unittest.TestCase):
         self.assertTrue(self.lights[0].claimed)
         self.assertTrue(wait_until(lambda: self.bridge.readings["field"] != "—"
                                    and self.bridge.hasHeading
-                                   and self.bridge.readings["acceleration"] != "—"))
+                                   and self.bridge.readings["acceleration"] != "—"
+                                   and self.bridge.readings["light"] == "312 lux"))
         self.assertEqual(self.bridge.heading, 90.0)
         readings = self.bridge.readings
         self.assertEqual(readings["heading"], "90° E")
