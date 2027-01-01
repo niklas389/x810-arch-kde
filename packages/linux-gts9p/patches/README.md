@@ -1,10 +1,10 @@
 # Kernel patch series for the SM-X810
 
-246 patches on mainline Linux **v7.4** (commit
+247 patches on mainline Linux **v7.4** (commit
 `87b69755cfd30f028f8f8822a7f1ea88036f7d88`). `series` lists them in order, by
 topic. `tools/build-kernel-series.sh` applies them with `git am`, exact matches
 only, checks that the result is tree
-`08c965c13cfbe792ab00d33e02f8a6c2578d677a`, and builds it with `../config`.
+`ad5a8078ec9e9b3e456222363171ddc764fbbfe9`, and builds it with `../config`.
 
 Each patch explains itself in its message. This page is the overview: where the
 patches come from, what they are for and which switches they add. What has been
@@ -29,7 +29,7 @@ seen on the tablet is in [docs/STATUS.md](../../../docs/STATUS.md) and
 | 14. Storage and encryption | 0181–0183 | Ours |
 | 15. Battery, pen, watchdog | 0184–0187 | Ours |
 | 16. Device tree | 0188–0193 | Ours |
-| 17. Power | 0194–0246 | Ours; 0231 from linux-scsi, 0232 from linux-arm-msm, 0195 from [ROCKNIX](https://github.com/ROCKNIX/distribution), 0199 from the linux-phy list, 0213 to 0215 from linux-next |
+| 17. Power | 0194–0247 | Ours; 0231 from linux-scsi, 0232 from linux-arm-msm, 0195 from [ROCKNIX](https://github.com/ROCKNIX/distribution), 0199 from the linux-phy list, 0213 to 0215 from linux-next |
 
 The series was put in this order on 2026-12-31. Logs and documents written before
 that use the old numbers: see [the table at the end](#old-numbers).
@@ -167,6 +167,7 @@ source for the SM8550.
 | 0244 | Fast charging with chargers that answer the kernel's questions about accessories with "not supported": that answer was taken for a refusal of the fast charging |
 | 0245 | The fingerprint reader's place as the stock system has it, 4.6 mm further from the edge |
 | 0246 | The direct charger's readings every second are no longer written to the kernel log |
+| 0247 | The direct charger lowers the charger's voltage at the end of a charge instead of raising it, which heated its chip to 82.5 °C |
 
 ## Switches
 

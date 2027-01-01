@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: 08c965c13cfbe792ab00d33e02f8a6c2578d677a
+# tree: ad5a8078ec9e9b3e456222363171ddc764fbbfe9
 #
 # 1. The port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased to v7.4
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -280,3 +280,4 @@
 0244-usb-typec-tcpm-keep-VDM-discovery-out-of-a-PPS-negot.patch
 0245-arm64-dts-qcom-sm8550-samsung-gts9pwifi-the-fingerpr.patch
 0246-power-supply-sm5440_direct-the-readings-every-second.patch
+0247-power-supply-sm5440_direct-less-voltage-not-more-at-.patch

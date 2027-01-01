@@ -47,9 +47,8 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
 - [ ] The charging limits with a warm and a cool battery (0240).
 - [x] The fingerprint reader's real place (0245, `gts9p-fingerprint` -9, `galaxy-companion-gts9p` -31).
 - [ ] Count the first tries at the lock screen again after some days (7 of 8 on the first evening).
-- [ ] `linux-gts9p` -72 on the tablet: no line every second in the kernel log while charging (0246).
-- [ ] Direct charger near the end: stop raising the charger's voltage once the battery's voltage limits
-      the current; it only heats the chip (82.5 °C).
+- [ ] `linux-gts9p` -73 on the tablet, one fast charge from below 80 to 90 %: no line every second in the
+      kernel log (0246), and the chip stays near 50 °C to the end (0247; before, 82.5 °C).
 - [ ] `gts9p-mtp.service` starts again every minute while no computer is connected: needless wakeups.
 - [x] Fingerprint light: `acl=0` does not stop the change of colours (blind test, 2027-01-01).
 - [ ] Fingerprint light at the stock system's brightness (`fod_level` 1975) against misses, after the

@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] power: supply: sm5440_direct: less voltage, not more, at the
+ end of a charge
+
+The loop raises the adapter's voltage until the pump's input current
+reaches its target.  Near the end the chip holds the pack at its charge
+voltage and the current falls, as it should.  The loop took that for a
+lack of voltage and went up to 10.5 V.  The current did not rise, the chip
+turned the surplus into heat: on the Galaxy Tab S9+ it went from 50 to 82.5 C
+between 85 and 90 % of charge, with a limit of 90.
+
+Follow the chip's status: while it regulates the pack's voltage, take the
+adapter's down by 20 mV at a time, as Samsung's published driver does, and
+do not raise it before the pack is 100 mV below that voltage again.  The
+voltage stays 700 mV above twice the pack's, and is not lowered with less
+than 500 mV left at the chip, so that the current cannot turn around.
+
+The readings for debugging show the voltage asked for and this state.
+---
+ drivers/power/supply/sm5440_direct.c | 123 ++++++++++++++++++++-------
+ 1 file changed, 92 insertions(+), 31 deletions(-)
+
+diff --git a/drivers/power/supply/sm5440_direct.c b/drivers/power/supply/sm5440_direct.c
+index a3cec4675e671cba1d597f3bcc03d2bfc0041db0..39a2f18a716a5a25414a297609b112c1e9380094 100644
+--- a/drivers/power/supply/sm5440_direct.c
++++ b/drivers/power/supply/sm5440_direct.c
+@@ -17,6 +17,8 @@
+ #include <linux/workqueue.h>
+ 
+ #define SM5440_REG_STATUS1		0x08
++#define SM5440_REG_STATUS2		0x09
++#define  SM5440_STATUS2_VBATREG	BIT(3)
+ #define SM5440_REG_STATUS3		0x0a
+ #define  SM5440_STATUS3_VBUSPOK		BIT(5)
+ #define SM5440_REG_CNTL1		0x0c
+@@ -197,6 +199,24 @@ static int sm5440_request_ma(int target_mv)
+  */
+ #define SM5440_INITIAL_HEADROOM_MV	1100
+ 
++/*
++ * The end of a charge.  Once the chip holds the pack at the voltage it is
++ * charged to, the current falls by itself, and more voltage from the adapter
++ * only becomes heat in the chip: it went from 50 to 82.5 C while the loop chased
++ * its current up to 10.5 V.  As Samsung's loop does, take the voltage down in
++ * single PPS steps while the chip regulates, and do not raise it again before the
++ * pack is 100 mV below that voltage.
++ *
++ * The smaller current loses less in the cable, so less than the 1100 mV above
++ * is enough, but never less than 700, and no step down while the chip itself
++ * sees less than the 500 mV it has in the rest of the charge.
++ */
++#define SM5440_CV_VSTEP_MV		20
++#define SM5440_CV_HEADROOM_MV		700
++#define SM5440_CV_CHIP_HEADROOM_MV	500
++#define SM5440_CV_LEAVE_MV		100
++#define SM5440_CV_ADC_MARGIN_MV		10
++
+ /*
+  * Safety limits (owner: safety before speed, 2026-12-04).
+  *
+@@ -267,6 +287,7 @@ struct sm5440_direct {
+ 	int apdo_max_ma;
+ 	int apdo_max_mv;
+ 	bool active;
++	bool cv;
+ };
+ 
+ static int sm5440_update_bits(struct sm5440_direct *sm, u8 reg, u8 mask,
+@@ -499,6 +520,63 @@ static int sm5440_target_mv(int battery_uv)
+ 	return clamp(mv, 8200, 10500);
+ }
+ 
++struct sm5440_reading {
++	int pack_mv;	/* the fuel gauge's */
++	int float_mv;	/* what the pack is charged to */
++	int status2;
++	int vbus_mv;	/* the chip's own, as the next two */
++	int vbat_mv;
++	int ibus_ma;
++};
++
++/* The voltage to ask the adapter for next. */
++static int sm5440_next_mv(int mv, bool *cv, const struct sm5440_reading *r)
++{
++	int ceil_mv = min(r->pack_mv * 2 + SM5440_MAX_HEADROOM_MV, 10500);
++	int floor_mv = sm5440_target_mv(r->pack_mv * 1000);
++	bool regulates;
++
++	/* Without a reading the voltage stays, within the limits. */
++	if (r->status2 < 0 || r->vbus_mv < 0 || r->vbat_mv < 0 || r->ibus_ma < 0)
++		return *cv ? min(mv, ceil_mv) : clamp(mv, floor_mv, ceil_mv);
++
++	regulates = (r->status2 & SM5440_STATUS2_VBATREG) ||
++		    r->vbat_mv >= r->float_mv - SM5440_CV_ADC_MARGIN_MV;
++	if (regulates)
++		*cv = true;
++	else if (r->vbat_mv < r->float_mv - SM5440_CV_LEAVE_MV)
++		*cv = false;
++
++	if (*cv) {
++		floor_mv = min(floor_mv, DIV_ROUND_UP(r->pack_mv * 2 +
++				SM5440_CV_HEADROOM_MV, 20) * 20);
++		if (regulates && r->vbus_mv - 2 * r->vbat_mv >
++				 SM5440_CV_CHIP_HEADROOM_MV)
++			mv -= SM5440_CV_VSTEP_MV;
++		return clamp(mv, floor_mv, ceil_mv);
++	}
++
++	/*
++	 * Aim at the current, not the voltage.  The chip's VBUS ADC
++	 * disagrees with what the adapter says it is producing by
++	 * hundreds of millivolts, and the gap grows as the current
++	 * falls, so it is not a cable drop and cannot be corrected
++	 * with a constant.  The current reading needs no such trust:
++	 * push the voltage until the current arrives.
++	 */
++	if (r->ibus_ma < sm5440_target_ibus() - SM5440_IBUS_TOLERANCE_MA)
++		mv += SM5440_VSTEP_MV;
++	else if (r->ibus_ma > sm5440_target_ibus() + SM5440_IBUS_TOLERANCE_MA)
++		mv -= SM5440_VSTEP_MV;
++
++	/*
++	 * The floor still tracks the pack: never ask for less than
++	 * twice it plus the headroom that keeps REVBLK away, however
++	 * little current the loop thinks it needs.
++	 */
++	return clamp(mv, floor_mv, ceil_mv);
++}
++
+ static int sm5440_start(struct sm5440_direct *sm)
+ {
+ 	int battery_uv, target_mv, target_ma;
+@@ -582,6 +660,7 @@ static int sm5440_start(struct sm5440_direct *sm)
+ 	sm->target_mv = target_mv;
+ 	sm->target_ma = target_ma;
+ 	sm->pps_ticks = 0;
++	sm->cv = false;
+ 	dev_info(sm->dev, "direct charge started: PPS %d mV/%d mA\n",
+ 		 target_mv, target_ma);
+ 	return 0;
+@@ -665,35 +744,17 @@ static void sm5440_work(struct work_struct *work)
+ 		 */
+ 		want = sm5440_psy_get(sm->battery, POWER_SUPPLY_PROP_VOLTAGE_NOW);
+ 		if (want > 0) {
+-			int floor_mv = sm5440_target_mv(want);
+-			int ceil_mv = min((want / 1000) * 2 +
+-					  SM5440_MAX_HEADROOM_MV, 10500);
+-			int measured = sm5440_adc_ibus_ma(sm);
+-
+-			/*
+-			 * Aim at the current, not the voltage.  The chip's VBUS ADC
+-			 * disagrees with what the adapter says it is producing by
+-			 * hundreds of millivolts, and the gap grows as the current
+-			 * falls, so it is not a cable drop and cannot be corrected
+-			 * with a constant.  The current reading needs no such trust:
+-			 * push the voltage until the current arrives.
+-			 */
+-			if (measured >= 0) {
+-				int target = sm5440_target_ibus();
+-
+-				if (measured < target - SM5440_IBUS_TOLERANCE_MA)
+-					sm->target_mv += SM5440_VSTEP_MV;
+-				else if (measured > target +
+-						SM5440_IBUS_TOLERANCE_MA)
+-					sm->target_mv -= SM5440_VSTEP_MV;
+-			}
+-
+-			/*
+-			 * The floor still tracks the pack: never ask for less than
+-			 * twice it plus the headroom that keeps REVBLK away, however
+-			 * little current the loop thinks it needs.
+-			 */
+-			sm->target_mv = clamp(sm->target_mv, floor_mv, ceil_mv);
++			struct sm5440_reading r = {
++				.pack_mv = want / 1000,
++				.float_mv = sm5714_battery_float_uv() / 1000,
++				.status2 = i2c_smbus_read_byte_data(sm->client,
++							SM5440_REG_STATUS2),
++				.vbus_mv = sm5440_adc_vbus_mv(sm),
++				.vbat_mv = sm5440_adc_vbat_mv(sm),
++				.ibus_ma = sm5440_adc_ibus_ma(sm),
++			};
++
++			sm->target_mv = sm5440_next_mv(sm->target_mv, &sm->cv, &r);
+ 
+ 			/*
+ 			 * The Request carries the operating current too, and
+@@ -775,9 +836,9 @@ static void sm5440_work(struct work_struct *work)
+ 	}
+ 
+ 	dev_dbg(sm->dev,
+-		"direct: pack=%d.%dC vbus=%dmV ibus=%dmA vbat=%dmV die=%d.%dC\n",
++		"direct: pack=%d.%dC vbus=%dmV ibus=%dmA vbat=%dmV die=%d.%dC request=%dmV cv=%d\n",
+ 		pack_temp / 10, abs(pack_temp % 10), vbus, ibus, vbat,
+-		die_temp / 10, abs(die_temp % 10));
++		die_temp / 10, abs(die_temp % 10), sm->target_mv, sm->cv);
+ out:
+ 	schedule_delayed_work(&sm->work, delay);
+ }
