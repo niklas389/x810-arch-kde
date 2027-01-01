@@ -1,0 +1,17 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Print the number of the newest 1Password release: the directory name at the
+# start of the newest archive.  Nothing is signed yet at this point, so
+# 1password-update starts this as a user without rights, never as root.
+# Exit status 7: the server cannot be reached.
+set -euo pipefail
+export LC_ALL=C PATH=/usr/bin
+latest=https://downloads.1password.com/linux/tar/stable/aarch64/1password-latest.tar.gz
+[ "$(id -u)" != 0 ] || { echo "not as root" >&2; exit 1; }
+head=$(mktemp); trap 'rm -f -- "$head"' EXIT
+curl -fsS --proto '=https' --retry 4 --retry-all-errors --retry-delay 15 --connect-timeout 20 \
+  --max-time 120 --max-filesize 1000000 -r 0-65535 -o "$head" "$latest" || exit 7
+name=$({ gzip -dc "$head" 2>/dev/null || true; } | head -c 100 | tr -d '\0') || true
+[[ $name =~ ^1password-([0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?)\.arm64/ ]] ||
+  { echo "no version at the start of the newest archive" >&2; exit 1; }
+echo "${BASH_REMATCH[1]}"

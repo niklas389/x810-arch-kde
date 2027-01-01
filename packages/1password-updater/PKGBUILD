@@ -10,11 +10,12 @@
 #
 # What is trusted: the recipe and the key come with this package, signed like
 # everything in [x810].  The network only gives a version number and an archive
-# that has to carry 1Password's signature.  Not part of the image: build with
+# that has to carry 1Password's signature; both are read by a user without
+# rights, not by root.  Not part of the image: build with
 #   tools/build-packages.sh /out 1password-updater
 # and on the tablet, once: sudo 1password-update --install
 pkgname=1password-updater
-pkgver=1
+pkgver=2
 pkgrel=1
 pkgdesc="Installs 1Password's ARM64 build and keeps it up to date"
 arch=('any')
@@ -22,13 +23,13 @@ url='https://github.com/niklas389/x810-arch-kde'
 license=('MIT')
 depends=('pacman' 'systemd' 'curl' 'gnupg' 'fakeroot' 'gzip' 'util-linux')
 optdepends=('libnotify: messages on the desktop')
-source=('1password-update' 'build' '1password-update.service' '1password-update.timer'
+source=('1password-update' 'newest' 'build' '1password-update.service' '1password-update.timer'
         '1password.PKGBUILD' '1password.install' '1password.pub')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   install -Dm755 "$srcdir/1password-update" -t "$pkgdir/usr/bin"
-  install -Dm755 "$srcdir/build" -t "$pkgdir/usr/lib/1password-updater"
+  install -Dm755 "$srcdir"/{newest,build} -t "$pkgdir/usr/lib/1password-updater"
   install -Dm644 "$srcdir"/1password.{PKGBUILD,install,pub} -t "$pkgdir/usr/share/1password-updater"
   install -Dm644 "$srcdir"/1password-update.{service,timer} -t "$pkgdir/usr/lib/systemd/system"
   install -d "$pkgdir/usr/lib/systemd/system/timers.target.wants"
