@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] phy: qcom-qmp-ufs: release the power domain from phy_exit()
+ to phy_init()
+
+The driver has no runtime PM, so for genpd the PHY is always active and
+UFS_MEM_PHY_GDSC, with a vote for CX, stays on as long as the system is
+awake, also with the PHY powered down.
+
+phy_power_off() is not the place to release it: ufs-qcom calls that in
+every Hibern8 clock gating too, and the PHYs from SM8550 on keep no
+registers without the domain. phy_exit() is: after it a user has to
+initialize and calibrate the PHY again, and phy_calibrate() writes all
+registers. So hold a runtime PM reference from probe on, drop it in
+phy_exit() and take it again in phy_init(). In between, phy_power_on()
+resumes the domain through the PHY core, which follows once runtime PM is
+enabled before the PHY is created.
+
+ufs-qcom calls phy_exit() on errors and removal only, so nothing changes in
+normal use until it does so in runtime suspend as well.
+
+Off by default: phy_qcom_qmp_ufs.runtime_pm=1 on the kernel command line
+enables it. While running, "on" in the PHY's power/control holds the
+domain.
+
+Signed-off-by: x810-arch-kde <x810-arch-kde@x810.invalid>
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-ufs.c | 58 +++++++++++++++++++++++++
+ 1 file changed, 58 insertions(+)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-ufs.c b/drivers/phy/qualcomm/phy-qcom-qmp-ufs.c
+index 0f1ef80afcdd1c90f33b3780a6ebf541a187e703..37a2294a0f83ae00523d8f8c1f3befd7033eb0b8 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-ufs.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-ufs.c
+@@ -15,6 +15,7 @@
+ #include <linux/of_address.h>
+ #include <linux/phy/phy.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/reset.h>
+ #include <linux/slab.h>
+@@ -1191,6 +1192,11 @@ struct qmp_phy_cfg {
+ 	bool has_tx_pull_down;
+ };
+ 
++static bool runtime_pm;
++module_param(runtime_pm, bool, 0444);
++MODULE_PARM_DESC(runtime_pm,
++		 "Release the PHY's power domain from phy_exit() to phy_init() (default: N)");
++
+ struct qmp_ufs {
+ 	struct device *dev;
+ 
+@@ -1207,6 +1213,8 @@ struct qmp_ufs {
+ 	struct clk_bulk_data *clks;
+ 	int num_clks;
+ 	struct regulator_bulk_data *vregs;
++	bool use_pm_runtime;
++	bool power_held;
+ 	struct reset_control *ufs_reset;
+ 
+ 	struct phy *phy;
+@@ -2165,6 +2173,12 @@ static int qmp_ufs_phy_init(struct phy *phy)
+ 	const struct qmp_phy_cfg *cfg = qmp->cfg;
+ 	int ret;
+ 
++	/* The PHY core holds a reference during this call. */
++	if (qmp->use_pm_runtime && !qmp->power_held) {
++		pm_runtime_get_noresume(qmp->dev);
++		qmp->power_held = true;
++	}
++
+ 	if (!cfg->no_pcs_sw_reset)
+ 		return 0;
+ 
+@@ -2188,8 +2202,25 @@ static int qmp_ufs_phy_init(struct phy *phy)
+ 	return 0;
+ }
+ 
++/*
++ * The registers may be lost from here on: the PHY has to be calibrated
++ * before the link is used again.
++ */
++static int qmp_ufs_phy_exit(struct phy *phy)
++{
++	struct qmp_ufs *qmp = phy_get_drvdata(phy);
++
++	if (qmp->power_held) {
++		qmp->power_held = false;
++		pm_runtime_put(qmp->dev);
++	}
++
++	return 0;
++}
++
+ static const struct phy_ops qcom_qmp_ufs_phy_ops = {
+ 	.init		= qmp_ufs_phy_init,
++	.exit		= qmp_ufs_phy_exit,
+ 	.power_on	= qmp_ufs_power_on,
+ 	.power_off	= qmp_ufs_power_off,
+ 	.calibrate	= qmp_ufs_phy_calibrate,
+@@ -2336,6 +2367,14 @@ static int qmp_ufs_parse_dt(struct qmp_ufs *qmp)
+ 	return 0;
+ }
+ 
++static void qmp_ufs_release_power(void *data)
++{
++	struct qmp_ufs *qmp = data;
++
++	if (qmp->power_held)
++		pm_runtime_put_noidle(qmp->dev);
++}
++
+ static int qmp_ufs_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -2379,6 +2418,25 @@ static int qmp_ufs_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_node_put;
+ 
++	/*
++	 * Between phy_power_off() and phy_power_on() the link may be in Hibern8
++	 * and needs the registers as they are. So the power domain is not
++	 * released there but from phy_exit() to phy_init(), and held until the
++	 * first phy_exit(). After the clocks, whose operations need no power
++	 * and shall not resume the PHY; before the PHY, which takes over that
++	 * runtime PM is enabled.
++	 */
++	if (runtime_pm) {
++		pm_runtime_get_noresume(dev);
++		qmp->power_held = true;
++		ret = devm_add_action_or_reset(dev, qmp_ufs_release_power, qmp);
++		if (!ret)
++			ret = devm_pm_runtime_set_active_enabled(dev);
++		if (ret)
++			goto err_node_put;
++		qmp->use_pm_runtime = true;
++	}
++
+ 	qmp->phy = devm_phy_create(dev, np, &qcom_qmp_ufs_phy_ops);
+ 	if (IS_ERR(qmp->phy)) {
+ 		ret = PTR_ERR(qmp->phy);

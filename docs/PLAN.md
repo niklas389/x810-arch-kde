@@ -36,12 +36,14 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
 - [x] Awake, screen off: Galaxy Companion woke the processor 25 times a second, now about
       once (2026-12-31). What remains is Steam, see below.
 - [ ] Fingerprint light: the rest of the screen still changes slightly.
-- [ ] Real 60 Hz drive on a still picture: the greys change colour slightly, however it is sent
-      (2027-01-01). Measure the difference and take it back with the display controller's gamma table.
-- [ ] Wi-Fi link handed over while awake (0221 to 0227) and Bluetooth's port off when idle (0213 to 0220): try step by step, measure, then decide about storage.
+- [ ] Real 60 Hz drive on a still picture: its colours are corrected in the kernel (0229, 0230; 2027-01-01).
+      Up to level 145 a very slight flicker stays at every change, whatever the timing; nothing seen at 170 and 350.
+      Left: accept it with a longer wait or set a lowest level, loading the table at the start, then on by default.
+- [ ] Wi-Fi link handed over while awake (0221 to 0227) works on the tablet, as does Bluetooth's port off when idle
+      (0213 to 0220); no certain saving yet, as storage keeps CX on. Next: storage (0233 to 0237), with the owner's word.
 - [ ] `linux-gts9p` -63 on the tablet: no display hardware left on after a monitor, the panel at 60 Hz on a still picture, a lower
       display controller clock, the USB/DisplayPort PHY off without a cable, the charger
-      read less often, memory clock module. Built, not installed.
+      read less often, memory clock module. Installed and started 2027-01-01; not all of it checked.
 - [ ] Storage PHY and encryption engine off in idle: patches exist, left out until the Wi-Fi
       link no longer holds the same supply.
 - [x] The two large converters (BOB) without a desktop: no difference (2026-12-31).

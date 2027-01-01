@@ -1,10 +1,10 @@
 # Kernel patch series for the SM-X810
 
-228 patches on mainline Linux **v7.4** (commit
+237 patches on mainline Linux **v7.4** (commit
 `87b69755cfd30f028f8f8822a7f1ea88036f7d88`). `series` lists them in order, by
 topic. `tools/build-kernel-series.sh` applies them with `git am`, exact matches
 only, checks that the result is tree
-`8979218db8e6ff108ad10f623fc0c262dc561551`, and builds it with `../config`.
+`506646137abc747ffe615432a43a5d21ab948e5f`, and builds it with `../config`.
 
 Each patch explains itself in its message. This page is the overview: where the
 patches come from, what they are for and which switches they add. What has been
@@ -29,7 +29,7 @@ seen on the tablet is in [docs/STATUS.md](../../../docs/STATUS.md) and
 | 14. Storage and encryption | 0181–0183 | Ours |
 | 15. Battery, pen, watchdog | 0184–0187 | Ours |
 | 16. Device tree | 0188–0193 | Ours |
-| 17. Power | 0194–0228 | Ours; 0195 from [ROCKNIX](https://github.com/ROCKNIX/distribution), 0199 from the linux-phy list, 0213 to 0215 from linux-next |
+| 17. Power | 0194–0237 | Ours; 0231 from linux-scsi, 0232 from linux-arm-msm, 0195 from [ROCKNIX](https://github.com/ROCKNIX/distribution), 0199 from the linux-phy list, 0213 to 0215 from linux-next |
 
 The series was put in this order on 2026-12-31. Logs and documents written before
 that use the old numbers: see [the table at the end](#old-numbers).
@@ -156,6 +156,8 @@ source for the SM8550.
 | 0213–0220 | Bluetooth's serial port off while Bluetooth is idle, woken by its RX line; off by default. 0213 to 0215 from linux-next |
 | 0221–0227 | The Wi-Fi link handed to the co-processor also while awake, as the stock system does; off by default |
 | 0228 | Bluetooth: the votes for the serial clock go with the power, or the port stays up after Bluetooth was off and on |
+| 0229, 0230 | The change to the 60 Hz drive goes with a frame, and a table measured on the device corrects that drive's colours |
+| 0231–0237 | Storage can let its power domains go while awake, with the link off only. 0231 and 0232 are fixes, 0235 prepares; the rest is off by default |
 
 ## Switches
 
@@ -170,8 +172,12 @@ kernel's default is used.
 | `msm.dpu_idle_release` | N | `gts9p-device`: Y | Release clock and bus votes on a still picture |
 | `msm.dpu_idle_release_ms` | 60 | | How long it must be still |
 | `msm.idle_refresh_ms` | 0 | | 0204: after how long without movement the panel goes to 60 Hz; 0 never |
+| `msm.idle_refresh_leave_us` | 9000 | | 0229: when after the panel's sync the command back to 120 Hz is sent; -1 at any time |
+| `msm.idle_refresh_lead` | 0 | | 0229: how many syncs the command is sent before its frame, to compare |
 | `msm.dpu_clk_per_mixer` | N | | 0205 |
 | `hci_uart.qca_idle_uart` | N | | 0219: Bluetooth's serial port off while both sides sleep |
+| `qcom_ice.runtime_pm`, `phy_qcom_qmp_ufs.runtime_pm` | N | | 0234, 0236, command line only: the crypto engine and the storage PHY release their power domains |
+| `ufs_qcom.hba_power_collapse`, `ufs_qcom.phy_power_collapse` | N | | 0233, 0237: the controller's domain, and the PHY's; with `rpm_lvl` 5 only |
 | `ath11k.runtime_pm`, `pcie_qcom.drv_runtime` | N | | 0226, 0224: hand the Wi-Fi link over while awake; both, and `power/control` = `auto` for the Wi-Fi device and 1c00000.pcie |
 | `msm.enable_ifpc` | Y | | Off switch for 0195, at boot only |
 | `sm5714_battery.idle_poll_ms` | 10000 | | 0202; 1000 as before |

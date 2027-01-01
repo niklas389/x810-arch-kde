@@ -1,7 +1,7 @@
 # Patch series for packages/linux-gts9p, on mainline Linux v7.4
 # (87b69755cfd30f028f8f8822a7f1ea88036f7d88).  Applied in this order with git am.
 # See README.md.  Lines starting with # are comments.
-# tree: 8979218db8e6ff108ad10f623fc0c262dc561551
+# tree: 506646137abc747ffe615432a43a5d21ab948e5f
 #
 # 1. The port: kat1ewolf/fedora-galaxy-tab-s9-plus aee26e6, rebased to v7.4
 0001-arm-topology-use-boost-frequency-reference.patch
@@ -262,3 +262,12 @@
 0226-wifi-ath11k-runtime-PM-for-an-idle-associated-device.patch
 0227-bus-mhi-host-look-at-the-device-after-an-interrupt-i.patch
 0228-Bluetooth-hci_qca-take-the-votes-back-on-power-off.patch
+0229-drm-msm-dpu-idle-refresh-change-the-rate-with-a-fram.patch
+0230-drm-panel-samsung-ana38407-correct-the-colours-of-th.patch
+0231-scsi-ufs-qcom-Keep-the-PHY-powered-while-the-link-is.patch
+0232-soc-qcom-ice-Fix-clock-unwind-behaviour.patch
+0233-scsi-ufs-qcom-hold-the-power-domain-in-runtime-suspe.patch
+0234-soc-qcom-ice-release-the-power-domain-while-the-stor.patch
+0235-scsi-ufs-qcom-initialize-the-PHY-once-per-phy_exit.patch
+0236-phy-qcom-qmp-ufs-release-the-power-domain-from-phy_e.patch
+0237-scsi-ufs-qcom-exit-the-PHY-in-runtime-suspend-if-the.patch

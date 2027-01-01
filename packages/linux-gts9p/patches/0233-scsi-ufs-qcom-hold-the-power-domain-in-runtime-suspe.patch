@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] scsi: ufs: qcom: hold the power domain in runtime suspend
+ unless the link is off
+
+On SM8550 the controller shares UFS_PHY_GDSC with the inline crypto engine
+(ICE), a device of its own whose driver has no runtime PM. So the domain
+stayed on in every runtime suspend, by accident. Once the engine suspends
+with the controller, the domain would go off at the default level, with the
+link in Hibern8. Nothing in this driver is prepared for that:
+
+- The keyslots are programmed again in ufshcd_hba_start() only, that is
+  after a host reset, not on the way out of Hibern8.
+
+- Commit 3126b5fd0227 ("scsi: ufs: ufs-qcom: Align programming sequence of
+  Shared ICE for UFS controller v5") says that a power collapse may lead to
+  data errors after Hibern8 exit on this controller version, and adds a
+  sync reset against them. Here that was never tested with the domain
+  really off.
+
+Say it explicitly instead: hold the domain in runtime suspend. With the
+link off (rpm_lvl 5) the resume is the full initialization that every
+system resume is on these SoCs, where the domain does go off, so there it
+may be released. hba_power_collapse=Y does that; it can be changed while
+running and is read at each runtime suspend.
+
+The stock kernel switches this domain off in Hibern8 and relies on register
+retention. That has not been verified with this driver and is not done.
+
+No change by itself: the engine still holds the domain.
+
+Signed-off-by: x810-arch-kde <x810-arch-kde@x810.invalid>
+---
+ drivers/ufs/host/ufs-qcom.c | 32 +++++++++++++++++++++++++++++++-
+ 1 file changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index b281946a5e6eb0504eb5863e462d45b70bed0e77..96a8ed39ed369ddaf5f5646c63ddac75b2c9f2d3 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -125,6 +125,11 @@ static const struct {
+ 	[TSTBUS_UNIPRO]   = {256, "TSTBUS_UNIPRO"},
+ };
+ 
++static bool hba_power_collapse;
++module_param(hba_power_collapse, bool, 0644);
++MODULE_PARM_DESC(hba_power_collapse,
++		 "Let the controller's power domain go off in runtime suspend if the link is off (default: N)");
++
+ static void ufs_qcom_get_default_testbus_cfg(struct ufs_qcom_host *host);
+ static unsigned long ufs_qcom_opp_freq_to_clk_freq(struct ufs_hba *hba,
+ 						   unsigned long freq, char *name);
+@@ -3142,8 +3147,33 @@ static const struct acpi_device_id ufs_qcom_acpi_match[] = {
+ MODULE_DEVICE_TABLE(acpi, ufs_qcom_acpi_match);
+ #endif
+ 
++/*
++ * The PHYs from SM8550 on keep no registers without their power domain, and
++ * nothing programs the controller or the crypto engine's keyslots again when
++ * the link comes back from Hibern8. Only the resume from a link that is off
++ * is a full initialization: host reset, PHY calibration, all keys. So in
++ * runtime suspend the power domain may go off with the link off only. System
++ * suspend is not affected; it always turns the link off on these SoCs.
++ */
++static int __maybe_unused ufs_qcom_runtime_suspend(struct device *dev)
++{
++	const struct ufs_qcom_drvdata *drvdata = of_device_get_match_data(dev);
++	struct ufs_hba *hba = dev_get_drvdata(dev);
++	int err;
++
++	err = ufshcd_runtime_suspend(dev);
++	if (err || !drvdata || !drvdata->no_phy_retention)
++		return err;
++
++	/* Evaluated by genpd after this callback has returned. */
++	dev_pm_genpd_rpm_always_on(dev, !(ufs_qcom_is_link_off(hba) &&
++					  READ_ONCE(hba_power_collapse)));
++
++	return 0;
++}
++
+ static const struct dev_pm_ops ufs_qcom_pm_ops = {
+-	SET_RUNTIME_PM_OPS(ufshcd_runtime_suspend, ufshcd_runtime_resume, NULL)
++	SET_RUNTIME_PM_OPS(ufs_qcom_runtime_suspend, ufshcd_runtime_resume, NULL)
+ 	.prepare	 = ufshcd_suspend_prepare,
+ 	.complete	 = ufshcd_resume_complete,
+ #ifdef CONFIG_PM_SLEEP

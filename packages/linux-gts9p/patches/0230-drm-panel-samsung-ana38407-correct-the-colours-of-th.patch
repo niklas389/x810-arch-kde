@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/panel: samsung-ana38407: correct the colours of the 60 Hz
+ drive
+
+The 60 Hz drive has gamma tables of its own. With the same data greys are
+off by up to five 8-bit steps against the 120 Hz drive, by another amount
+in every colour and at every brightness. The offsets that Samsung's panel
+data has for this drive (GLUT) have no effect on this panel in any order of
+commands tried.
+
+Take the correction from user space and apply it to the gamma table of the
+display controller: "idle_correction" in the backlight's directory holds
+what to add to red, green and blue at 33 points from black to white for up
+to 20 brightness levels, and the driver interpolates between them. The
+values are measured on the device, as every panel has its own factory
+calibration. Without them nothing is corrected, as before.
+
+Only the change that the display driver makes on a still picture is
+corrected, not "panel_refresh" and not a 60 Hz mode set by user space.
+---
+ .../gpu/drm/panel/panel-samsung-ana38407.c    | 155 ++++++++++++++++++
+ 1 file changed, 155 insertions(+)
+
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38407.c b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+index e7dc219e6b293656ceb72ac0eb33ac84e9c85493..ff8a305110a0f1d85385ece13081375599ece913 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38407.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38407.c
+@@ -195,6 +195,28 @@ struct ana38407_desc {
+ 	const u8 *fod_dim_pass;
+ };
+ 
++/*
++ * The 60 Hz drive has gamma tables of its own and shows greys by up to some
++ * 8-bit steps different from the 120 Hz drive, by another amount at every
++ * brightness and in every colour.  They are calibrated in the factory for
++ * each panel, so what to add to a colour is measured on the device and
++ * written to the backlight's "idle_correction" by user space.  Little endian.
++ */
++#define ANA38407_CORR_MAGIC	0x31435841	/* "AXC1" */
++#define ANA38407_CORR_LEVELS	20
++#define ANA38407_CORR_POINTS	33
++#define ANA38407_CORR_MAX	(16 * 256)
++
++struct ana38407_corr {
++	__le32 magic;
++	__le16 levels;		/* in use, 0: no correction */
++	__le16 reserved;
++	__le16 level[ANA38407_CORR_LEVELS];	/* WRDISBV, ascending */
++	/* red, green, blue at 33 even steps from black to white, 1/256 of an 8-bit step */
++	__le16 add[ANA38407_CORR_LEVELS][ANA38407_CORR_POINTS][3];
++};
++static_assert(sizeof(struct ana38407_corr) <= PAGE_SIZE);
++
+ struct ana38407 {
+ 	const struct ana38407_desc *desc;
+ 	struct drm_panel panel;
+@@ -237,6 +259,9 @@ struct ana38407 {
+ 	unsigned int refresh;
+ 	/* the DDIC is in its 60 Hz drive ("NS") */
+ 	bool ns;
++	/* for the picture in the 60 Hz drive; counts its changes */
++	struct ana38407_corr corr;
++	u16 corr_serial;
+ 	u8 id[3];
+ 	char cell_id[23];
+ };
+@@ -1227,9 +1252,75 @@ static bool ana38407_idle_mode(struct drm_panel *panel,
+ 	return true;
+ }
+ 
++/* what to add at point @i of @corr between levels @l and @l + 1, @t of 256 */
++static int ana38407_corr_add(const struct ana38407_corr *corr, int l, int t,
++			     int i, int c)
++{
++	int a = (s16)le16_to_cpu(corr->add[l][i][c]);
++
++	if (!t)
++		return a;
++	return (a * (256 - t) +
++		(s16)le16_to_cpu(corr->add[l + 1][i][c]) * t) / 256;
++}
++
++/* drm_panel_funcs.idle_correction: for the 60 Hz drive at this brightness */
++static u32 ana38407_idle_correction(struct drm_panel *panel,
++				    struct drm_color_lut *lut, unsigned int size)
++{
++	struct ana38407 *ctx = to_ana38407(panel);
++	const struct ana38407_corr *corr = &ctx->corr;
++	s32 add[ANA38407_CORR_POINTS][3];
++	int l = 0, t = 0, n, i, c;
++	unsigned int e;
++	u32 id = 0;
++
++	mutex_lock(&ctx->lock);
++	n = le16_to_cpu(corr->levels);
++	if (!n)
++		goto out;
++	id = (u32)ctx->corr_serial << 16 | ctx->user_brightness;
++	if (!lut)
++		goto out;
++
++	while (l < n - 1 &&
++	       le16_to_cpu(corr->level[l + 1]) <= ctx->user_brightness)
++		l++;
++	if (l < n - 1 && ctx->user_brightness > le16_to_cpu(corr->level[l])) {
++		int from = le16_to_cpu(corr->level[l]);
++
++		t = (ctx->user_brightness - from) * 256 /
++		    (le16_to_cpu(corr->level[l + 1]) - from);
++	}
++	for (i = 0; i < ANA38407_CORR_POINTS; i++)
++		for (c = 0; c < 3; c++)
++			add[i][c] = ana38407_corr_add(corr, l, t, i, c);
++
++	for (e = 0; e < size; e++) {
++		u16 *v[3] = { &lut[e].red, &lut[e].green, &lut[e].blue };
++
++		for (c = 0; c < 3; c++) {
++			u32 x = *v[c] * (ANA38407_CORR_POINTS - 1);
++			int f = x % 65535, d;
++
++			i = x / 65535;
++			d = add[i][c];
++			if (f)
++				d += (add[i + 1][c] - d) * (f >> 4) / 4096;
++			/* an 8-bit step is 257 */
++			*v[c] = clamp((int)*v[c] + d * 257 / 256, 0, 65535);
++		}
++	}
++out:
++	mutex_unlock(&ctx->lock);
++
++	return id;
++}
++
+ static const struct drm_panel_funcs ana38407_panel_funcs = {
+ 	.switch_mode = ana38407_switch_mode,
+ 	.idle_mode = ana38407_idle_mode,
++	.idle_correction = ana38407_idle_correction,
+ 	.prepare = ana38407_prepare,
+ 	.enable = ana38407_enable,
+ 	.frame_sent = ana38407_frame_sent,
+@@ -1252,6 +1343,7 @@ static int ana38407_bl_update(struct backlight_device *bl)
+ 	struct ana38407 *ctx = bl_get_data(bl);
+ 	u16 brightness = min_t(u16, backlight_get_brightness(bl),
+ 			       ANA38407_MAX_BRIGHTNESS);
++	bool changed;
+ 	int ret = 0;
+ 
+ 	if (brightness)
+@@ -1260,11 +1352,14 @@ static int ana38407_bl_update(struct backlight_device *bl)
+ 					 ANA38407_MAX_BRIGHTNESS));
+ 
+ 	mutex_lock(&ctx->lock);
++	changed = ctx->ns && ctx->corr.levels && ctx->user_brightness != brightness;
+ 	ctx->user_brightness = brightness;
+ 	if (ctx->prepared && !ctx->fod_mode)
+ 		ret = ana38407_write_brightness_locked(ctx,
+ 				ana38407_drive_level(ctx, brightness));
+ 	mutex_unlock(&ctx->lock);
++	if (changed)
++		drm_panel_idle_correction_changed(&ctx->panel);
+ 
+ 	return ret;
+ }
+@@ -1879,6 +1974,65 @@ static ssize_t panel_drive_show(struct device *dev,
+ }
+ static DEVICE_ATTR_RO(panel_drive);
+ 
++static ssize_t idle_correction_read(struct file *file, struct kobject *kobj,
++				    const struct bin_attribute *attr, char *buf,
++				    loff_t off, size_t count)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(kobj_to_dev(kobj));
++	ssize_t ret;
++
++	mutex_lock(&ctx->lock);
++	ret = memory_read_from_buffer(buf, count, &off, &ctx->corr,
++				      sizeof(ctx->corr));
++	mutex_unlock(&ctx->lock);
++
++	return ret;
++}
++
++/* all of struct ana38407_corr in one write */
++static ssize_t idle_correction_write(struct file *file, struct kobject *kobj,
++				     const struct bin_attribute *attr, char *buf,
++				     loff_t off, size_t count)
++{
++	struct ana38407 *ctx = ana38407_from_bl_dev(kobj_to_dev(kobj));
++	const struct ana38407_corr *new = (const void *)buf;
++	int l, i, c, n;
++
++	if (off || count != sizeof(*new) ||
++	    le32_to_cpu(new->magic) != ANA38407_CORR_MAGIC)
++		return -EINVAL;
++	n = le16_to_cpu(new->levels);
++	if (n > ANA38407_CORR_LEVELS)
++		return -EINVAL;
++	for (l = 0; l < n; l++) {
++		if (l && le16_to_cpu(new->level[l]) <=
++			 le16_to_cpu(new->level[l - 1]))
++			return -EINVAL;
++		for (i = 0; i < ANA38407_CORR_POINTS; i++)
++			for (c = 0; c < 3; c++)
++				if (abs((s16)le16_to_cpu(new->add[l][i][c])) >
++				    ANA38407_CORR_MAX)
++					return -EINVAL;
++	}
++
++	mutex_lock(&ctx->lock);
++	ctx->corr = *new;
++	/* never 0: that stands for no correction */
++	if (!++ctx->corr_serial)
++		ctx->corr_serial = 1;
++	mutex_unlock(&ctx->lock);
++	drm_panel_idle_correction_changed(&ctx->panel);
++
++	return count;
++}
++static const BIN_ATTR(idle_correction, 0600, idle_correction_read,
++		      idle_correction_write, sizeof(struct ana38407_corr));
++
++static const struct bin_attribute *const ana38407_bl_bin_attrs[] = {
++	&bin_attr_idle_correction,
++	NULL,
++};
++
+ static struct attribute *ana38407_bl_attrs[] = {
+ 	&dev_attr_panel_refresh.attr,
+ 	&dev_attr_panel_drive.attr,
+@@ -1897,6 +2051,7 @@ static struct attribute *ana38407_bl_attrs[] = {
+ 
+ static const struct attribute_group ana38407_bl_attr_group = {
+ 	.attrs = ana38407_bl_attrs,
++	.bin_attrs = ana38407_bl_bin_attrs,
+ };
+ 
+ static struct backlight_device *ana38407_create_backlight(struct ana38407 *ctx)

@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] scsi: ufs: qcom: exit the PHY in runtime suspend if the link
+ is off
+
+With the link off (rpm_lvl 5) the resume goes through
+ufshcd_reset_and_restore() and ufs_qcom_power_up_sequence(): host reset,
+phy_init(), phy_power_on() and phy_calibrate(), which writes all of the
+PHY's registers. Nothing in the PHY has to last until then, so call
+phy_exit() and let the PHY's driver release its power domain, the last one
+that storage holds in this state.
+
+The link state is asked, not rpm_lvl: with urgent background work the link
+stays active at any level, and in Hibern8 the PHY's registers are needed.
+
+If only the controller is resumed, as for the eviction of a key,
+phy_power_on() turns the domain on for that time and the link stays off;
+the next suspend then finds init_count at 0 and leaves it there.
+
+System suspend is left as it is; the domain goes off there without this.
+
+Off by default; phy_power_collapse=Y enables it, also while running. It has
+an effect together with phy_qcom_qmp_ufs.runtime_pm=1 only.
+
+The stock kernel does not do this: it keeps the PHY's domain on all the
+time, with MXA as its supply instead of CX. Not tested on the device yet.
+
+Signed-off-by: x810-arch-kde <x810-arch-kde@x810.invalid>
+---
+ drivers/ufs/host/ufs-qcom.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index 0c93616471e434f84f53895d0068e63b46601db0..186f8ecf5a1a616f2bbded8b1bda5f00729ec7a4 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -130,6 +130,11 @@ module_param(hba_power_collapse, bool, 0644);
+ MODULE_PARM_DESC(hba_power_collapse,
+ 		 "Let the controller's power domain go off in runtime suspend if the link is off (default: N)");
+ 
++static bool phy_power_collapse;
++module_param(phy_power_collapse, bool, 0644);
++MODULE_PARM_DESC(phy_power_collapse,
++		 "Exit the PHY in runtime suspend if the link is off (default: N)");
++
+ static void ufs_qcom_get_default_testbus_cfg(struct ufs_qcom_host *host);
+ static unsigned long ufs_qcom_opp_freq_to_clk_freq(struct ufs_hba *hba,
+ 						   unsigned long freq, char *name);
+@@ -3162,6 +3167,8 @@ static int __maybe_unused ufs_qcom_runtime_suspend(struct device *dev)
+ {
+ 	const struct ufs_qcom_drvdata *drvdata = of_device_get_match_data(dev);
+ 	struct ufs_hba *hba = dev_get_drvdata(dev);
++	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
++	struct phy *phy;
+ 	int err;
+ 
+ 	err = ufshcd_runtime_suspend(dev);
+@@ -3172,6 +3179,16 @@ static int __maybe_unused ufs_qcom_runtime_suspend(struct device *dev)
+ 	dev_pm_genpd_rpm_always_on(dev, !(ufs_qcom_is_link_off(hba) &&
+ 					  READ_ONCE(hba_power_collapse)));
+ 
++	/*
++	 * ufs_qcom_power_up_sequence() initializes and calibrates the PHY
++	 * again. init_count is 0 here if only the controller was resumed
++	 * since the last time, without the device and the link.
++	 */
++	phy = host->generic_phy;
++	if (ufs_qcom_is_link_off(hba) && READ_ONCE(phy_power_collapse) &&
++	    !phy->power_count && phy->init_count)
++		phy_exit(phy);
++
+ 	return 0;
+ }
+ 

@@ -1,0 +1,746 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] drm/msm/dpu: idle refresh: change the rate with a frame, and
+ its colours
+
+A panel can show the same picture in slightly other colours in the mode for
+a still picture: the 60 Hz drive of the Samsung ANA38407 has gamma tables of
+its own. The change then shows, mostly in greys, although nothing else of it
+does.
+
+Let the panel's driver correct the gamma table for that mode
+(drm_panel_funcs.idle_correction) and put it behind the one of user space.
+It has to change in the frame in which the panel changes, so the rate is no
+longer lowered between frames: the work makes a commit of its own, as
+drm_panel_dim_sync() does, and atomic_begin decides in every commit what
+happens to the mode, before the gamma table is programmed. A change of the
+brightness in that mode calls for another correction and for one more frame
+(drm_panel_idle_correction_changed()).
+
+The work takes the CRTC's modeset lock now and may wait for other commits,
+so the disabling of the CRTC does not wait for it any more; it finds the
+CRTC off. A frame with the darkening for the fingerprint reader ends the
+mode, as the correction does not hold for the brightness used there.
+
+The output is dithered with a correction as it is with the darkening: it is
+made of parts of an 8-bit step. The correction is applied to the 8 bits that the
+panel gets without it, so that the dither shows only what it adds.
+
+The panel's commands are sent 1 ms after a vertical sync on the way down and
+9 ms after one on the way back, so that they lie in the frame before the one
+with the new gamma table: see dpu_crtc_idle_refresh_sync().
+---
+ drivers/gpu/drm/drm_panel.c              |  39 +++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c | 375 ++++++++++++++++-------
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h |  15 +
+ include/drm/drm_panel.h                  |  25 ++
+ 4 files changed, 351 insertions(+), 103 deletions(-)
+
+diff --git a/drivers/gpu/drm/drm_panel.c b/drivers/gpu/drm/drm_panel.c
+index 9a67e1311130529b474905c08582689743adf2a0..6cd98aa5b65bf23a098766516665ce571158ef33 100644
+--- a/drivers/gpu/drm/drm_panel.c
++++ b/drivers/gpu/drm/drm_panel.c
+@@ -937,6 +937,45 @@ bool drm_panel_idle_mode(struct drm_panel *panel,
+ }
+ EXPORT_SYMBOL(drm_panel_idle_mode);
+ 
++/**
++ * drm_panel_idle_correction - make the idle mode look like the normal one
++ * @panel: DRM panel
++ * @lut: gamma table to change, or NULL to ask for the return value only
++ * @size: its number of entries
++ *
++ * Return: a number that stands for the correction, 0 if there is none.
++ */
++u32 drm_panel_idle_correction(struct drm_panel *panel,
++			      struct drm_color_lut *lut, unsigned int size)
++{
++	if (!panel || !panel->funcs || !panel->funcs->idle_correction)
++		return 0;
++	return panel->funcs->idle_correction(panel, lut, size);
++}
++EXPORT_SYMBOL(drm_panel_idle_correction);
++
++/**
++ * drm_panel_idle_correction_changed - the panel has another correction now
++ * @panel: DRM panel
++ *
++ * For panel drivers, after a change of the brightness for example.  May be
++ * called with a modeset lock held, but not with a lock that the panel's
++ * operations take.
++ */
++void drm_panel_idle_correction_changed(struct drm_panel *panel)
++{
++	/*
++	 * Taken for long only by drm_panel_dim_sync(), which needs the modeset
++	 * locks: do not wait for it.  Its frame ends the idle mode.
++	 */
++	if (!mutex_trylock(&panel->host_lock))
++		return;
++	if (panel->host_funcs && panel->host_funcs->idle_correction_changed)
++		panel->host_funcs->idle_correction_changed(panel, panel->host);
++	mutex_unlock(&panel->host_lock);
++}
++EXPORT_SYMBOL(drm_panel_idle_correction_changed);
++
+ /**
+  * drm_panel_frame_sent - tell a panel that a frame to it has been started
+  * @panel: DRM panel
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 33e6555a8e0d89d8abfee89eb7f203669f5d7b74..d919117e6bfc0a2ac57202ccf22ce24770099179 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1009,33 +1009,80 @@ static void _dpu_crtc_get_pcc_coeff(struct drm_crtc_state *state,
+ 	cfg->b.b = CONVERT_S3_15(ctm->matrix[8]);
+ }
+ 
+-static void _dpu_crtc_get_gc_lut(struct drm_crtc_state *state,
+-		struct dpu_hw_gc_lut *gc_lut)
++static struct drm_panel *dpu_crtc_panel(const struct drm_crtc_state *crtc_state);
++
++/* An entry for the hardware: 1023 is white, or 4 a step of 8 bits. */
++static u32 _dpu_crtc_gc_value(u16 v, bool steps)
++{
++	return steps ? DIV_ROUND_CLOSEST(v * 4, 257) :
++		       drm_color_lut_extract(v, 10);
++}
++
++/*
++ * The gamma table of user space, with the panel's correction for its idle
++ * mode behind it.  NULL: none is needed, or no memory.
++ *
++ * Without the correction the output is cut from 10 to 8 bits, and with it the
++ * 2 bits are dithered.  They must not count then: white is 1023 in 10 bits
++ * and 1020 is the same white in 8, so a grey would get up to 3/4 of a step
++ * brighter.  So correct the 8 bits that the panel gets otherwise, and leave
++ * only the correction's own fraction in the other two.
++ */
++static struct dpu_hw_gc_lut *_dpu_crtc_get_gc_lut(struct dpu_crtc *dpu_crtc,
++						  struct drm_crtc_state *state)
+ {
+-	struct drm_color_lut *lut;
++	struct drm_color_lut *lut, *tmp = NULL;
++	struct dpu_hw_gc_lut *gc_lut;
+ 	int i;
+ 	u32 val_even, val_odd;
+ 
+-	lut = (struct drm_color_lut *)state->gamma_lut->data;
++	if (!state->gamma_lut && !dpu_crtc->idle_correction)
++		return NULL;
+ 
+-	if (!lut)
+-		return;
++	gc_lut = kzalloc_obj(*gc_lut);
++	if (!gc_lut)
++		return NULL;
++
++	lut = state->gamma_lut ? state->gamma_lut->data : NULL;
++	if (dpu_crtc->idle_correction) {
++		tmp = kcalloc(DPU_GAMMA_LUT_SIZE, sizeof(*tmp), GFP_KERNEL);
++		if (!tmp) {
++			kfree(gc_lut);
++			return NULL;
++		}
++		for (i = 0; i < DPU_GAMMA_LUT_SIZE; i++) {
++			u32 r = lut ? drm_color_lut_extract(lut[i].red, 10) : i;
++			u32 g = lut ? drm_color_lut_extract(lut[i].green, 10) : i;
++			u32 b = lut ? drm_color_lut_extract(lut[i].blue, 10) : i;
++
++			tmp[i].red = (r >> 2) * 257;
++			tmp[i].green = (g >> 2) * 257;
++			tmp[i].blue = (b >> 2) * 257;
++		}
++		dpu_crtc->idle_correction =
++			drm_panel_idle_correction(dpu_crtc_panel(state), tmp,
++						  DPU_GAMMA_LUT_SIZE);
++		lut = tmp;
++	}
+ 
+ 	/* Pack 1024 10-bit entries in 512 32-bit registers */
+ 	for (i = 0; i < PGC_TBL_LEN; i++) {
+-		val_even = drm_color_lut_extract(lut[i * 2].green, 10);
+-		val_odd = drm_color_lut_extract(lut[i * 2 + 1].green, 10);
++		val_even = _dpu_crtc_gc_value(lut[i * 2].green, tmp);
++		val_odd = _dpu_crtc_gc_value(lut[i * 2 + 1].green, tmp);
+ 		gc_lut->c0[i] = val_even | (val_odd << 16);
+-		val_even = drm_color_lut_extract(lut[i * 2].blue, 10);
+-		val_odd = drm_color_lut_extract(lut[i * 2 + 1].blue, 10);
++		val_even = _dpu_crtc_gc_value(lut[i * 2].blue, tmp);
++		val_odd = _dpu_crtc_gc_value(lut[i * 2 + 1].blue, tmp);
+ 		gc_lut->c1[i] = val_even | (val_odd << 16);
+-		val_even = drm_color_lut_extract(lut[i * 2].red, 10);
+-		val_odd = drm_color_lut_extract(lut[i * 2 + 1].red, 10);
++		val_even = _dpu_crtc_gc_value(lut[i * 2].red, tmp);
++		val_odd = _dpu_crtc_gc_value(lut[i * 2 + 1].red, tmp);
+ 		gc_lut->c2[i] = val_even | (val_odd << 16);
+ 	}
++	kfree(tmp);
+ 
+ 	/* Disable 8-bit rounding mode */
+ 	gc_lut->flags = 0;
++
++	return gc_lut;
+ }
+ 
+ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
+@@ -1043,6 +1090,7 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
+ 	struct drm_crtc_state *state = crtc->state;
+ 	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc->state);
+ 	struct dpu_crtc_mixer *mixer = cstate->mixers;
++	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
+ 	struct dpu_hw_pcc_cfg cfg;
+ 	struct dpu_hw_gc_lut *gc_lut;
+ 	struct dpu_hw_ctl *ctl;
+@@ -1050,8 +1098,12 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
+ 	int i;
+ 
+ 
+-	if (!state->color_mgmt_changed && !drm_atomic_crtc_needs_modeset(state))
++	if (!state->color_mgmt_changed && !drm_atomic_crtc_needs_modeset(state) &&
++	    !dpu_crtc->idle_correction_changed)
+ 		return;
++	dpu_crtc->idle_correction_changed = false;
++
++	gc_lut = _dpu_crtc_get_gc_lut(dpu_crtc, state);
+ 
+ 	for (i = 0; i < cstate->num_mixers; i++) {
+ 		ctl = mixer[i].lm_ctl;
+@@ -1074,24 +1126,21 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
+ 		}
+ 
+ 		if (dspp->ops.setup_gc) {
+-			if (!state->gamma_lut) {
+-				dspp->ops.setup_gc(dspp, NULL);
+-			} else {
+-				gc_lut = kzalloc_obj(*gc_lut);
+-				if (!gc_lut)
+-					continue;
+-				_dpu_crtc_get_gc_lut(state, gc_lut);
+-				dspp->ops.setup_gc(dspp, gc_lut);
+-				kfree(gc_lut);
+-			}
++			/* without memory for it, keep what is there */
++			if (state->gamma_lut && !gc_lut)
++				continue;
++			dspp->ops.setup_gc(dspp, gc_lut);
+ 
+ 			/* stage config flush mask */
+ 			ctl->ops.update_pending_flush_dspp(ctl,
+ 				mixer[i].hw_dspp->idx, DPU_DSPP_GC);
+ 		}
+ 	}
++	kfree(gc_lut);
+ }
+ 
++static void dpu_crtc_idle_refresh_begin(struct drm_crtc *crtc);
++
+ static void dpu_crtc_atomic_begin(struct drm_crtc *crtc,
+ 		struct drm_atomic_commit *state)
+ {
+@@ -1122,6 +1171,7 @@ static void dpu_crtc_atomic_begin(struct drm_crtc *crtc,
+ 
+ 	_dpu_crtc_blend_setup(crtc);
+ 
++	dpu_crtc_idle_refresh_begin(crtc);
+ 	_dpu_crtc_setup_cp_blocks(crtc);
+ 
+ 	/*
+@@ -1133,8 +1183,6 @@ static void dpu_crtc_atomic_begin(struct drm_crtc *crtc,
+ 	 */
+ }
+ 
+-static struct drm_panel *dpu_crtc_panel(const struct drm_crtc_state *crtc_state);
+-
+ /*
+  * The refresh rate of a still picture.  A command mode panel refreshes itself,
+  * and one whose own rate can be lowered without a mode-set
+@@ -1147,6 +1195,11 @@ static struct drm_panel *dpu_crtc_panel(const struct drm_crtc_state *crtc_state)
+  * 30 frames a second stay in the low rate: a change in the panel may show.  A
+  * fast run is idle_refresh_run commits, each within IDLE_REFRESH_GAP_MS of the
+  * one before.
++ *
++ * The change goes with a frame, in both directions: a panel can show other
++ * colours in that mode (drm_panel_funcs.idle_correction), and the gamma table
++ * that makes up for it has to change in the same frame.  To lower the rate
++ * the driver makes a commit of its own that changes nothing else.
+  */
+ #define IDLE_REFRESH_GAP_MS	25
+ #define IDLE_REFRESH_RETRY_MS	50
+@@ -1161,18 +1214,31 @@ module_param(idle_refresh_run, uint, 0644);
+ MODULE_PARM_DESC(idle_refresh_run,
+ 		 "Commits in quick succession that end the lower refresh (default: 4)");
+ 
+-static int idle_refresh_sync_us = -1;
++static int idle_refresh_sync_us = 1000;
+ module_param(idle_refresh_sync_us, int, 0644);
+ MODULE_PARM_DESC(idle_refresh_sync_us,
+-		 "Lower the refresh this long after a vertical sync of the panel, in us (default: -1, at any time)");
++		 "Lower the refresh this long after a vertical sync of the panel, in us (default: 1000, -1: at any time)");
+ 
+-static struct drm_panel *dpu_crtc_panel(const struct drm_crtc_state *crtc_state);
++static int idle_refresh_leave_us = 9000;
++module_param(idle_refresh_leave_us, int, 0644);
++MODULE_PARM_DESC(idle_refresh_leave_us,
++		 "The same on the way back, in the lower refresh (default: 9000, -1: at any time)");
++
++static unsigned int idle_refresh_lead;
++module_param(idle_refresh_lead, uint, 0644);
++MODULE_PARM_DESC(idle_refresh_lead,
++		 "Vertical syncs between the change of the refresh and the frame that goes with it, 0 to 4 (default: 0, the next one)");
+ 
+-/* the commands of a change then do not lie across two frames of the panel */
++/*
++ * So long after a vertical sync, the commands of a change lie in one frame of
++ * the panel and count from the next, with which the new picture comes.  In the
++ * 60 Hz drive the ANA38407 also takes commands over in the middle of a frame:
++ * Samsung sends those for the brightness after it, 9 ms after the sync.
++ */
+ static void dpu_crtc_idle_refresh_sync(struct drm_crtc *crtc,
+-				       const struct drm_crtc_state *crtc_state)
++				       const struct drm_crtc_state *crtc_state,
++				       int us)
+ {
+-	int us = READ_ONCE(idle_refresh_sync_us);
+ 	struct drm_encoder *enc;
+ 	ktime_t vsync;
+ 	s64 left;
+@@ -1196,6 +1262,15 @@ static void dpu_crtc_idle_refresh_sync(struct drm_crtc *crtc,
+ 		usleep_range(left, left + 50);
+ }
+ 
++/* to compare: the frame some syncs later than the commands */
++static void dpu_crtc_idle_refresh_wait_lead(struct drm_crtc *crtc)
++{
++	unsigned int n = min(READ_ONCE(idle_refresh_lead), 4u);
++
++	while (n--)
++		dpu_crtc_idle_refresh_sync(crtc, crtc->state, 0);
++}
++
+ static int dpu_crtc_set_panel_refresh(struct drm_crtc *crtc,
+ 				      const struct drm_crtc_state *crtc_state,
+ 				      const struct drm_display_mode *mode)
+@@ -1216,102 +1291,180 @@ static int dpu_crtc_set_panel_refresh(struct drm_crtc *crtc,
+ 	return ret;
+ }
+ 
++/*
++ * A commit that changes nothing but the mode of the panel, or the correction
++ * for it; dpu_crtc_idle_refresh_begin() decides.  It takes its turn among the
++ * commits of user space and is a blocking one.  Nothing that holds a modeset
++ * lock, or that a commit waits for, may wait for this work.
++ */
+ static void dpu_crtc_idle_refresh_work(struct work_struct *work)
+ {
+ 	struct dpu_crtc *dpu_crtc = container_of(to_delayed_work(work),
+ 			struct dpu_crtc, idle_refresh_work);
+ 	struct drm_crtc *crtc = &dpu_crtc->base;
+-	struct msm_drm_private *priv = crtc->dev->dev_private;
+-	struct mutex *lock = &priv->kms->commit_lock[drm_crtc_index(crtc)];
+ 	unsigned int ms = READ_ONCE(idle_refresh_ms);
+-	const struct drm_crtc_state *crtc_state;
+-	unsigned int again = 0;
++	struct drm_modeset_acquire_ctx ctx;
++	struct drm_crtc_state *crtc_state;
++	struct drm_atomic_commit *state;
+ 	struct drm_display_mode mode;
++	unsigned int again = 0;
+ 	s64 still;
++	int ret;
+ 
+-	if (!ms)
++	if (!ms && !READ_ONCE(dpu_crtc->idle_refresh))
+ 		return;
+ 
+-	/* not lock: dpu_crtc_disable() waits for this work with the lock held */
+-	if (!mutex_trylock(lock)) {
+-		again = IDLE_REFRESH_RETRY_MS;
++	state = drm_atomic_commit_alloc(crtc->dev);
++	if (!state)
++		return;
++	drm_modeset_acquire_init(&ctx, 0);
++	state->acquire_ctx = &ctx;
++
++retry:
++	crtc_state = drm_atomic_get_crtc_state(state, crtc);
++	if (IS_ERR(crtc_state)) {
++		ret = PTR_ERR(crtc_state);
+ 		goto out;
+ 	}
++	ret = 0;
++	if (!crtc_state->active)
++		goto out;
+ 
+-	if (!dpu_crtc->enabled || dpu_crtc->idle_refresh)
+-		goto unlock;
+-
+-	still = ktime_ms_delta(ktime_get(), dpu_crtc->last_fast);
+-	if (still < ms) {
+-		again = ms - still;
+-		goto unlock;
++	if (!READ_ONCE(dpu_crtc->idle_refresh)) {
++		still = ktime_ms_delta(ktime_get(), READ_ONCE(dpu_crtc->last_fast));
++		if (still < ms) {
++			again = ms - still;
++			goto out;
++		}
++		/* a fingerprint being read */
++		if (to_dpu_crtc_state(crtc_state)->dim_alpha) {
++			again = IDLE_REFRESH_RETRY_MS;
++			goto out;
++		}
++		if (!drm_panel_idle_mode(dpu_crtc_panel(crtc_state),
++					 &crtc_state->adjusted_mode, &mode))
++			goto out;
+ 	}
+ 
+-	/* its commit, or one that replaces it, needs the lock before it is freed */
+-	crtc_state = READ_ONCE(crtc->state);
+-
+-	/* a frame on its way, or a fingerprint being read */
+-	if (READ_ONCE(dpu_crtc->commit_in_flight) ||
+-	    atomic_read(&dpu_crtc->frame_pending) ||
+-	    to_dpu_crtc_state(crtc_state)->dim_alpha) {
+-		again = IDLE_REFRESH_RETRY_MS;
+-		goto unlock;
++	to_dpu_crtc_state(crtc_state)->idle_refresh_req = true;
++	ret = drm_atomic_commit(state);
++	/*
++	 * Until the frame is done a non-blocking commit of user space would be
++	 * refused as busy: keep the CRTC locked.
++	 */
++	if (!ret && crtc->state->commit)
++		wait_for_completion_timeout(&crtc->state->commit->flip_done,
++					    msecs_to_jiffies(250));
++out:
++	if (ret == -EDEADLK) {
++		drm_atomic_commit_clear(state);
++		drm_modeset_backoff(&ctx);
++		goto retry;
+ 	}
++	if (ret)
++		drm_dbg_kms(crtc->dev, "crtc%d: idle refresh: %d\n",
++			    crtc->base.id, ret);
+ 
+-	if (!crtc_state->active ||
+-	    !drm_panel_idle_mode(dpu_crtc_panel(crtc_state),
+-				 &crtc_state->adjusted_mode, &mode))
+-		goto unlock;
+-
+-	/* votes for the panel's commands as with a frame, and released again */
+-	mutex_lock(&dpu_crtc->perf_lock);
+-	dpu_core_perf_crtc_update(crtc, 1);
+-	mutex_unlock(&dpu_crtc->perf_lock);
++	drm_atomic_commit_put(state);
++	drm_modeset_drop_locks(&ctx);
++	drm_modeset_acquire_fini(&ctx);
+ 
+-	dpu_crtc_idle_refresh_sync(crtc, crtc_state);
+-	if (dpu_crtc_set_panel_refresh(crtc, crtc_state, &mode))
+-		WRITE_ONCE(idle_refresh_ms, 0);
+-	/* also after an error: the next commit puts both back */
+-	dpu_crtc->idle_refresh = true;
+-
+-	if (dpu_core_perf_idle_release())
+-		mod_delayed_work(system_dfl_wq, &dpu_crtc->idle_release_work,
+-				 msecs_to_jiffies(dpu_core_perf_idle_release_ms()));
+-unlock:
+-	mutex_unlock(lock);
+-out:
+ 	if (again)
+ 		mod_delayed_work(system_dfl_wq, &dpu_crtc->idle_refresh_work,
+ 				 msecs_to_jiffies(again));
+ }
+ 
+-/* In the flush of every commit, after the perf update. */
+-static void dpu_crtc_idle_refresh_commit(struct drm_crtc *crtc)
++/* In every commit, before the gamma table is programmed. */
++static void dpu_crtc_idle_refresh_begin(struct drm_crtc *crtc)
+ {
+ 	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
++	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc->state);
++	struct drm_panel *panel = dpu_crtc_panel(crtc->state);
+ 	unsigned int ms = READ_ONCE(idle_refresh_ms);
+ 	unsigned int run = max(READ_ONCE(idle_refresh_run), 1u);
+ 	ktime_t now = ktime_get();
++	u32 correction = 0;
++	bool idle;
+ 
+-	if (ktime_ms_delta(now, dpu_crtc->last_commit) < IDLE_REFRESH_GAP_MS)
+-		dpu_crtc->fast_commits++;
+-	else
+-		dpu_crtc->fast_commits = 0;
+-	dpu_crtc->last_commit = now;
+-	if (dpu_crtc->fast_commits >= run)
+-		dpu_crtc->last_fast = now;
++	dpu_crtc->idle_refresh_next = DPU_IDLE_REFRESH_KEEP;
++
++	if (!cstate->idle_refresh_req) {
++		if (ktime_ms_delta(now, dpu_crtc->last_commit) < IDLE_REFRESH_GAP_MS)
++			dpu_crtc->fast_commits++;
++		else
++			dpu_crtc->fast_commits = 0;
++		dpu_crtc->last_commit = now;
++		if (dpu_crtc->fast_commits >= run)
++			WRITE_ONCE(dpu_crtc->last_fast, now);
++	}
++
++	if (dpu_crtc->idle_refresh) {
++		/* the fingerprint mode has a brightness and a timing of its own */
++		if (!ms || cstate->dim_alpha || cstate->panel_switch_mode ||
++		    (!cstate->idle_refresh_req && dpu_crtc->fast_commits >= run))
++			dpu_crtc->idle_refresh_next = DPU_IDLE_REFRESH_LEAVE;
++	} else if (cstate->idle_refresh_req && ms && crtc->state->active &&
++		   !cstate->dim_alpha && !cstate->panel_switch_mode &&
++		   ktime_ms_delta(now, dpu_crtc->last_fast) >= ms &&
++		   drm_panel_idle_mode(panel, &crtc->state->adjusted_mode,
++				       &dpu_crtc->idle_refresh_mode) &&
++		   /* not with the wrong colours, if nothing can correct them */
++		   (cstate->mixers[0].hw_dspp ||
++		    !drm_panel_idle_correction(panel, NULL, 0))) {
++		dpu_crtc->idle_refresh_next = DPU_IDLE_REFRESH_ENTER;
++	}
++
++	idle = dpu_crtc->idle_refresh_next == DPU_IDLE_REFRESH_ENTER ||
++	       (dpu_crtc->idle_refresh &&
++		dpu_crtc->idle_refresh_next != DPU_IDLE_REFRESH_LEAVE);
++	if (idle)
++		correction = drm_panel_idle_correction(panel, NULL, 0);
++	if (correction != dpu_crtc->idle_correction) {
++		dpu_crtc->idle_correction = correction;
++		dpu_crtc->idle_correction_changed = true;
++	}
++}
++
++/*
++ * In the flush of every commit, after the perf update: with
++ * msm.dpu_idle_release the bandwidth vote is 0 between frames, and the panel
++ * command is a DSI DMA read.
++ */
++static void dpu_crtc_idle_refresh_flush(struct drm_crtc *crtc)
++{
++	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
++	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc->state);
++	unsigned int ms = READ_ONCE(idle_refresh_ms);
+ 
+-	if (dpu_crtc->idle_refresh &&
+-	    (!ms || dpu_crtc->fast_commits >= run)) {
++	if (cstate->panel_switch_mode ||
++	    dpu_crtc->idle_refresh_next == DPU_IDLE_REFRESH_LEAVE) {
++		if (!cstate->panel_switch_mode)
++			dpu_crtc_idle_refresh_sync(crtc, crtc->state,
++						   READ_ONCE(idle_refresh_leave_us));
+ 		dpu_crtc_set_panel_refresh(crtc, crtc->state,
+ 					   &crtc->state->adjusted_mode);
++		if (!cstate->panel_switch_mode)
++			dpu_crtc_idle_refresh_wait_lead(crtc);
++		cstate->panel_switch_mode = false;
+ 		dpu_crtc->idle_refresh = false;
+-	}
++	} else if (dpu_crtc->idle_refresh_next == DPU_IDLE_REFRESH_ENTER) {
++		dpu_crtc_idle_refresh_sync(crtc, crtc->state,
++					   READ_ONCE(idle_refresh_sync_us));
++		if (dpu_crtc_set_panel_refresh(crtc, crtc->state,
++					       &dpu_crtc->idle_refresh_mode))
++			WRITE_ONCE(idle_refresh_ms, 0);
++		dpu_crtc_idle_refresh_wait_lead(crtc);
++		/* also after an error: the next commit puts both back */
++		dpu_crtc->idle_refresh = true;
++	}
++	dpu_crtc->idle_refresh_next = DPU_IDLE_REFRESH_KEEP;
+ 
+ 	/* does nothing while it is queued: the work looks at last_fast itself */
+-	if (ms && !dpu_crtc->idle_refresh && crtc->state->active)
++	if (ms && !dpu_crtc->idle_refresh && crtc->state->active &&
++	    !cstate->idle_refresh_req)
+ 		queue_delayed_work(system_dfl_wq, &dpu_crtc->idle_refresh_work,
+ 				   msecs_to_jiffies(ms));
++	cstate->idle_refresh_req = false;
+ }
+ 
+ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
+@@ -1370,17 +1523,7 @@ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
+ 	dpu_core_perf_crtc_update(crtc, 1);
+ 	mutex_unlock(&dpu_crtc->perf_lock);
+ 
+-	/*
+-	 * After the perf update: with msm.dpu_idle_release the bandwidth vote
+-	 * is 0 between frames, and the panel command is a DSI DMA read.
+-	 */
+-	if (cstate->panel_switch_mode) {
+-		cstate->panel_switch_mode = false;
+-		dpu_crtc_set_panel_refresh(crtc, crtc->state,
+-					   &crtc->state->adjusted_mode);
+-		dpu_crtc->idle_refresh = false;
+-	}
+-	dpu_crtc_idle_refresh_commit(crtc);
++	dpu_crtc_idle_refresh_flush(crtc);
+ 
+ 	/*
+ 	 * Final plane updates: Give each plane a chance to complete all
+@@ -1572,7 +1715,8 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
+ 		drm_for_each_encoder_mask(encoder, crtc->dev,
+ 				crtc->state->encoder_mask) {
+ 			dpu_encoder_prepare_for_kickoff(encoder);
+-			dpu_encoder_set_dither(encoder, cstate->dim_alpha);
++			dpu_encoder_set_dither(encoder, cstate->dim_alpha ||
++					       dpu_crtc->idle_correction);
+ 		}
+ 
+ 		dpu_vbif_clear_errors(dpu_kms);
+@@ -1630,6 +1774,7 @@ static struct drm_crtc_state *dpu_crtc_duplicate_state(struct drm_crtc *crtc)
+ 	/* duplicate base helper */
+ 	__drm_atomic_helper_crtc_duplicate_state(crtc, &cstate->base);
+ 	cstate->panel_switch_mode = false;
++	cstate->idle_refresh_req = false;
+ 	cstate->dim_req = NULL;
+ 
+ 	return &cstate->base;
+@@ -1712,8 +1857,8 @@ static void dpu_crtc_disable(struct drm_crtc *crtc,
+ 		atomic_set(&dpu_crtc->frame_pending, 0);
+ 	}
+ 
+-	/* first the one that queues the other */
+-	cancel_delayed_work_sync(&dpu_crtc->idle_refresh_work);
++	/* not _sync: it may wait for this commit, and then finds the CRTC off */
++	cancel_delayed_work(&dpu_crtc->idle_refresh_work);
+ 	/* a frame done from here on is ignored and does not queue it again */
+ 	cancel_delayed_work_sync(&dpu_crtc->idle_release_work);
+ 	if (dpu_crtc->idle_refresh) {
+@@ -1722,6 +1867,9 @@ static void dpu_crtc_disable(struct drm_crtc *crtc,
+ 				      &old_crtc_state->adjusted_mode);
+ 		dpu_crtc->idle_refresh = false;
+ 	}
++	/* the gamma table is programmed again with the mode-set that follows */
++	dpu_crtc->idle_correction = 0;
++	dpu_crtc->idle_refresh_next = DPU_IDLE_REFRESH_KEEP;
+ 
+ 	dpu_core_perf_crtc_update(crtc, 0);
+ 
+@@ -2242,7 +2390,21 @@ static int dpu_crtc_panel_dim_sync(struct drm_panel *panel, void *host,
+ 	return ret;
+ }
+ 
++/* the brightness changed: a frame with the correction for it */
++static void dpu_crtc_panel_idle_correction_changed(struct drm_panel *panel,
++						   void *host)
++{
++	struct drm_device *dev = host;
++	struct drm_crtc *crtc;
++
++	drm_for_each_crtc(crtc, dev)
++		if (READ_ONCE(to_dpu_crtc(crtc)->idle_refresh))
++			mod_delayed_work(system_dfl_wq,
++					 &to_dpu_crtc(crtc)->idle_refresh_work, 0);
++}
++
+ static const struct drm_panel_host_funcs dpu_crtc_panel_host_funcs = {
++	.idle_correction_changed = dpu_crtc_panel_idle_correction_changed,
+ 	.dim_sync = dpu_crtc_panel_dim_sync,
+ 	.can_dim_disc = dpu_crtc_panel_can_dim_disc,
+ };
+@@ -2275,6 +2437,13 @@ void dpu_crtc_set_panel_host(struct drm_device *dev, bool set)
+ 					   set ? &dpu_crtc_panel_host_funcs : NULL,
+ 					   dev);
+ 	}
++
++	if (!set) {
++		struct drm_crtc *crtc;
++
++		drm_for_each_crtc(crtc, dev)
++			cancel_delayed_work_sync(&to_dpu_crtc(crtc)->idle_refresh_work);
++	}
+ }
+ 
+ static void dpu_crtc_check_seamless(struct drm_crtc *crtc,
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+index 0044bbc5f132888d8bba979c874abc0b5dc01c9c..852537b6c1e59c2399cd6993658f21d61e9a0f5f 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+@@ -190,6 +190,18 @@ struct dpu_crtc {
+ 	 */
+ 	struct delayed_work idle_refresh_work;
+ 	bool idle_refresh;
++	/*
++	 * What the commit in the making does to idle_refresh, with the mode to
++	 * enter; and the panel's correction that is in the gamma table, 0: none.
++	 */
++	enum {
++		DPU_IDLE_REFRESH_KEEP,
++		DPU_IDLE_REFRESH_ENTER,
++		DPU_IDLE_REFRESH_LEAVE,
++	} idle_refresh_next;
++	struct drm_display_mode idle_refresh_mode;
++	u32 idle_correction;
++	bool idle_correction_changed;
+ 	ktime_t last_commit;
+ 	ktime_t last_fast;
+ 	unsigned int fast_commits;
+@@ -240,6 +252,9 @@ struct dpu_crtc_state {
+ 	u8 dim_alpha;
+ 	struct drm_rect dim_keep;
+ 	struct drm_panel_dim_req *dim_req;
++
++	/* a commit of dpu_crtc_idle_refresh_work(), not of user space */
++	bool idle_refresh_req;
+ 	/*
+ 	 * &drm_panel_dim_req.disc: the corners of dim_keep are darkened too,
+ 	 * by picture dim_mask of dpu_kms.dim_mask, which dim_sspp fetches
+diff --git a/include/drm/drm_panel.h b/include/drm/drm_panel.h
+index 59d580b8ae8b5da0753f5229541fa78f467ea6ea..97261abace94a3e884cf3416abc33f4b515e4385 100644
+--- a/include/drm/drm_panel.h
++++ b/include/drm/drm_panel.h
+@@ -37,6 +37,7 @@
+ struct backlight_device;
+ struct dentry;
+ struct device_node;
++struct drm_color_lut;
+ struct drm_bridge;
+ struct drm_connector;
+ struct drm_device;
+@@ -128,6 +129,14 @@ struct drm_panel_dim_req {
+  * struct drm_panel_host_funcs - what the display driver does for its panel
+  */
+ struct drm_panel_host_funcs {
++	/**
++	 * @idle_correction_changed:
++	 *
++	 * &drm_panel_funcs.idle_correction would give another one now.
++	 * Optional.  Must not wait for anything.
++	 */
++	void (*idle_correction_changed)(struct drm_panel *panel, void *host);
++
+ 	/**
+ 	 * @dim_sync:
+ 	 *
+@@ -240,6 +249,19 @@ struct drm_panel_funcs {
+ 			  const struct drm_display_mode *mode,
+ 			  struct drm_display_mode *idle_mode);
+ 
++	/**
++	 * @idle_correction:
++	 *
++	 * Optional, with @idle_mode, for a panel that shows the same picture
++	 * in slightly other colours in that mode: change the @size entries of
++	 * the gamma table @lut so that it looks as in the normal mode.  With
++	 * @lut NULL only the return value is asked for.  Returns a number
++	 * that stands for this correction and changes with it, 0 if there is
++	 * none to make.
++	 */
++	u32 (*idle_correction)(struct drm_panel *panel,
++			       struct drm_color_lut *lut, unsigned int size);
++
+ 	/**
+ 	 * @frame_sent:
+ 	 *
+@@ -501,6 +523,9 @@ int drm_panel_switch_mode(struct drm_panel *panel,
+ bool drm_panel_idle_mode(struct drm_panel *panel,
+ 			 const struct drm_display_mode *mode,
+ 			 struct drm_display_mode *idle_mode);
++u32 drm_panel_idle_correction(struct drm_panel *panel,
++			      struct drm_color_lut *lut, unsigned int size);
++void drm_panel_idle_correction_changed(struct drm_panel *panel);
+ void drm_panel_set_host(struct drm_panel *panel,
+ 			const struct drm_panel_host_funcs *funcs, void *host);
+ bool drm_panel_can_dim_sync(struct drm_panel *panel);

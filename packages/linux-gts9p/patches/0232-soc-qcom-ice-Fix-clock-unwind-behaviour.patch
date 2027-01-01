@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kuldeep Singh <kuldeep.singh@oss.qualcomm.com>
+Date: Wed, 16 Dec 2026 22:46:09 +0530
+Subject: [PATCH] soc: qcom: ice: Fix clock unwind behaviour
+
+If enabling the optional "iface" clock fails after the "core" clock has
+already been enabled, the core clock is left prepared and enabled which
+is wrong.
+
+Disable the core clock on the iface clock failure path to keep clock
+prepare/enable count in balance.
+
+Fixes: 0d5dc5818191 ("soc: qcom: ice: Allow explicit votes on 'iface' clock for ICE")
+Cc: stable@vger.kernel.org
+Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Signed-off-by: Kuldeep Singh <kuldeep.singh@oss.qualcomm.com>
+[Taken from linux-arm-msm, patch 1/7 of
+ 20261216-qcom_ice_pm_enable-v4-0-2c5ffbbcb1a0@oss.qualcomm.com; no change]
+---
+ drivers/soc/qcom/ice.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/soc/qcom/ice.c b/drivers/soc/qcom/ice.c
+index 7d57ca99b92fe0bc0316b025e60446122c0f2e37..64c11938c72b3b2f7153fb341b58f45808d4dd1f 100644
+--- a/drivers/soc/qcom/ice.c
++++ b/drivers/soc/qcom/ice.c
+@@ -324,6 +324,7 @@ int qcom_ice_resume(struct qcom_ice *ice)
+ 	err = clk_prepare_enable(ice->iface_clk);
+ 	if (err) {
+ 		dev_err(dev, "Failed to enable iface clock: %d\n", err);
++		clk_disable_unprepare(ice->core_clk);
+ 		return err;
+ 	}
+ 	qcom_ice_hwkm_init(ice);
