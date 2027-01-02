@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH 249/249] drm/msm/a6xx: keep the GMU's answers when its
+ interrupt runs
+
+a6xx_hfi_irq() is for the fault of the GMU's firmware, the only bit that is
+not masked, but it cleared every bit of the status. Those include the one
+that says a message was answered, which the driver polls for. If the handler
+runs at that moment the answer is lost: the driver waits for its full
+second, logs "Message HFI_H2F_MSG_GX_BW_PERF_VOTE ... timed out", and finds
+the answer at the next message ("Unexpected message id").
+
+The interrupt does come without a fault: 40 times in the first 15 minutes
+on a Galaxy Tab S9+, with no fault logged. It is enabled at every resume of
+the GPU, just before the first vote for a frequency. Clear only the fault.
+
+The cause and the fix were found by others for the same chip in the
+Galaxy Tab S9:
+Link: https://github.com/troikoss/gts9wifi-fedora/pull/1
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gmu.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+index e24b4a3b47e65937dac7d35f78848a07ea1af446..4f489226a386b9187da1b2110b18761d2a3c1bda 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -65,7 +65,13 @@ static irqreturn_t a6xx_hfi_irq(int irq, void *data)
+ 	u32 status;
+ 
+ 	status = gmu_read(gmu, REG_A6XX_GMU_GMU2HOST_INTR_INFO);
+-	gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_CLR, status);
++
++	/*
++	 * The status has the masked bits too: a message or an OOB ack that
++	 * somebody polls for. They are theirs to clear.
++	 */
++	gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_CLR,
++		  status & A6XX_GMU_GMU2HOST_INTR_INFO_CM3_FAULT);
+ 
+ 	if (status & A6XX_GMU_GMU2HOST_INTR_INFO_CM3_FAULT) {
+ 		dev_err_ratelimited(gmu->dev, "GMU firmware fault\n");

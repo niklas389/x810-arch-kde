@@ -141,6 +141,7 @@ private:
     bool m_claimed = false, m_claiming = false;
     bool m_active = false, m_locked = false, m_illuminated = false, m_visible = false;
     bool m_light = false; // the disc is asked for
+    bool m_read = false; // the light was asked for since the last result
     qulonglong m_token = 0; // not yet reported as shown
     QElapsedTimer m_requested;
     QTimer m_lightLimit;
@@ -349,6 +350,7 @@ void TargetWindow::lightRequested(qulonglong token)
         return; // the driver gives up by itself; never report a frame that was not shown
     m_playing.clear();
     m_light = true;
+    m_read = true;
     m_token = token;
     m_requested.start();
     m_lightLimit.start(PresentLimitMs);
@@ -499,10 +501,16 @@ void TargetWindow::sync()
 
 void TargetWindow::verifyStatus(const QString &result, bool)
 {
+    // A scan that is called off ends as "no match" too: when the lock screen
+    // starts a new one after its time is up, or the tablet goes to sleep.  Only
+    // a read shows a result, and every read asks for the light first.
+    const bool read = std::exchange(m_read, false);
     if (result == "verify-match"_L1) {
         const auto &animation = m_locked ? m_toUnlock : m_toSuccess;
         if (animation)
             play({{&*animation, 0.25}});
+    } else if (!read) {
+        return;
     } else if (result == "verify-no-match"_L1 || result.startsWith("verify-retry"_L1) || result.startsWith("verify-finger"_L1)) {
         if (m_toError && m_fromError)
             play({{&*m_toError, 0.6}, {&*m_fromError, 0}});

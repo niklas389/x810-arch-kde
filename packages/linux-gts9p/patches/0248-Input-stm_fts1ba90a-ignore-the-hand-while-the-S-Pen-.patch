@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x810-arch-kde <x810-arch-kde@x810.invalid>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH 248/249] Input: stm_fts1ba90a: ignore the hand while the S Pen
+ is near
+
+The Wacom driver has a switch for it, ignore_finger_while_hovering, and
+samsung_wacom_should_suppress_touch() to ask whether touches are to be
+ignored now. Nothing asked, so the switch did nothing.
+
+Ask at every contact. One that starts while the pen is near is not
+reported. One that is on the screen when the pen comes near is cancelled as
+a palm. Both stay ignored until they are lifted, so that a resting hand
+does not become a touch when the pen leaves first. The fingerprint target
+keeps working.
+---
+ drivers/input/touchscreen/stm_fts1ba90a.c | 30 ++++++++++++++++++++++-
+ 1 file changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/input/touchscreen/stm_fts1ba90a.c b/drivers/input/touchscreen/stm_fts1ba90a.c
+index 101ef9d64c118b570d10246cc72308edb72c778b..371214fe4493f4103c819f231f3b6877ef8e2268 100644
+--- a/drivers/input/touchscreen/stm_fts1ba90a.c
++++ b/drivers/input/touchscreen/stm_fts1ba90a.c
+@@ -26,6 +26,7 @@
+ #include <linux/of.h>
+ #include <linux/pm_wakeup.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/samsung_wacom.h>
+ #include <linux/workqueue.h>
+ 
+ #include <drm/drm_panel.h>
+@@ -115,6 +116,9 @@ struct fts_ts {
+ 	u64 fod_sequence;
+ 	unsigned long fod_slots;
+ 
++	/* contacts ignored because of the S Pen, until they are lifted */
++	unsigned long pen_slots;
++
+ 	/* system sleep, see fts_suspend() */
+ 	struct work_struct resume_work;
+ 	bool powered_off;
+@@ -345,6 +349,27 @@ static bool fts_fod_filter(struct fts_ts *ts, unsigned int tid,
+ 	return suppress;
+ }
+ 
++/*
++ * With the S Pen near the screen, a hand resting on it is not a touch.  A
++ * contact that the pen finds on the screen is cancelled as a palm, and it
++ * stays ignored until it is lifted, also when the pen leaves before.
++ */
++static bool fts_pen_filter(struct fts_ts *ts, unsigned int tid,
++			   unsigned int action)
++{
++	if (action == FTS_ACTION_RELEASE)
++		return test_and_clear_bit(tid, &ts->pen_slots) &&
++		       !input_mt_is_active(&ts->input->mt->slots[tid]);
++
++	/* The same number again: the release before it was not read. */
++	if (action == FTS_ACTION_PRESS)
++		clear_bit(tid, &ts->pen_slots);
++	if (samsung_wacom_should_suppress_touch())
++		set_bit(tid, &ts->pen_slots);
++	return test_bit(tid, &ts->pen_slots) &&
++	       !input_mt_is_active(&ts->input->mt->slots[tid]);
++}
++
+ static void fts_report(struct fts_ts *ts, const u8 *ev)
+ {
+ 	unsigned int tid = (ev[0] >> 2) & 0x0f;
+@@ -359,6 +384,8 @@ static void fts_report(struct fts_ts *ts, const u8 *ev)
+ 
+ 	if (fts_fod_filter(ts, tid, action, x, y))
+ 		return;
++	if (fts_pen_filter(ts, tid, action))
++		return;
+ 
+ 	input_mt_slot(ts->input, tid);
+ 	if (action == FTS_ACTION_RELEASE) {
+@@ -369,7 +396,8 @@ static void fts_report(struct fts_ts *ts, const u8 *ev)
+ 		return;
+ 
+ 	input_mt_report_slot_state(ts->input,
+-				   ttype == FTS_TTYPE_PALM ? MT_TOOL_PALM :
++				   ttype == FTS_TTYPE_PALM ||
++				   test_bit(tid, &ts->pen_slots) ? MT_TOOL_PALM :
+ 				   MT_TOOL_FINGER, true);
+ 	touchscreen_report_pos(ts->input, &ts->prop, x, y, true);
+ 	input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR, ev[4]);

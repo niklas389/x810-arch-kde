@@ -204,6 +204,12 @@ if len(sys.argv) > 1 and sys.argv[1] == "--inside":
     found = box(picture("7-again"), armed)
     check(f"and the symbol comes back {found}", found is None)
 
+    # No light was asked for since: a scan that was called off, not a finger.
+    system.emit_signal(None, "/net/reactivated/Fprint/Device/0", "net.reactivated.Fprint.Device", "VerifyStatus",
+                       GLib.Variant("(sb)", ("verify-no-match", True)))
+    wait(0.6)
+    check("a scan that is called off shows nothing", box(picture("7-called-off", save=False), armed) is None)
+
     if not locked:
         outputs = json.loads(subprocess.run(["kscreen-doctor", "-j"], capture_output=True, text=True).stdout)["outputs"]
         name = outputs[0]["name"]

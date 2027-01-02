@@ -4,7 +4,7 @@
 # shown; nothing in it talks to the reader.
 pkgname=gts9p-fingerprint-target
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 pkgdesc="Fingerprint target for Plasma on the Galaxy Tab S9+"
 arch=('aarch64')
 url='https://github.com/niklas389/x810-arch-kde'
