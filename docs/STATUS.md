@@ -9,7 +9,7 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 | Part | State |
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
-| Kernel | `linux-gts9p` 7.4.0-75 (build r89), mainline 7.4 with the patch series. Installed 2027-01-02, not started yet; -74 is the same kernel and runs; a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
+| Kernel | `linux-gts9p` 7.4.0-75 (build r89), mainline 7.4 with the patch series. Installed and started 2027-01-02; a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
 | Device packages | `gts9p-device` 1.0.982-42, `gts9p-sensors` 0.4.4-5, `gts9p-fingerprint-target` 0.1.0-3, `vulkan-freedreno` 26.3.3-1.1, `qqc2-desktop-style` 6.33.0-1.1 |
 | Galaxy Companion | `galaxy-companion-kde` 0.6.5, `galaxy-companion-gts9p` 1.1.0.166-31 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
@@ -45,7 +45,7 @@ installation has the same packages.
 | Encryption | Root opened by the PIN (about 1 s after the last digit) or the recovery key; the PIN set and changed at a start |
 | Wi-Fi, Bluetooth | Work. In sleep Wi-Fi is off, or stays connected if chosen |
 | Awake, screen off | About 70 mA (median; average 90 to 104 mA), 166 to 175 mA before -59 |
-| Sleep | The processor reaches its deepest state; 0.05 to 0.23 % battery per hour in a night of 9.4 hours with -65 (2027-01-01), about 0.85 % before -58 |
+| Sleep | The processor reaches its deepest state; 0.17 % battery per hour in one sleep of 12.9 hours with -75 (2027-01-02), about 0.85 % before -58 |
 | Sound | Speakers with Samsung's tuning, microphones |
 | Cameras | All three, in Snapshot |
 | Fingerprint | Enrolment, lock screen, `sudo` |
