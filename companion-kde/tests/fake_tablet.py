@@ -29,7 +29,7 @@ from galaxy_companion.hardware import HardwareState
 
 from galaxy_companion_kde import background_apps_bridge, battery_bridge, boot_check, last_sleep
 from galaxy_companion_kde import dualboot_bridge, encryption_bridge
-from galaxy_companion_kde import fingerprint_bridge
+from galaxy_companion_kde import fingerprint_bridge, gps_bridge
 from galaxy_companion_kde.settings_bridge import SCHEMA
 
 BATTERY = {
@@ -328,6 +328,33 @@ class FakeLight:
         return "left-up"
 
 
+# org.dmail.Location1's list: system, number, band, carrier, dB-Hz, elevation,
+# azimuth, tracked, used, ephemeris, almanac.
+GPS_SKY = [
+    ("galileo", 3, "E1", 1575.42e6, 31.0, 20.0, 300.0, True, False, True, True),
+    ("gps", 14, "L1 C/A", 1575.42e6, 44.0, 62.0, 45.0, True, True, True, True),
+    ("gps", 14, "L5", 1176.45e6, 41.0, 62.0, 45.0, True, True, True, True),
+    ("gps", 7, "L1 C/A", 1575.42e6, 38.0, 35.0, 190.0, True, True, True, True),
+    ("glonass", 92, "G1", 1602.0e6, float("nan"), float("nan"), float("nan"), False, False,
+     False, True),
+]
+
+
+class FakeReceiver:
+    """gps_bridge.Receiver without the bus; `changed` and `failed` play the service."""
+
+    def __init__(self):
+        self.calls = []
+        self.changed = self.failed = None
+
+    def start(self, changed, failed):
+        self.calls.append("start")
+        self.changed, self.failed = changed, failed
+
+    def stop(self):
+        self.calls.append("stop")
+
+
 def sensor_stream(sensor, callback):
     """Upstream's stream reading a stand-in for ssccli: three measurements."""
     lines = {
@@ -417,6 +444,7 @@ class FakeTablet:
             (boot_core, "set_ids", lambda: ["android", "ubuntu"]),
             (boot_core, "kind_of", lambda name: "android" if name == "android" else "linux"),
             (sensors, "available", lambda: True),
+            (gps_bridge, "available", lambda: True),
             (adb, "available", lambda: True),
             (adb, "usb_supported", lambda: True),
             (adb, "read_settings", partial(adb.read_settings, base=root / "adbd/settings")),

@@ -3,6 +3,7 @@
 QML itself loaded without a screen."""
 import ast
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -17,8 +18,8 @@ from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from tests.fake_tablet import (FakeBoot, FakeEncryption, FakeFingerprintManager,
-                               FakeHardwareClient, FakeLight, FakeTablet, application, pause,
+from tests.fake_tablet import (GPS_SKY, FakeBoot, FakeEncryption, FakeFingerprintManager,
+                               FakeHardwareClient, FakeReceiver, FakeLight, FakeTablet, application, pause,
                                sensor_stream, settle, wait_for, wait_until)
 from tests import upstream_source
 from tests.test_app_freeze import details
@@ -42,6 +43,7 @@ from galaxy_companion_kde.display_bridge import DisplayBridge
 from galaxy_companion_kde.dualboot_bridge import DualbootBridge
 from galaxy_companion_kde.encryption_bridge import EncryptionBridge
 from galaxy_companion_kde.fingerprint_bridge import FingerprintBridge
+from galaxy_companion_kde.gps_bridge import GpsBridge
 from galaxy_companion_kde.hardware_service import HardwareService
 from galaxy_companion_kde.home_bridge import HomeBridge
 from galaxy_companion_kde.keyboard_bridge import KeyboardBridge
@@ -71,7 +73,7 @@ class Pages(unittest.TestCase):
             names = [page.name for page in pages.available(device.current())]
         self.assertEqual(names, ["home", "pen", "keyboard", "sound", "display", "system", "dualboot",
                                  "fingerprint", "encryption", "battery", "background-apps",
-                                 "sensors", "developer"])
+                                 "sensors", "gps", "developer"])
 
     def test_no_dual_boot_page_without_a_saved_android(self):
         with FakeTablet(), mock.patch.object(boot_core, "set_ids", lambda: ["ubuntu"]):
@@ -248,6 +250,8 @@ class Window(unittest.TestCase):
             restart=cls.encryption_side.restart, read_check=cls.encryption_side.read_check)
         cls.fingerprint = FingerprintBridge(app, manager=FakeFingerprintManager)
         cls.sensors = SensorsBridge(app, stream=sensor_stream, light=FakeLight)
+        cls.receiver = FakeReceiver()
+        cls.gps = GpsBridge(app, receiver=cls.receiver)
         cls.pen = PenBridge(hardware, settings, app)
         cls.brightness = FakeBrightness()
         cls.refresh = FakeRefresh()
@@ -281,6 +285,7 @@ class Window(unittest.TestCase):
             "Battery": cls.battery,
             "BackgroundApps": cls.background_apps,
             "Sensors": cls.sensors,
+            "Gps": cls.gps,
             "Developer": cls.developer,
         })
         cls.addClassCleanup(qInstallMessageHandler, qInstallMessageHandler(handler))
@@ -293,7 +298,7 @@ class Window(unittest.TestCase):
 
     @classmethod
     def close(cls):
-        for polled in (cls.battery, cls.speakers, cls.developer, cls.sensors, cls.pen,
+        for polled in (cls.battery, cls.speakers, cls.developer, cls.sensors, cls.gps, cls.pen,
                        cls.encryption, cls.background_apps, cls.home):
             polled.active = False
         cls.window.close()
@@ -385,6 +390,29 @@ class Window(unittest.TestCase):
             if shots:
                 self.window.grabWindow().save(str(Path(shots) / f"{width}-about.png"))
         self.assert_no_messages()
+
+    def test_the_gps_page_runs_the_receiver_and_shows_the_satellites(self):
+        self.receiver.calls.clear()
+        self.show("gps")
+        self.assertEqual(self.receiver.calls, ["start"])
+        self.receiver.changed({
+            "State": "fixed", "SatellitesUsed": 2, "SatellitesTracked": 3, "Satellites": GPS_SKY,
+            "Position": (-12.345678, 5.5, 3.6, 51.2, 0.0, math.nan, 1798848000000)})
+        pause(300)
+        texts, items = set(), [self.window.contentItem()]
+        while items:
+            item = items.pop()
+            texts.add(item.property("text"))
+            if item.objectName() == "signalBar":
+                self.assertGreater(item.width(), 100)
+            items += item.childItems()
+        self.assertLessEqual({"Position found", "GPS 14", "L1 C/A, L5", "44 dB-Hz", "G14"}, texts)
+        self.assert_no_messages()
+        if directory := os.environ.get("COMPANION_KDE_SCREENSHOTS"):
+            self.window.grabWindow().save(f"{directory}/gps-found.png")
+        self.window.showPage("home")
+        settle()
+        self.assertEqual(self.receiver.calls, ["start", "stop"])
 
     def test_tapping_a_preset_saves_it(self):
         self.show("sound")

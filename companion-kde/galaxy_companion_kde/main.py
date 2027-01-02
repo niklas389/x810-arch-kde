@@ -21,6 +21,7 @@ from .display_bridge import DisplayBridge
 from .dualboot_bridge import DualbootBridge
 from .encryption_bridge import EncryptionBridge
 from .fingerprint_bridge import FingerprintBridge
+from .gps_bridge import GpsBridge
 from .hardware_service import HardwareService
 from .home_bridge import HomeBridge
 from .keyboard_bridge import KeyboardBridge
@@ -96,6 +97,7 @@ def main(argv):
         "Battery": BatteryBridge(application),
         "BackgroundApps": BackgroundAppsBridge(application),
         "Sensors": SensorsBridge(application),
+        "Gps": GpsBridge(application),
         "Developer": DeveloperBridge(application),
     })
     engine = QQmlApplicationEngine()
