@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: MIT
 import math
+import os
+from pathlib import Path
+import tempfile
 import unittest
 
 from gi.repository import Gio, GLib
 
-from tests.fake_tablet import GPS_SKY, FakeReceiver, application, wait_until
+from tests.fake_tablet import GPS_SKY, FakeAssist, FakeReceiver, application, wait_until
 
 from galaxy_companion_kde import gps_bridge
+from galaxy_companion_kde.gps_assist import GpsAssist
 from galaxy_companion_kde.gps_bridge import GpsBridge, Receiver
 
 NAN = math.nan
@@ -58,7 +62,8 @@ class Page(unittest.TestCase):
         application()
         self.now = 100.0
         self.receiver = FakeReceiver()
-        self.bridge = GpsBridge(receiver=self.receiver, clock=lambda: self.now)
+        self.bridge = GpsBridge(receiver=self.receiver, clock=lambda: self.now,
+                                assist=FakeAssist())
         self.addCleanup(setattr, self.bridge, "active", False)
 
     def title(self):
@@ -119,6 +124,55 @@ class Page(unittest.TestCase):
         self.assertEqual(self.bridge.readings["title"], "GPS is not available")
         self.receiver.changed({"State": "searching"})
         self.assertFalse(self.bridge.failed)
+
+
+class Assist(unittest.TestCase):
+    def setUp(self):
+        application()
+        self.runs, self.failures, self.assist = [], [], FakeAssist()
+        self.bridge = GpsBridge(receiver=FakeReceiver(), assist=self.assist,
+                                privileged=lambda _parent, argv, done: self.runs.append((argv, done)))
+        self.bridge.changeFailed.connect(self.failures.append)
+
+    def test_a_choice_goes_through_the_helper(self):
+        self.bridge.setAssist("off")
+        self.assertEqual(self.bridge.assist["choice"], "off")
+        self.assertTrue(self.bridge.assist["busy"])
+        self.bridge.setAssist("qualcomm")  # one at a time
+        ((argv, done),) = self.runs
+        self.assertEqual(argv, ["/usr/libexec/gts9p-gnss-assist", "set", "off"])
+        self.assist.saved = "off"
+        done(None)
+        self.assertEqual((self.bridge.assist["choice"], self.bridge.assist["busy"]), ("off", False))
+        self.assertEqual(self.failures, [])
+
+    def test_a_refusal_puts_the_choice_back(self):
+        self.bridge.setAssist("off")
+        self.runs[0][1]("not authorized")
+        self.assertEqual(self.bridge.assist["choice"], "grapheneos")
+        self.assertEqual(self.failures, ["not authorized"])
+
+    def test_nothing_else_is_asked_of_the_helper(self):
+        for wanted in ("grapheneos", "", "https://example.org/x"):
+            self.bridge.setAssist(wanted)
+        self.assist.present = False
+        self.bridge._show_assist()
+        self.bridge.setAssist("off")
+        self.assertEqual(self.runs, [])
+
+    def test_the_helper_s_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            choice, orbits = Path(directory, "choice"), Path(directory, "orbits")
+            assist = GpsAssist(directory, str(choice), str(orbits))
+            self.assertTrue(assist.available())
+            self.assertEqual((assist.choice(), assist.updated()), ("grapheneos", "Not yet"))
+            for saved, shown in (("off", "off"), ("https://a.example/b", "https://a.example/b"),
+                                 ("nonsense", "off")):
+                choice.write_text(saved + "\n")
+                self.assertEqual(assist.choice(), shown)
+            orbits.touch()
+            os.utime(orbits, (1798848000, 1798848000))
+            self.assertIn("27", assist.updated())
 
 
 class Service(unittest.TestCase):

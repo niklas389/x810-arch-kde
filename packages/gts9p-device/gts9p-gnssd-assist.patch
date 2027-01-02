@@ -1,0 +1,176 @@
+--- a/usr/libexec/gts9p-gnssd
++++ b/usr/libexec/gts9p-gnssd
+@@ -15,7 +15,7 @@
+ One tracking session runs while a reader is connected or a bus client holds
+ Start, so the engine is off when nothing wants a position.
+ """
+-import math, os, socket, struct, sys, time
++import ctypes, math, os, socket, struct, sys, time
+ 
+ from gi.repository import Gio, GLib
+ 
+@@ -35,6 +35,19 @@
+ # Without a report for this long the engine counts as searching again.
+ FIX_STALE_S = 5
+ 
++# Help for the first position: the time, and predicted orbits (A-GPS), which
++# gts9p-gnss-assist downloads when this asks for them.
++QMI_LOC_ORBITS_VALIDITY, QMI_LOC_INJECT_TIME, QMI_LOC_INJECT_XTRA = 0x37, 0x38, 0xa7
++TIME_SOURCE_NTP = 2
++ASSIST_CHOICE = "/etc/gts9p/gnss-assist"
++ORBITS = "/var/lib/gts9p-gnss-assist/orbits.bin"
++ORBITS_WANTED = "/run/gts9p-gnssd/orbits-wanted"
++ORBITS_PART = 1024              # the modem refuses larger parts
++# A file is good for 7 days and the modem asks for a new one after 3.
++ORBITS_LEFT_S, ORBITS_AGE_S = 4 * 86400, 3 * 86400
++ORBITS_RETRY_S = 900
++VALIDITY_TRIES, VALIDITY_TICKS = 5, 3
++
+ BUS_NAME, BUS_PATH, BUS_INTERFACE = "org.dmail", "/org/dmail", "org.dmail.Location1"
+ INTROSPECTION = """
+ <node>
+@@ -215,6 +228,7 @@
+         self.sock = socket.socket(AF_QIPCRTR, socket.SOCK_DGRAM)
+         self.txn = 0
+         self.running = False
++        self.assist = Assist(self)
+         self.watch = GLib.io_add_watch(self.sock.fileno(), GLib.IO_IN,
+                                        lambda *a: (on_message(self.read()), True)[1])
+ 
+@@ -229,6 +243,7 @@
+                   tlv(0x10, CLIENT_STR_ID) +
+                   tlv(0x11, struct.pack("<I", CLIENT_TYPE)) +
+                   tlv(0x12, b"\0"))
++        self.assist.start()
+         self.send(QMI_LOC_START,
+                   tlv(0x01, bytes([SESSION_ID])) +
+                   tlv(0x10, struct.pack("<I", 1)) +      # periodic fixes
+@@ -262,6 +277,106 @@
+         return (msg, t) if flags == 4 else None
+ 
+ 
++def clock_uncertainty_ms():
++    """How far the clock may be off; None when nothing has set it right."""
++    timex = ctypes.create_string_buffer(256)       # struct timex, modes = 0: read
++    if ctypes.CDLL(None).adjtimex(timex) < 0:
++        return None
++    maxerror, = struct.unpack_from("<q", timex, 24)
++    status, = struct.unpack_from("<i", timex, 40)
++    # A second more: a sleep does not count into maxerror.
++    return None if status & 0x40 else 1000 + maxerror // 1000
++
++
++class Assist:
++    """Gives the modem the time and predicted orbits when tracking starts."""
++
++    def __init__(self, loc):
++        self.loc = loc
++        self.needed = False      # the modem's orbits are old or missing
++        self.tries = self.ticks = 0
++        self.parts = []
++        self.given = None        # the file the modem has from us
++        self.asked = -math.inf
++
++    def start(self):
++        uncertainty = clock_uncertainty_ms()
++        if uncertainty is not None:
++            self.loc.send(QMI_LOC_INJECT_TIME,
++                          tlv(0x01, struct.pack("<Q", int(time.time() * 1000))) +
++                          tlv(0x02, struct.pack("<I", uncertainty)) +
++                          tlv(0x10, struct.pack("<i", TIME_SOURCE_NTP)))
++        self.needed, self.parts = False, []
++        # Right after other requests the modem refuses this question: tick() asks.
++        self.tries, self.ticks = VALIDITY_TRIES, 0
++
++    def message(self, msg, t):
++        """True when this message was about the help."""
++        if msg not in (QMI_LOC_ORBITS_VALIDITY, QMI_LOC_INJECT_TIME, QMI_LOC_INJECT_XTRA):
++            return False
++        status = struct.unpack("<I", t[0x01])[0] if len(t.get(0x01, b"")) == 4 else 0
++        if msg == QMI_LOC_ORBITS_VALIDITY and len(t.get(0x10, b"")) == 10:
++            self.tries = 0
++            start, hours = struct.unpack("<QH", t[0x10])
++            left = start + hours * 3600 - time.time()
++            log("orbits: %s" % ("good for %d more hours" % (left // 3600) if left > 0 else "none"))
++            self.needed = left < ORBITS_LEFT_S
++            self.tick()
++        elif status:
++            log("the modem did not take the %s: status %d" % (
++                "time" if msg == QMI_LOC_INJECT_TIME else "orbits", status))
++            self.parts = []
++        elif msg == QMI_LOC_INJECT_XTRA and self.parts:
++            self.parts.pop(0)
++            if self.parts:
++                self.loc.send(QMI_LOC_INJECT_XTRA, self.parts[0])
++            else:
++                log("orbits given to the modem")
++        return True
++
++    def tick(self):
++        """Once a second while tracking."""
++        if self.tries:
++            if self.ticks % VALIDITY_TICKS == 0:
++                self.tries -= 1
++                self.loc.send(QMI_LOC_ORBITS_VALIDITY, b"")
++            self.ticks += 1
++        if not self.needed:
++            return
++        try:
++            with open(ASSIST_CHOICE, encoding="ascii", errors="replace") as file:
++                if file.readline().strip() == "off":
++                    return
++        except OSError:
++            pass                 # no choice made: gts9p-gnss-assist has a default
++        try:
++            changed = os.stat(ORBITS).st_mtime
++            if changed != self.given and time.time() - changed < ORBITS_AGE_S:
++                with open(ORBITS, "rb") as file:
++                    self.give(file.read(), changed)
++                return
++        except OSError:
++            pass
++        if time.monotonic() - self.asked > ORBITS_RETRY_S:
++            self.asked = time.monotonic()
++            try:
++                with open(ORBITS_WANTED, "w"):
++                    pass
++            except OSError as error:
++                log("cannot ask for orbits: %s" % error)
++
++    def give(self, data, changed):
++        pieces = [data[i:i + ORBITS_PART] for i in range(0, len(data), ORBITS_PART)]
++        self.parts = [tlv(0x01, struct.pack("<I", len(data))) +
++                      tlv(0x02, struct.pack("<H", len(pieces))) +
++                      tlv(0x03, struct.pack("<H", number)) +
++                      tlv(0x04, struct.pack("<H", len(piece)) + piece)
++                      for number, piece in enumerate(pieces, 1)]
++        self.needed, self.given = False, changed
++        if self.parts:
++            self.loc.send(QMI_LOC_INJECT_XTRA, self.parts[0])
++
++
+ class Daemon:
+     def __init__(self, listener):
+         self.listener = listener
+@@ -400,9 +515,11 @@
+         return True
+ 
+     def loc_message(self, message):
+-        if not message or not self.loc or not self.loc.running:
++        if not message or not self.loc:
+             return
+         msg, t = message
++        if self.loc.assist.message(msg, t) or not self.loc.running:
++            return
+         if msg == QMI_LOC_EVENT_GNSS_SV_INFO:
+             sats = satellites(t)
+             for s in sats:
+@@ -437,6 +554,8 @@
+         if (self.props["State"] == "fixed" and self.loc and self.loc.running
+                 and time.monotonic() - self.last_fix > FIX_STALE_S):
+             self.set(State="searching")
++        if self.loc and self.loc.running:
++            self.loc.assist.tick()
+         return True
+ 
+ 

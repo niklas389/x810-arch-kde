@@ -16,7 +16,7 @@ FormCard.FormCardPage {
     // The sensors are only read while the page is on screen.
     onVisibleChanged: Sensors.active = visible
     Component.onCompleted: Sensors.active = visible
-    Component.onDestruction: Sensors.active = false
+    Component.onDestruction: if (visible) Sensors.active = false
 
     FormCard.FormHeader {
         title: App.tr("Compass")

@@ -340,6 +340,24 @@ GPS_SKY = [
 ]
 
 
+class FakeAssist:
+    """gps_assist.GpsAssist without the helper's files."""
+
+    helper = "/usr/libexec/gts9p-gnss-assist"
+
+    def __init__(self, saved="grapheneos", present=True):
+        self.saved, self.present = saved, present
+
+    def available(self):
+        return self.present
+
+    def choice(self):
+        return self.saved
+
+    def updated(self):
+        return "Not yet"
+
+
 class FakeReceiver:
     """gps_bridge.Receiver without the bus; `changed` and `failed` play the service."""
 
@@ -498,6 +516,9 @@ class FakeTablet:
         if self.helper_failure is None:
             getattr(self, "_" + helper.replace("-", "_"))(*argv[1:])
         QTimer.singleShot(0, partial(done, self.helper_failure))
+
+    def _gts9p_gnss_assist(self, *_arguments):
+        """Saves nothing; a test changes its FakeAssist."""
 
     def _charge_limit(self, command, *arguments):
         if command == "set":

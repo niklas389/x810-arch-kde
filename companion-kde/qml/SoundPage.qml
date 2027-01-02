@@ -19,7 +19,7 @@ FormCard.FormCardPage {
 
     onVisibleChanged: showing()
     Component.onCompleted: showing()
-    Component.onDestruction: SpeakerProtection.active = false
+    Component.onDestruction: if (visible) SpeakerProtection.active = false
 
     FormCard.FormHeader {
         visible: Sound.equalizerAvailable

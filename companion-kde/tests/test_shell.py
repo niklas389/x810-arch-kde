@@ -18,7 +18,7 @@ from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from tests.fake_tablet import (GPS_SKY, FakeBoot, FakeEncryption, FakeFingerprintManager,
+from tests.fake_tablet import (GPS_SKY, FakeAssist, FakeBoot, FakeEncryption, FakeFingerprintManager,
                                FakeHardwareClient, FakeReceiver, FakeLight, FakeTablet, application, pause,
                                sensor_stream, settle, wait_for, wait_until)
 from tests import upstream_source
@@ -251,7 +251,9 @@ class Window(unittest.TestCase):
         cls.fingerprint = FingerprintBridge(app, manager=FakeFingerprintManager)
         cls.sensors = SensorsBridge(app, stream=sensor_stream, light=FakeLight)
         cls.receiver = FakeReceiver()
-        cls.gps = GpsBridge(app, receiver=cls.receiver)
+        cls.assist = FakeAssist()
+        cls.gps = GpsBridge(app, receiver=cls.receiver, assist=cls.assist,
+                            privileged=cls.tablet.privileged)
         cls.pen = PenBridge(hardware, settings, app)
         cls.brightness = FakeBrightness()
         cls.refresh = FakeRefresh()
@@ -413,6 +415,25 @@ class Window(unittest.TestCase):
         self.window.showPage("home")
         settle()
         self.assertEqual(self.receiver.calls, ["start", "stop"])
+
+    def test_choosing_where_gps_gets_its_satellite_data(self):
+        self.show("gps")
+        self.assertTrue(self.control("GrapheneOS").property("checked"))
+        self.assertFalse(self.shown("Your own server"))
+        self.tap(self.control("Qualcomm"))
+        self.assertEqual(self.tablet.helper_runs, [["gts9p-gnss-assist", "set", "qualcomm"]])
+        # The helper here saves nothing: the page goes back to what is in effect.
+        self.assertTrue(wait_until(lambda: not self.gps.assist["busy"]))
+        pause(100)
+        self.assertTrue(self.control("GrapheneOS").property("checked"))
+        self.assertFalse(self.control("Qualcomm").property("checked"))
+        self.assist.saved = "https://example.org/orbits.bin"
+        self.addCleanup(setattr, self.assist, "saved", "grapheneos")
+        self.gps._show()
+        pause(100)
+        self.assertTrue(self.control("Your own server").property("checked"))
+        self.assertFalse(self.control("GrapheneOS").property("checked"))
+        self.assert_no_messages()
 
     def test_tapping_a_preset_saves_it(self):
         self.show("sound")

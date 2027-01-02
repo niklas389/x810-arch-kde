@@ -16,7 +16,7 @@ FormCard.FormCardPage {
 
     onVisibleChanged: Developer.active = visible
     Component.onCompleted: Developer.active = visible
-    Component.onDestruction: Developer.active = false
+    Component.onDestruction: if (visible) Developer.active = false
 
     FormCard.FormHeader {
         visible: Developer.features.debugging

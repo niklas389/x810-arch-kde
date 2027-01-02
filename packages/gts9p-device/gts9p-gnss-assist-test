@@ -1,0 +1,204 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""gts9p-gnss-assist-test GNSSD ASSIST: the help for GPS without modem, network or gi."""
+import importlib.util, os, struct, sys, tempfile, time, types, unittest
+from importlib.machinery import SourceFileLoader
+
+sys.dont_write_bytecode = True
+gi, repository = types.ModuleType("gi"), types.ModuleType("gi.repository")
+repository.Gio = repository.GLib = types.SimpleNamespace()
+sys.modules.update({"gi": gi, "gi.repository": repository})
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_loader(name, SourceFileLoader(name, path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+assist = load("assist", sys.argv.pop())
+gnssd = load("gnssd", sys.argv.pop())
+DATA = os.urandom(44319)
+
+
+class Loc:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, msg, tlvs):
+        self.sent.append((msg, gnssd.parse_tlvs(tlvs)))
+
+
+class Modem(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        for name in ("ASSIST_CHOICE", "ORBITS", "ORBITS_WANTED"):
+            setattr(gnssd, name, os.path.join(directory.name, name))
+        gnssd.log = lambda *a: None
+        gnssd.clock_uncertainty_ms = lambda: 1020
+        self.loc = Loc()
+        self.assist = gnssd.Assist(self.loc)
+
+    def validity(self, hours_left):
+        start = int(time.time() + (hours_left - 168) * 3600)
+        self.assertTrue(self.assist.message(0x37, {1: bytes(4), 0x10: struct.pack("<QH", start, 168)}))
+
+    def file(self, age_h=0):
+        with open(gnssd.ORBITS, "wb") as file:
+            file.write(DATA)
+        when = time.time() - age_h * 3600
+        os.utime(gnssd.ORBITS, (when, when))
+
+    def given(self):
+        """Plays the modem until nothing comes any more; the file as it arrived."""
+        data, part = b"", 0
+        while len(self.loc.sent) > part and self.loc.sent[-1][0] == 0xa7:
+            part = len(self.loc.sent)
+            t = self.loc.sent[-1][1]
+            self.assertEqual(struct.unpack("<I", t[1])[0], len(DATA))
+            self.assertEqual(struct.unpack("<H", t[2])[0], 44)
+            size, = struct.unpack_from("<H", t[4])
+            self.assertEqual(size, len(t[4]) - 2)
+            self.assertLessEqual(size, 1024)
+            data += t[4][2:]
+            self.assist.message(0xa7, {1: bytes(4), 0x10: t[3]})
+        return data
+
+    def test_the_time_with_its_uncertainty(self):
+        self.assist.start()
+        msg, t = self.loc.sent[0]
+        self.assertEqual(msg, 0x38)
+        self.assertAlmostEqual(struct.unpack("<Q", t[1])[0] / 1000, time.time(), delta=2)
+        self.assertEqual(struct.unpack("<I", t[2])[0], 1020)
+        self.assertEqual(len(self.loc.sent), 1)
+
+    def test_the_validity_is_asked_for_until_it_is_told(self):
+        self.assist.start()
+        self.loc.sent.clear()
+        for _second in range(4):
+            self.assist.tick()
+        self.assertEqual([msg for msg, _t in self.loc.sent], [0x37, 0x37])
+        self.validity(120)
+        for _second in range(30):
+            self.assist.tick()
+        self.assertEqual(len(self.loc.sent), 2)
+
+    def test_a_modem_that_never_tells_is_left_alone(self):
+        self.assist.start()
+        self.loc.sent.clear()
+        for _second in range(60):
+            self.assist.tick()
+        self.assertEqual(len(self.loc.sent), 5)
+
+    def test_no_time_from_a_clock_nobody_set(self):
+        gnssd.clock_uncertainty_ms = lambda: None
+        self.assist.start()
+        self.assertEqual(self.loc.sent, [])
+
+    def test_good_orbits_are_left_alone(self):
+        self.file()
+        self.validity(120)
+        self.assertEqual(self.loc.sent, [])
+        self.assertFalse(os.path.exists(gnssd.ORBITS_WANTED))
+
+    def test_a_recent_file_is_given_whole_and_once(self):
+        self.file(age_h=5)
+        self.validity(-1)
+        self.assertEqual(self.given(), DATA)
+        self.assertFalse(os.path.exists(gnssd.ORBITS_WANTED))
+        sent = len(self.loc.sent)
+        self.assist.tick()
+        self.assertEqual(len(self.loc.sent), sent)
+
+    def test_an_old_file_is_asked_for_anew_and_given_when_it_comes(self):
+        self.file(age_h=80)
+        self.validity(88)
+        self.assertEqual(self.loc.sent, [])
+        self.assertTrue(os.path.exists(gnssd.ORBITS_WANTED))
+        os.unlink(gnssd.ORBITS_WANTED)
+        self.assist.tick()
+        self.assertFalse(os.path.exists(gnssd.ORBITS_WANTED))  # not every second
+        self.file()
+        self.assist.tick()
+        self.assertEqual(self.given(), DATA)
+
+    def test_switched_off_nothing_is_asked_for_or_given(self):
+        with open(gnssd.ASSIST_CHOICE, "w") as file:
+            file.write("off\n")
+        self.file()
+        self.validity(-1)
+        self.assertEqual(self.loc.sent, [])
+        self.assertFalse(os.path.exists(gnssd.ORBITS_WANTED))
+
+    def test_a_refused_part_ends_it(self):
+        self.file()
+        self.validity(-1)
+        self.assist.message(0xa7, {1: struct.pack("<I", 1)})
+        self.assertEqual(len(self.loc.sent), 1)
+
+    def test_positions_are_not_its_business(self):
+        self.assertFalse(self.assist.message(0x24, {}))
+
+
+class Download(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = os.path.join(directory.name, "file")
+
+    def saved(self, text):
+        with open(self.path, "w") as file:
+            file.write(text)
+        return assist.choice(self.path)
+
+    def test_choices(self):
+        self.assertEqual(assist.choice(self.path), "grapheneos")
+        self.assertEqual(self.saved("qualcomm\n"), "qualcomm")
+        self.assertEqual(self.saved("https://example.org/x.bin\n"), "https://example.org/x.bin")
+        for broken in ("", "http://example.org/x.bin", "https://example.org", "file:///etc/passwd",
+                       "https://a@example.org/x", "https://example.org/x y", "https://e.org:x/a"):
+            self.assertEqual(self.saved(broken), "off", broken)
+
+    def test_the_next_server_when_one_fails(self):
+        asked = []
+
+        def get(address):
+            asked.append(address)
+            if len(asked) < 3:
+                raise OSError("no")
+            return DATA
+
+        self.assertIsNone(assist.fetch("qualcomm", get, self.path))
+        self.assertEqual(len(asked), 3)
+        with open(self.path, "rb") as file:
+            self.assertEqual(file.read(), DATA)
+
+    def test_a_failure_keeps_the_old_file(self):
+        self.saved("old")
+
+        def get(_address):
+            raise OSError("no")
+
+        self.assertIn("no", assist.fetch("grapheneos", get, self.path))
+        with open(self.path) as file:
+            self.assertEqual(file.read(), "old")
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), ["file"])
+
+    def test_off_asks_nobody(self):
+        self.assertIsNone(assist.fetch("off", lambda _a: self.fail("asked"), self.path))
+
+    def test_an_address_needs_more_than_the_window_s_right(self):
+        assist.CHOICE = self.path
+        self.assertIsNone(assist.main(["set", "https://example.org/x.bin"]))
+        os.environ["PKEXEC_UID"] = "1000"
+        self.addCleanup(os.environ.pop, "PKEXEC_UID")
+        self.assertIsNotNone(assist.main(["set", "https://example.org/y.bin"]))
+        self.assertEqual(assist.choice(self.path), "https://example.org/x.bin")
+        self.assertIsNone(assist.main(["set", "off"]))
+        self.assertEqual(assist.choice(self.path), "off")
+
+
+if __name__ == "__main__":
+    unittest.main()

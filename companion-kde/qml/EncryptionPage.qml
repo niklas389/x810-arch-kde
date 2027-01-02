@@ -26,7 +26,7 @@ FormCard.FormCardPage {
     // The state is only read again while the page is on screen.
     onVisibleChanged: Encryption.active = visible
     Component.onCompleted: Encryption.active = visible
-    Component.onDestruction: Encryption.active = false
+    Component.onDestruction: if (visible) Encryption.active = false
 
     Connections {
         target: Encryption

@@ -2,14 +2,17 @@
 """GPS: what the receiver sees, as gts9p-gnssd (package gts9p-device) gives it
 on the system bus.  The receiver is in the modem and only works while somebody
 holds Start, so this holds it only while the page is on screen.  The position
-is shown and nothing else: not stored, not logged, not sent."""
+is shown and nothing else: not stored, not logged, not sent.  Where the
+service's satellite data comes from is chosen here too (gps_assist.py)."""
 import math
 import os
 import time
 
 from gi.repository import Gio, GLib
-from PySide6.QtCore import Property, QDateTime, QObject, QTimer, Signal
+from PySide6.QtCore import Property, QDateTime, QObject, QTimer, Signal, Slot
 
+from .gps_assist import CHOICES, GpsAssist
+from .helper import Refused, run_privileged
 from .sensors_bridge import point
 
 SERVICE = "/usr/libexec/gts9p-gnssd"
@@ -172,10 +175,16 @@ def readings(values, fixed):
 class GpsBridge(QObject):
     activeChanged = Signal()
     changed = Signal()
+    assistChanged = Signal()
+    changeFailed = Signal(str)
 
-    def __init__(self, parent=None, receiver=None, clock=time.monotonic):
+    def __init__(self, parent=None, receiver=None, clock=time.monotonic, assist=None,
+                 privileged=run_privileged):
         super().__init__(parent)
         self._receiver, self._clock = receiver or Receiver(), clock
+        self._assist, self._privileged = assist or GpsAssist(), privileged
+        self._assistance = {}
+        self._show_assist()
         self._active = False
         self._tick = QTimer(self, interval=TICK_MS)
         self._tick.timeout.connect(self._show)
@@ -196,6 +205,7 @@ class GpsBridge(QObject):
         self._active = active
         self._clear()
         if active:
+            self._show_assist()
             self._tick.start()
             self._receiver.start(self._update, self._fail)
         else:
@@ -225,8 +235,36 @@ class GpsBridge(QObject):
         if state != self._shown_state:
             self._show()
 
+    def _show_assist(self, choice=None):
+        """`choice` while it is being saved; the saved one without."""
+        state = {"available": self._assist.available(), "busy": choice is not None,
+                 "choice": choice or self._assist.choice(), "updated": self._assist.updated()}
+        if state != self._assistance:
+            self._assistance = state
+            self.assistChanged.emit()
+
+    @Property("QVariantMap", notify=assistChanged)
+    def assist(self):
+        return self._assistance
+
+    @Slot(str)
+    def setAssist(self, wanted):
+        if (not self._assistance["available"] or self._assistance["busy"]
+                or wanted not in CHOICES or wanted == self._assist.choice()):
+            return
+        self._show_assist(wanted)
+
+        def done(reason):
+            self._show_assist()
+            if reason is not None and not isinstance(reason, Refused):
+                self.changeFailed.emit(reason)
+
+        self._privileged(self, [self._assist.helper, "set", wanted], done)
+
     def _show(self):
         self._render()
+        if not self._assistance["busy"]:
+            self._show_assist()
         self.changed.emit()
 
     def _render(self):

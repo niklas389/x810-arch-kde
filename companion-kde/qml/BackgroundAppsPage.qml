@@ -10,7 +10,7 @@ import GalaxyCompanion
 FormCard.FormCardPage {
     onVisibleChanged: BackgroundApps.active = visible
     Component.onCompleted: BackgroundApps.active = visible
-    Component.onDestruction: BackgroundApps.active = false
+    Component.onDestruction: if (visible) BackgroundApps.active = false
 
     FormCard.FormHeader {
         title: "While the screen is off"

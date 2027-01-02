@@ -1,0 +1,25 @@
+[Unit]
+Description=Download predicted satellite orbits for GPS
+# Asked again by gts9p-gnssd while GPS is in use; not more often than this.
+StartLimitIntervalSec=3600
+StartLimitBurst=6
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gts9p-gnss-assist fetch
+TimeoutStartSec=90
+User=gts9p-gnss
+Group=gts9p-gnss
+StateDirectory=gts9p-gnss-assist
+UMask=0022
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service

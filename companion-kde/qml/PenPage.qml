@@ -19,7 +19,7 @@ FormCard.FormCardPage {
     // The silo and the tablet events are only read while the page is on screen.
     onVisibleChanged: Pen.active = visible
     Component.onCompleted: Pen.active = visible
-    Component.onDestruction: Pen.active = false
+    Component.onDestruction: if (visible) Pen.active = false
 
     ServiceMessage {
         consequence: "You can still write with the S Pen, but its status, its remote and the settings below don't work."

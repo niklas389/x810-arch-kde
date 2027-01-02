@@ -20,7 +20,7 @@ FormCard.FormCardPage {
 
     onShownChanged: Gps.active = shown
     Component.onCompleted: Gps.active = shown
-    Component.onDestruction: Gps.active = false
+    Component.onDestruction: if (shown) Gps.active = false
 
     FormCard.FormHeader {
         title: "GPS test"
@@ -184,6 +184,60 @@ FormCard.FormCardPage {
         ValueDelegate {
             text: "Satellite time"
             value: Gps.readings.time
+        }
+    }
+
+    FormCard.FormHeader {
+        visible: assistCard.visible
+        title: "Faster positioning"
+    }
+
+    FormCard.FormSectionText {
+        visible: assistCard.visible
+        text: "Finds your position sooner with satellite data from the internet: a small file, downloaded every few days while you use GPS. The server never learns your position."
+    }
+
+    FormCard.FormCard {
+        id: assistCard
+
+        visible: Gps.assist.available
+
+        FormCard.FormRadioDelegate {
+            text: "GrapheneOS"
+            description: "Best for privacy. The chip maker doesn't see your tablet."
+            enabled: !Gps.assist.busy
+            checked: Gps.assist.choice === "grapheneos"
+            onClicked: Gps.setAssist("grapheneos")
+        }
+
+        FormCard.FormRadioDelegate {
+            text: "Qualcomm"
+            description: "Directly from the maker of the GPS chip."
+            enabled: !Gps.assist.busy
+            checked: Gps.assist.choice === "qualcomm"
+            onClicked: Gps.setAssist("qualcomm")
+        }
+
+        // Only there once it was set on the command line.
+        FormCard.FormRadioDelegate {
+            visible: Gps.assist.choice.startsWith("https://")
+            text: "Your own server"
+            description: visible ? Gps.assist.choice : ""
+            checked: visible
+        }
+
+        FormCard.FormRadioDelegate {
+            text: "Off"
+            description: "Downloads nothing. Finding your position can take longer."
+            enabled: !Gps.assist.busy
+            checked: Gps.assist.choice === "off"
+            onClicked: Gps.setAssist("off")
+        }
+
+        ValueDelegate {
+            visible: Gps.assist.choice !== "off"
+            text: "Last updated"
+            value: Gps.assist.updated
         }
     }
 

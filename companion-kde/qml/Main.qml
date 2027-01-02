@@ -206,6 +206,14 @@ Kirigami.ApplicationWindow {
     }
 
     Connections {
+        target: Gps
+
+        function onChangeFailed(message) {
+            root.showPassiveNotification(message, "long");
+        }
+    }
+
+    Connections {
         target: Dualboot
 
         function onFailed(message) {

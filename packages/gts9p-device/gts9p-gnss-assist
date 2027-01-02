@@ -1,0 +1,117 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Predicted satellite orbits (A-GPS) for gts9p-gnssd, which gives them to the modem.
+
+  gts9p-gnss-assist fetch                            gts9p-gnss-assist.service
+  gts9p-gnss-assist set grapheneos|qualcomm|off      Galaxy Companion, through pkexec
+  sudo gts9p-gnss-assist set https://SERVER/FILE     a server of one's own
+
+The file is the same for everybody and says where the satellites will be for a
+week.  It is asked for only while GPS is in use and the last one is some days
+old.  The request names the server and the file, nothing about the tablet or
+where it is; the server sees the address it comes from, as with any download.
+GrapheneOS's server (the default) hands out Qualcomm's file, so Qualcomm does
+not see that address."""
+import http.client
+import os
+import ssl
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+CHOICE = "/etc/gts9p/gnss-assist"
+ORBITS = "/var/lib/gts9p-gnss-assist/orbits.bin"
+DEFAULT = "grapheneos"
+SERVERS = {
+    "grapheneos": ("https://qualcomm.psds.grapheneos.org/xtra3Mgrbeji.bin",),
+    # The file and the servers this modem names when it is asked.
+    "qualcomm": tuple(f"https://path{n}.xtracloud.net/xtra3grcej.bin" for n in (1, 2, 3)),
+    "off": (),
+}
+# What the modem takes at most; a real file has more than 40000 bytes.
+LARGEST, SMALLEST = 133120, 10000
+TIMEOUT_S = 20
+
+
+def own_server(text):
+    """Whether `text` is the address of a file on an encrypted connection."""
+    try:
+        url = urlsplit(text)
+        return (url.scheme == "https" and bool(url.hostname) and len(url.path) > 1
+                and url.username is None and text.isascii() and text.isprintable()
+                and " " not in text and (url.port or 443) > 0)
+    except ValueError:
+        return False
+
+
+def choice(path=CHOICE):
+    try:
+        with open(path, encoding="ascii", errors="replace") as file:
+            saved = file.readline().strip()
+    except OSError:
+        return DEFAULT
+    # Something unreadable must not ask a server nobody chose.
+    return saved if saved in SERVERS or own_server(saved) else "off"
+
+
+def download(address):
+    """The file.  No User-Agent or other header that http.client does not need."""
+    url = urlsplit(address)
+    connection = http.client.HTTPSConnection(url.hostname, url.port, timeout=TIMEOUT_S,
+                                             context=ssl.create_default_context())
+    try:
+        connection.request("GET", url.path + (f"?{url.query}" if url.query else ""))
+        answer = connection.getresponse()
+        if answer.status != 200:
+            raise OSError(f"the server answered {answer.status}")
+        data = answer.read(LARGEST + 1)
+    finally:
+        connection.close()
+    if not SMALLEST <= len(data) <= LARGEST or data.lstrip()[:1] == b"<":
+        raise OSError("this is not a file with orbits")
+    return data
+
+
+def write(path, data, mode=0o644):
+    """All of it or nothing: a reader never sees half a file."""
+    handle, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".new-")
+    try:
+        with os.fdopen(handle, "wb") as file:
+            file.write(data)
+            os.fchmod(file.fileno(), mode)
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+
+
+def fetch(wanted, get=download, path=ORBITS):
+    reasons = []
+    for address in SERVERS.get(wanted, (wanted,)):
+        try:
+            write(path, get(address))
+            return None
+        except (OSError, http.client.HTTPException) as error:
+            reasons.append(f"{urlsplit(address).hostname}: {error}")
+    return "; ".join(reasons) or None
+
+
+def main(arguments):
+    if arguments == ["fetch"]:
+        return fetch(choice())
+    if len(arguments) == 2 and arguments[0] == "set":
+        wanted = arguments[1]
+        # The window's choices need no password, so an address is not one of them.
+        if wanted in SERVERS or (own_server(wanted) and "PKEXEC_UID" not in os.environ):
+            try:
+                os.makedirs(os.path.dirname(CHOICE), exist_ok=True)
+                write(CHOICE, f"{wanted}\n".encode())
+            except OSError as error:
+                return f"the choice could not be saved: {error.strerror}"
+            return None
+        return "this is neither a known server nor an address that starts with https://"
+    return "usage: gts9p-gnss-assist fetch | set grapheneos|qualcomm|off|https://SERVER/FILE"
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

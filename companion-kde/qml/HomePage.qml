@@ -13,7 +13,7 @@ FormCard.FormCardPage {
     // The readings are only refreshed while the page is on screen.
     onVisibleChanged: Home.active = visible
     Component.onCompleted: Home.active = visible
-    Component.onDestruction: Home.active = false
+    Component.onDestruction: if (visible) Home.active = false
 
     ColumnLayout {
         Layout.fillWidth: true

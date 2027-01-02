@@ -1,0 +1,8 @@
+[Unit]
+Description=Predicted satellite orbits when gts9p-gnssd asks for them
+
+[Path]
+PathModified=/run/gts9p-gnssd/orbits-wanted
+
+[Install]
+WantedBy=multi-user.target
