@@ -119,8 +119,8 @@ class Pages(unittest.TestCase):
         # A name the theme lacks is answered with a shorter one: for
         # "video-display-symbolic" Breeze gave the coloured "video-display",
         # the only coloured icon in the sidebar.  So the files themselves.
-        files = {path.stem for theme in ("breeze", "hicolor")
-                 for path in Path("/usr/share/icons", theme).rglob("*.svg")}
+        files = {path.stem for icons in QIcon.themeSearchPaths() for theme in ("breeze", "hicolor")
+                 for path in Path(icons, theme).rglob("*.svg")}
         self.assertEqual(sorted(names - files), [])
 
 

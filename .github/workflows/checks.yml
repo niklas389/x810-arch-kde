@@ -1,0 +1,47 @@
+# The checks that need no tablet: scripts, recipes and patches are whole,
+# nothing private is tracked, the packages' own tests, what may be sent to the
+# secure element, and Galaxy Companion's tests.  tools/check.sh says what each
+# part does and runs them the same way on the owner's computer.
+#
+# The kernel has a workflow of its own (kernel.yml).
+# No secrets, and no right to write.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [static, packages, guards, companion]
+    name: ${{ matrix.part }}
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Git
+        run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: What the part needs
+        run: pacman -S --noconfirm --needed $(tools/check.sh needs ${{ matrix.part }})
+      - name: Check
+        # Not as root: the tests also look at what an ordinary user is refused.
+        run: |
+          useradd -m builder
+          chown -R builder: .
+          runuser -u builder -- env HOME=/home/builder tools/check.sh ${{ matrix.part }}

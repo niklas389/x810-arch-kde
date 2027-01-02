@@ -32,6 +32,15 @@ to the tablet.
 
 `twrp/test-merge.sh` and `twrp/test-restore.sh` test two of them without a tablet.
 
+## Checking
+
+| Tool | What it does |
+|---|---|
+| `check.sh` | Runs every check that needs no tablet: scripts and recipes, the packages' tests, the secure element's guards, Galaxy Companion's tests. GitHub runs the same for each push |
+| `check-tree.py` | The first part of it: files that parse, complete patches, nothing private in the repository |
+
+`check.sh needs PART` lists the Arch packages that a part needs.
+
 ## Measuring and research
 
 | Tool | What it does |
