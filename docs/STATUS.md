@@ -9,9 +9,9 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 | Part | State |
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
-| Kernel | `linux-gts9p` 7.4.0-73 (build r88), mainline 7.4 with the patch series. Installed and started 2027-01-02; a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
+| Kernel | `linux-gts9p` 7.4.0-74 (build r89), mainline 7.4 with the patch series. Installed and started 2027-01-02; a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
 | Device packages | `gts9p-device` 1.0.982-37, `gts9p-sensors` 0.4.4-5, `gts9p-fingerprint-target` 0.1.0-3, `vulkan-freedreno` 26.3.3-1.1, `qqc2-desktop-style` 6.33.0-1.1 |
-| Galaxy Companion | `galaxy-companion-kde` 0.6.2, `galaxy-companion-gts9p` 1.1.0.166-31 |
+| Galaxy Companion | `galaxy-companion-kde` 0.6.3, `galaxy-companion-gts9p` 1.1.0.166-31 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
 | Other firmware | One UI 9 (`X810XXS6FZL2`); `vbmeta` with verification disabled |
 | Recovery | OrangeFox R12 with our device-tree fix, and without entries for `persist`, `efs` and `sec_efs` |

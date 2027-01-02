@@ -37,7 +37,7 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
       once (2026-12-31). What remains is Steam, see below.
 - [ ] S Pen dead or stuck in a window: wait for KDE (bugs 522419 and 526831, KWin merge request
       9883), then check again. The scroll bar fix (`qqc2-desktop-style` 6.33.0-1.1) goes when KDE has its own.
-- [ ] Compass: turn smoothly between the sensor's five headings a second, with the gyroscope.
+- [ ] Compass turned by the gyroscope (Galaxy Companion 0.6.3): to be seen on the tablet.
 - [ ] Automatic brightness in dim light: look at it with the filter of `gts9p-sensors` 0.4.4-5.
 - [ ] Fingerprint light: the rest of the screen still changes its colours slightly. 0239 (-68) can
       correct it; left: photos for the table, load it at the start, try it.
@@ -47,7 +47,7 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
 - [ ] The charging limits with a warm and a cool battery (0240).
 - [x] The fingerprint reader's real place (0245, `gts9p-fingerprint` -9, `galaxy-companion-gts9p` -31).
 - [ ] Count the first tries at the lock screen again after some days (7 of 8 on the first evening).
-- [ ] Start `linux-gts9p` -74 (installed 2027-01-02, with `gts9p-fingerprint-target` -3), then check:
+- [ ] `linux-gts9p` -74 and `gts9p-fingerprint-target` -3 (running since 2027-01-02), to check:
       the Sensors page open for some minutes brings no `HFI_H2F_MSG_GX_BW_PERF_VOTE … timed out`
       (0249); a hand on the screen is ignored while the S Pen is near, and not with the switch
       off (0248); no "not recognised" after a wake without a finger.
