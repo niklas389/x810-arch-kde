@@ -35,11 +35,15 @@ needs() {
 
 if [ "${1:-}" = needs ]; then needs "${2:?PART}"; exit; fi
 [ $# -gt 0 ] || set -- static packages guards companion
-for part; do needs "$part" > /dev/null || exit; done
+wanted=$(for part; do needs "$part" || exit; done) || exit
+# shellcheck disable=SC2086
+if type pacman > /dev/null 2>&1 && ! missing=$(pacman -T $wanted); then
+	echo "check.sh: not installed: $(sort -u <<< "$missing" | xargs)" >&2
+	exit 1
+fi
 
 t=$(mktemp -d) && [ -n "$t" ] || exit 1
-# A session that just ended may still write into its directory.
-trap 'rm -rf "${t:?}" 2> /dev/null || { sleep 2; rm -rf "${t:?}"; }' EXIT
+trap 'rm -rf "${t:?}"' EXIT
 mkdir "$t/log"
 export PYTHONDONTWRITEBYTECODE=1
 cache=${SRCDEST:-$root/work/check}
@@ -166,17 +170,26 @@ library() {     # upstream's package as the tablet gets it
 }
 
 #   a_test NAME TEST...   with a session of its own: no settings and no
-#   services of the person who runs this
+#   services of the person who runs this.  Its bus starts no programs; on a
+#   computer with Plasma, portals and a wallet would outlive the test.
 a_test() {
 	local home=$t/home/$1
 	shift
 	mkdir -p "$home/run"
 	chmod 700 "$home/run"
+	cat > "$home/bus.conf" <<-'BUS'
+		<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+		 "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+		<busconfig>
+		<type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
+		<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
+		</busconfig>
+	BUS
 	cd "$root/companion-kde"
 	env -u WAYLAND_DISPLAY -u DISPLAY HOME="$home" XDG_RUNTIME_DIR="$home/run" \
 		XDG_CONFIG_HOME="$home/config" XDG_CACHE_HOME="$home/cache" XDG_DATA_HOME="$home/data" \
 		XDG_STATE_HOME="$home/state" GALAXY_COMPANION_LIB="$t/tree/usr/lib/galaxy-companion" \
-		QT_QPA_PLATFORM=offscreen timeout 300 dbus-run-session -- python3 -m unittest "$@"
+		QT_QPA_PLATFORM=offscreen timeout 300 dbus-run-session --config-file="$home/bus.conf" -- python3 -m unittest "$@"
 }
 
 companion() {
