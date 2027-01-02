@@ -76,8 +76,8 @@ installation has the same packages.
   hold of what it let go of. Most likely KWin's bugs 522419 and 526831; the fix is left to KDE.
 - **"Ignore finger touches while hovering"** has no effect up to -73: nothing in the kernel asked for
   it. 0248 in -74 corrects it, not seen on the tablet yet.
-- GPS: the receiver starts and searches without an error; indoors it found no satellite. A position has
-  not been seen under Arch yet. Galaxy Companion has a page to test it.
+- **GPS** works (2027-01-02), without assistance data (A-GPS): the first position takes longer, above all
+  with a weak signal. Galaxy Companion has a page to test it.
 - **Short freezes of the picture, up to a second**, are possible when the GPU has just come on, mostly
   with the Sensors page open: the driver lost an answer. 0249 in -74 corrects it, not seen on the tablet yet.
 - **Automatic brightness** (Plasma's) swung in dim light: the light on the sensor jumps, and

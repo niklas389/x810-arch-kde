@@ -38,7 +38,8 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
 - [ ] S Pen dead or stuck in a window: wait for KDE (bugs 522419 and 526831, KWin merge request
       9883), then check again. The scroll bar fix (`qqc2-desktop-style` 6.33.0-1.1) goes when KDE has its own.
 - [ ] Compass turned by the gyroscope (Galaxy Companion 0.6.3): to be seen on the tablet.
-- [ ] GPS page (Galaxy Companion 0.6.4, installed): open it outdoors. No position found under Arch yet.
+- [x] GPS page (Galaxy Companion 0.6.4): GPS finds the position (2027-01-02).
+- [ ] A-GPS: give the modem predicted orbits and the time, if the owner wants it.
 - [ ] Automatic brightness in dim light: look at it with the filter of `gts9p-sensors` 0.4.4-5.
 - [ ] Fingerprint light: the rest of the screen still changes its colours slightly. 0239 (-68) can
       correct it; left: photos for the table, load it at the start, try it.
