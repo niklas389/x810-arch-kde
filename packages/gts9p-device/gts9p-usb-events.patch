@@ -1,0 +1,229 @@
+diff -ru a/usr/libexec/gts9p-mtp b/usr/libexec/gts9p-mtp
+--- a/usr/libexec/gts9p-mtp
++++ b/usr/libexec/gts9p-mtp
+@@ -14,6 +14,7 @@
+ # on); until then there is nothing to serve.
+ i=0
+ while [ ! -O "$FFS/ep0" ]; do
++	[ -e /run/gts9p-usb/mtp ] || exit 0    # not wanted now; gts9p-mtp.path starts this when it is
+ 	sleep 2
+ 	i=$((i + 1))
+ 	[ $i -lt 30 ] || exit 75    # systemd restarts it (RestartForceExitStatus)
+diff -ru a/usr/libexec/gts9p-usb-gadget b/usr/libexec/gts9p-usb-gadget
+--- a/usr/libexec/gts9p-usb-gadget
++++ b/usr/libexec/gts9p-usb-gadget
+@@ -25,10 +25,13 @@
+     gts9p-usb-gadget data on|off     the USB data switch (Galaxy Companion)
+     gts9p-usb-gadget status          what is wanted and what is there
+ """
++import ctypes
+ import fcntl
+ import hashlib
+ import os
+ import pwd
++import select
++import socket
+ import subprocess
+ import sys
+ import time
+@@ -43,6 +46,9 @@
+ DATA_OFF = Path("/var/lib/gts9p-usb/data-disabled")
+ LOCK = RUN / "lock"
+ INTERVAL = 2
++# After a change, and while something is attached, look every INTERVAL;
++# otherwise sleep until the next change.
++SETTLE_SECONDS = 30
+ 
+ 
+ def log(message):
+@@ -72,8 +78,12 @@
+                for port in ports)
+ 
+ 
++# There while file transfer is wanted: gts9p-mtp.path starts its daemon then.
++MTP_WANTED = RUN / "mtp"
+ _last_bind_error = None
+ _unready_since = {}
++_was_ready = set()
++_made = {}
+ ADBD_CGROUP = "/sys/fs/cgroup/system.slice/system-gts9u\\x2dadbd.slice/gts9u-adbd@{}.service/cgroup.freeze"
+ 
+ 
+@@ -173,8 +183,52 @@
+             pass
+ 
+ 
++def stop_mtp():
++    """Its daemon holds the function: without this nothing could be taken
++    down, and a daemon that lost its connection would hang on to it."""
++    MTP_WANTED.unlink(missing_ok=True)
++    user = function_user("mtp")
++    if user and Path(f"/run/user/{pwd.getpwnam(user).pw_uid}/systemd/private").exists():
++        try:
++            subprocess.run(["systemctl", f"--machine={user}@.host", "--user", "stop", "gts9p-mtp.service"],
++                           timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
++        except (OSError, subprocess.SubprocessError) as error:
++            log(f"cannot stop file transfer: {error}")
++
++
++def made(name):
++    """Which making of a function this is: the switch runs as a program of its
++    own and may have made it anew since the last look."""
++    try:
++        return (GADGET / f"functions/ffs.{name}").stat().st_ctime_ns
++    except OSError:
++        return None
++
++
++def stale(name, ready, now, which=None):
++    """Whether a function has to be made again: its daemon had set it up and
++    lost it (seen: uMTP-Responder begins anew by itself and cannot on the same
++    mount), or never did in STALE_SECONDS."""
++    if _made.get(name) != which:
++        _made[name] = which
++        _was_ready.discard(name)
++        _unready_since.pop(name, None)
++    if ready:
++        _unready_since.pop(name, None)
++        _was_ready.add(name)
++        return False
++    if name not in _was_ready and now - _unready_since.setdefault(name, now) <= STALE_SECONDS:
++        return False
++    _unready_since.pop(name, None)
++    _was_ready.discard(name)
++    return True
++
++
+ def remove_function(name, lazy=False):
++    _was_ready.discard(name)
+     unbind()
++    if name == "mtp":
++        stop_mtp()
+     link = CONFIG / f"ffs.{name}"
+     if link.is_symlink():
+         link.unlink()
+@@ -262,6 +316,8 @@
+     mount = FFS / name
+     link = CONFIG / f"ffs.{name}"
+     if function.is_dir() and mounted(mount) and link.is_symlink():
++        if name == "mtp" and not MTP_WANTED.exists():
++            MTP_WANTED.touch()
+         return
+     unbind()
+     function.mkdir(exist_ok=True)
+@@ -272,6 +328,8 @@
+                         f"uid={entry.pw_uid},gid={entry.pw_gid}", name, str(mount)], check=True)
+     if not link.is_symlink():
+         link.symlink_to(function)
++    if name == "mtp":
++        MTP_WANTED.touch()
+ 
+ 
+ def apply():
+@@ -299,11 +357,8 @@
+         global _last_bind_error
+         now = time.monotonic()
+         for name in functions:
+-            if (FFS / name / "ep1").exists():
+-                _unready_since.pop(name, None)
+-            elif now - _unready_since.setdefault(name, now) > STALE_SECONDS:
+-                log(f"{name}: no endpoints for {STALE_SECONDS} s, recreating its function")
+-                _unready_since.pop(name)
++            if stale(name, (FFS / name / "ep1").exists(), now, made(name)):
++                log(f"{name}: its daemon has no endpoints, recreating its function")
+                 remove_function(name, lazy=True)
+                 try:
+                     add_function(name, functions[name])
+@@ -342,6 +397,78 @@
+                     _last_bind_error = str(error)
+ 
+ 
++class Changes:
++    """Sleeps until something that matters here may have changed: the cable,
++    the port's role or the controller (kernel events), and the session, the
++    USB data switch or adb (files)."""
++
++    SUBSYSTEMS = (b"typec", b"usb", b"udc", b"usb_role")
++    CREATE, DELETE, MOVED_TO = 0x100, 0x200, 0x80
++    FOLDERS = (Path("/run/systemd/seats"), DATA_OFF.parent, RUN)
++
++    def __init__(self, folders=FOLDERS):
++        self._poll = select.poll()
++        self._kernel = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW | socket.SOCK_NONBLOCK, 15)
++        self._kernel.bind((0, 1))
++        self._poll.register(self._kernel, select.POLLIN)
++        libc = ctypes.CDLL(None, use_errno=True)
++        self._files = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
++        if self._files < 0:
++            raise OSError(ctypes.get_errno(), "inotify")
++        for folder in folders:
++            folder.mkdir(parents=True, exist_ok=True)
++            if libc.inotify_add_watch(self._files, os.fsencode(folder),
++                                      self.CREATE | self.DELETE | self.MOVED_TO) < 0:
++                raise OSError(ctypes.get_errno(), f"cannot watch {folder}")
++        self._poll.register(self._files, select.POLLIN)
++
++    def _changed(self):
++        changed = False
++        try:
++            while True:
++                fields = self._kernel.recv(16384).split(b"\0")
++                changed |= any(b"SUBSYSTEM=" + name in fields for name in self.SUBSYSTEMS)
++        except BlockingIOError:
++            pass
++        except OSError:
++            changed = True              # events were lost
++        try:
++            while os.read(self._files, 16384):
++                changed = True
++        except BlockingIOError:
++            pass
++        return changed
++
++    def wait(self, seconds=None):
++        """True once something changed; False after that many seconds."""
++        end = None if seconds is None else time.monotonic() + seconds
++        while True:
++            left = None if end is None else max(0, end - time.monotonic())
++            self._poll.poll(None if left is None else int(left * 1000) + 1)
++            if self._changed():
++                return True
++            if end is not None and time.monotonic() >= end:
++                return False
++
++
++def daemon():
++    try:
++        changes = Changes()
++    except OSError as error:
++        log(f"{error}; looking every {INTERVAL} s instead")
++        changes = None
++    settled = time.monotonic() + SETTLE_SECONDS
++    while True:
++        try:
++            apply()
++        except OSError as error:
++            log(f"{error}")
++        if changes is None:
++            time.sleep(INTERVAL)
++        elif changes.wait(INTERVAL if computer_attached() or time.monotonic() < settled else None):
++            settled = time.monotonic() + SETTLE_SECONDS
++
++
+ def status():
+     print(f"data: {'off' if DATA_OFF.exists() else 'on'}")
+     print(f"wanted: {wanted()}")
+@@ -352,12 +479,7 @@
+ def main(argv):
+     command = argv[1] if len(argv) > 1 else ""
+     if command == "daemon":
+-        while True:
+-            try:
+-                apply()
+-            except OSError as error:
+-                log(f"{error}")
+-            time.sleep(INTERVAL)
++        daemon()
+     elif command == "adb-on" and len(argv) > 2:
+         pwd.getpwnam(argv[2])
+         RUN.mkdir(exist_ok=True)

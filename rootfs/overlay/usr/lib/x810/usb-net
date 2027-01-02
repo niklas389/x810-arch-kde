@@ -3,10 +3,18 @@
 # USB network to the tablet (CDC-NCM): plug it into a computer and
 # `ssh USER@10.66.0.1`.  The computer gets its address by DHCP from
 # systemd-networkd (50-x810-usb.network).  This is the way in when the screen,
-# Wi-Fi or the desktop do not work.  It holds the tablet's only USB device
-# controller, so upstream's adb/MTP gadget (gts9p-usb-gadget) is masked.
+# Wi-Fi or the desktop do not work.  Off unless x810-usb-net.service is
+# enabled: the tablet has one USB device controller, and file transfer
+# (gts9p-usb-gadget) has it otherwise.
 set -eu
 g=/sys/kernel/config/usb_gadget/x810net
+if [ "${1:-}" = stop ]; then
+  [ -d "$g" ] || exit 0
+  [ -z "$(cat "$g/UDC")" ] || echo > "$g/UDC"
+  rm -f "$g/configs/c.1/ncm.usb0"
+  rmdir "$g/configs/c.1/strings/0x409" "$g/configs/c.1" "$g/functions/ncm.usb0" "$g/strings/0x409" "$g"
+  exit 0
+fi
 modprobe libcomposite 2>/dev/null || :
 i=0; while [ -z "$(ls /sys/class/udc 2>/dev/null)" ]; do
   i=$((i + 1)); [ $i -le 60 ] || { echo "no USB device controller" >&2; exit 1; }; sleep 1

@@ -45,44 +45,12 @@
 # /var/lib/gts9p-arch/set-boot-pin, the keyboard asks for a new PIN, twice.
 # That needs a recovery key (systemd-cryptenroll) on the volume.
 #
-# Self-test: if the root file system has /var/lib/gts9p-arch/early-unlock-test.luks
-# (a small LUKS volume in a file), it is asked for once the root is mounted,
-# as the root would be, three times at most (or as often as the file
-# early-unlock-test.tries says) and for 90 seconds each, and the system
-# starts whatever comes of it.  The kernel log says how it went.
-# With early-unlock-test.keep next to it the volume stays open, to see what
-# the system makes of a volume opened here.  With early-unlock-test.set-pin
-# next to it a PIN is set for the test volume once it is open, in the
-# secure element's slot for tests (14): the whole of the PIN's way, with a
-# PIN that protects nothing.  Slot 15 holds the value of the root's PIN and
-# is the root's alone: a test volume whose token names it is not asked for
-# by PIN, so that no test writes that slot or spends its tries.  And while
-# the root has a PIN, no test volume gets one or is asked for by one: the
-# secure element keeps one record for the states of all its slots, and a
-# PIN set in slot 14 would leave slot 15 without its state.  With
-# early-unlock-test.answers the lines of that file
-# answer in the keyboard's place, for runs that nobody sits at; the root is
-# never asked for that way.
-#
-# Secure element test (docs/ENCRYPTION-PLAN.md, stage 5): if the root file
-# system has the directory /var/lib/gts9p-arch/early-weaver-test, the Weaver
-# tool of tools/weaver-probe is run from here once the root is mounted: its
-# read-only configuration query, and with the files key and value in that
-# directory one read of slot 14, the tests' slot (not 15: a read with a
-# test key would count as a wrong try of the root's PIN; and no read at all
-# while the root has a PIN).  The directory is renamed to
-# early-weaver-test.ran before anything is sent, so one request is one run,
-# and the tool's output is left in it as the file log.  The trusted app's
-# signed files are read from the tablet's own firmware partition, mounted
-# read-only for that time; the two kernel modules come from this ramdisk
-# (gts9p-element says what stays loaded and why).
-#
 # A prompt that nobody touches for five minutes (gts9p.idle= on the kernel
 # command line: other seconds, 0 for never) switches the tablet off, after
 # saying so: the panel is an OLED, and the battery is not for waiting.  The
 # time does not count while the secure element makes the next PIN wait, for
 # that wait runs down only while the tablet is on.  See switch_off for what
-# each prompt leaves behind.  The self-test's prompts never switch off.
+# each prompt leaves behind.
 #
 # What goes on between the prompts is shown in the prompt's own look, by the
 # keyboard's program in another mode ("unl0kr --status": a title, a line, a
@@ -380,9 +348,6 @@ udev_stop() {
 # is open, and handed to cryptsetup on its standard input (printf is the
 # shell's own, so it is in no command line).
 pass=
-ask_seconds=	# not empty: the keyboard is given up after that many seconds
-ask_answers=	# the self-test's only: a file whose lines answer in the keyboard's place
-ask_line=0
 ask_conf=/tmp/unl0kr-ask.conf	# this prompt's own settings, over /etc/unl0kr.conf
 ask_pad=yes	# empty: the number pad failed at this start
 idle_status=3	# the keyboard's exit status when nobody touched it
@@ -396,11 +361,7 @@ keyboard() {
 		printf '[general]\ntimeout=%s\ntimeout_status=%s\n' "$3" "$idle_status"
 		[ "$2" != pin ] || printf '[keyboard]\nnumpad=true\n'
 	} > "$ask_conf"
-	if [ -n "$ask_seconds" ]; then
-		pass=$(timeout "$ask_seconds" unl0kr -n -C "$ask_conf" -m "$1" 2>/dev/kmsg)
-	else
-		pass=$(unl0kr -n -C "$ask_conf" -m "$1" 2>/dev/kmsg)
-	fi
+	pass=$(unl0kr -n -C "$ask_conf" -m "$1" 2>/dev/kmsg)
 }
 
 #   ask MESSAGE [pin]
@@ -409,15 +370,8 @@ keyboard() {
 # keyboard takes its place, for the rest of this start.
 ask() {
 	local kind=${2:-} idle counts rc
-	if [ -n "$ask_answers" ]; then
-		ask_line=$((ask_line + 1))
-		pass=$(sed -n "${ask_line}p" "$ask_answers")
-		log "self-test: answer $ask_line from the file to: $1"
-		return
-	fi
 	[ -n "$ask_pad" ] || kind=
 	idle=$idle_seconds
-	[ -z "$ask_seconds" ] || idle=0
 	while :; do
 		# A round that begins while the element still counts a wait down
 		# is not held against anybody; the first one after it is.
@@ -603,15 +557,6 @@ luks_open() {
 			"$@" "$device" "$name" 2>/dev/kmsg || return 1
 	fi
 	opened_through=dm-crypt
-}
-
-#   close_volume NAME
-# cryptsetup closes what it opened; a mapping of ours is removed as such.
-close_volume() {
-	case "$(dmsetup info -c --noheadings -o uuid "$1" 2>/dev/null)" in
-		gts9p-inline-*) dmsetup remove "$1" 2>/dev/kmsg ;;
-		*) cryptsetup close "$1" 2>/dev/kmsg ;;
-	esac
 }
 
 #   open_volume DEVICE NAME [OPTION...]
@@ -970,9 +915,6 @@ element_stop() {
 	rm -f "$pin_dir/in" "$pin_dir/out"
 }
 
-# What the keyboard's messages call the volume.
-asked_for="this tablet"
-
 # What opened a volume is kept for a PIN that is set at the same start: the
 # passphrase in $pass, or the element's value in $pin_dir/secret.  Neither
 # outlasts this.
@@ -983,24 +925,10 @@ forget() {
 	rm -rf "$pin_dir"
 }
 
-#   unlock DEVICE NAME TRIES [OPTION...]
-# Asks until something opens the LUKS volume DEVICE as NAME; if TRIES is not
-# 0, that many times at most.  $unlocked_by then says what did: passphrase
-# or pin.
-# $pin_for: the secure element's slot that a PIN of the volume being opened
-# may live in.  15 is the root's; the self-test sets 14 for its volume, or
-# none while the root has a PIN.
+# The secure element's slot for the root's PIN.  No other is used: the element
+# keeps one record for the states of all its slots, and a PIN set in another
+# one would leave this one without its state (CLAUDE.md, Weaver).
 pin_for=15
-
-# Whether the root, as opened at this start ($opened), has a PIN.  The
-# secure element then holds the root's value in slot 15, and nothing else
-# is written to or tried in the element: a seed for another slot sends
-# every other slot's state as unset, and the write after it stores that
-# (tools/weaver-probe), which would leave the root's PIN opening nothing.
-root_has_pin() {
-	[ -n "$opened" ] || return 1
-	cryptsetup luksDump "$opened" 2>/dev/null | grep -q '^ *[0-9][0-9]*: gts9p-weaver$'
-}
 
 # Whether DEVICE has a recovery key: the token that systemd-cryptenroll
 # leaves, and the key slot it names.  The token alone opens nothing.
@@ -1013,7 +941,12 @@ recovery_there() {
 	[ -n "$slot" ] || return 1
 	printf '%s\n' "$dump" | sed -n '/^Keyslots:/,/^Tokens:/p' | grep -q "^  $slot: luks2\$"
 }
+
 resumed=
+#   unlock DEVICE NAME TRIES [OPTION...]
+# Asks until something opens the LUKS volume DEVICE as NAME; if TRIES is not
+# 0, that many times at most.  $unlocked_by then says what did: passphrase
+# or pin.
 unlock() {
 	local device=$1 name=$2 tries=$3 asked=0 prompt recovery_prompt message typed key refused= pin=
 	local rc again wrong="Incorrect. Try again."
@@ -1023,9 +956,7 @@ unlock() {
 	# (owner, 2026-12-30): whoever picks the tablet up is not told that a
 	# PIN would do.  Only a fault says which key is left.
 	prompt="Enter your passphrase"
-	[ "$asked_for" = "this tablet" ] || prompt="Enter the passphrase for $asked_for"
 	recovery_prompt="Enter your recovery key."
-	[ "$asked_for" = "this tablet" ] || recovery_prompt="Enter the recovery key for $asked_for."
 	message=$prompt
 	if pin_token "$device" && [ "$pin_slot" != "$pin_for" ]; then
 		log "$device has a PIN in the secure element's slot $pin_slot, which is not this volume's ($pin_for): not asked for by PIN"
@@ -1206,7 +1137,7 @@ date_pin() {
 # A new PIN, typed twice alike, in $pass.  Fails on an empty answer.
 ask_new_pin() {
 	local first again="To skip, leave this empty."
-	local message="Choose a PIN for $asked_for with at least 6 digits. 8 or more is safer. $again"
+	local message="Choose a PIN for this tablet with at least 6 digits. 8 or more is safer. $again"
 	while :; do
 		ask "$message" pin
 		[ -n "$pass" ] || return 1
@@ -1303,8 +1234,8 @@ set_pin() {
 		pin_result="not set: the volume is still being encrypted"
 		return 1
 	fi
-	if [ "$slot" != 15 ] && root_has_pin; then
-		pin_result="not set: the root has a PIN, and the secure element would lose it to another one"
+	if [ "$slot" != "$pin_for" ]; then
+		pin_result="not set: slot $slot is not the one for this tablet's PIN"
 		return 1
 	fi
 	if [ "$3" = recovery ] && ! recovery_there "$device"; then
@@ -1663,7 +1594,7 @@ if [ -n "$opened" ] && [ -f "$pin_request" ]; then
 		pin_result="not set: the request could not be taken back"
 		mount -o remount,ro /sysroot
 	elif sync && mount -o remount,ro /sysroot && udev_start; then
-		set_pin "$opened" 15 recovery
+		set_pin "$opened" "$pin_for" recovery
 		udev_stop
 	else
 		pin_result="not set: udev did not start"
@@ -1683,132 +1614,6 @@ if [ -n "$opened" ] && [ -f "$pin_request" ]; then
 	fi
 fi
 forget
-
-# The self-test.  Nothing in it may keep the system from starting.
-selftest=/sysroot/var/lib/gts9p-arch/early-unlock-test.luks
-selftest_mark=${selftest%.luks}.running
-if [ ! -f "$selftest" ] || [ ! -x /usr/bin/cryptsetup ] || [ ! -x /usr/bin/unl0kr ]; then
-	:
-elif [ -e "$selftest_mark" ]; then
-	# A self-test that hangs must not hang every start from then on.
-	log "self-test: the one before did not come to its end; not run while early-unlock-test.running is there"
-elif ! mount -o remount,rw /sysroot || ! echo running > "$selftest_mark"; then
-	log "self-test: could not be marked as running; not run"
-	mount -o remount,ro /sysroot
-else
-	sync
-	log "self-test: asking for ${selftest#/sysroot}"
-	# A PIN for the test volume changes its header: only then is the file
-	# opened for writing.
-	selftest_ro=-r
-	[ ! -f "${selftest%.luks}.set-pin" ] || selftest_ro=
-	loop=$(losetup -f)
-	status_start
-	if losetup $selftest_ro "$loop" "$selftest" && udev_start; then
-		ask_seconds=90
-		asked_for="the self-test"
-		ask_line=0
-		[ ! -f "${selftest%.luks}.answers" ] || ask_answers=${selftest%.luks}.answers
-		# Three times, or as often as early-unlock-test.tries says (12 at
-		# most): a wait shows only after several wrong PINs.
-		selftest_tries=$(head -c 2 "${selftest%.luks}.tries" 2>/dev/null | tr -d '\n')
-		case "$selftest_tries" in [1-9]|1[0-2]) ;; *) selftest_tries=3 ;; esac
-		pin_for=14
-		if root_has_pin; then
-			pin_for=none
-			log "self-test: the root has a PIN: the test volume gets none and is not asked for by one"
-		fi
-		if unlock "$loop" gts9p-selftest "$selftest_tries" --readonly; then
-			log "self-test: opened by a $unlocked_by"
-			opened_by=$unlocked_by
-			if [ -z "$selftest_ro" ]; then
-				set_pin "$loop" 14
-				log "self-test: PIN: $pin_result"
-				rm -f "${selftest%.luks}.set-pin"
-				echo "$pin_result" > "${selftest%.luks}.set-pin.result"
-			fi
-			if [ -z "$selftest_ro" ]; then
-				log "Self-test: opened by a $opened_by; the PIN is $pin_result."
-			else
-				log "Self-test: opened by a $opened_by."
-			fi
-			log "This text tests the console; the system starts in 5 seconds."
-			status text "Self-test complete" "The test volume was unlocked. Starting up in 5 seconds."
-			pause 5
-			if [ -f "${selftest%.luks}.keep" ]; then
-				log "self-test: the volume stays open"
-				loop=
-			else
-				close_volume gts9p-selftest
-			fi
-		else
-			log "self-test: not opened"
-		fi
-		pin_for=15
-		ask_seconds=
-		ask_answers=
-		asked_for="this tablet"
-		forget
-		udev_stop
-	else
-		log "self-test: could not be set up"
-	fi
-	[ -z "$loop" ] || losetup -d "$loop" 2>/dev/null
-	rm -f "$selftest_mark"
-	mount -o remount,ro /sysroot
-	log "self-test: done"
-fi
-
-# The secure element test.  Nothing in it may keep the system from starting.
-weaver_log=/tmp/early-weaver-test.log
-
-# One mode of the tool, with the element's rail on for it.
-#   weaver_run FIRMWARE MODE [ARGUMENT...]
-weaver_run() {
-	local firmware=$1
-	shift
-	echo "== $*" >> "$weaver_log"
-	gts9p-element rail-on 2>> "$weaver_log" || return 1
-	WEAVER_HWVAULT_DIR=$firmware timeout -s KILL 60 gts9p-weaver-probe "$@" >> "$weaver_log" 2>&1
-	echo "== exit code $?" >> "$weaver_log"
-	gts9p-element rail-off 2>> "$weaver_log"
-}
-
-#   weaver_test DIRECTORY
-weaver_test() {
-	local firmware
-	firmware=$(gts9p-element up 2>> "$weaver_log") || return
-	weaver_run "$firmware" config
-	if [ -f "$1/key" ] && [ -f "$1/value" ]; then
-		if root_has_pin; then
-			echo "== the root has a PIN: no read" >> "$weaver_log"
-		else
-			weaver_run "$firmware" read 14 "$1/key" "$1/value"
-		fi
-	fi
-	gts9p-element down 2>> "$weaver_log"
-}
-
-wtest=/sysroot/var/lib/gts9p-arch/early-weaver-test
-if [ -d "$wtest" ] && [ -x /usr/bin/gts9p-weaver-probe ] && [ -x /usr/bin/gts9p-element ]; then
-	if [ -e "$wtest.ran" ]; then
-		log "weaver test: the result of an earlier run is still there; not run"
-	elif mount -o remount,rw /sysroot && mv "$wtest" "$wtest.ran"; then
-		mount -o remount,ro /sysroot
-		log "weaver test: running"
-		echo "uptime $(cut -d' ' -f1 /proc/uptime) s" > "$weaver_log"
-		weaver_test "$wtest.ran"
-		echo "uptime $(cut -d' ' -f1 /proc/uptime) s" >> "$weaver_log"
-		if mount -o remount,rw /sysroot; then
-			cp "$weaver_log" "$wtest.ran/log"
-			mount -o remount,ro /sysroot
-		fi
-		log "weaver test: done, $(grep -c '' "$weaver_log") lines in ${wtest#/sysroot}.ran/log"
-	else
-		mount -o remount,ro /sysroot
-		log "weaver test: the request could not be taken back; not run"
-	fi
-fi
 
 [ -n "$opened" ] || [ -n "$encrypt_asked" ] || plain_notice
 log "root $root is $device; starting the system"

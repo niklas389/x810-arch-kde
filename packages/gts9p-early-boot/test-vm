@@ -43,8 +43,6 @@
 #   pin-set-refused      a request for a PIN that the element does not take
 #   pin-set-garbled      a new PIN that the element stores wrongly: the one
 #                        before is gone with it, the recovery key opens
-#   selftest   the self-test's volume on a plain root, answered from a
-#              file: a PIN set for it, opened by it at the next start
 #   idle       nobody answers: the tablet is switched off, at each kind of
 #              prompt, and the next start finds everything as it was
 #   idle-wait  nobody answers while the element makes the next PIN wait for
@@ -89,7 +87,7 @@ work=${3:?WORKDIR}; shift 3
 here=$(dirname "$(realpath "$0")")
 scenarios=("$@"); [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain fallback luks recovery encrypt declined resume resume-crash resume-forged fsck-refuses clock \
 	pin pin-wait pin-recovery pin-no-element pin-one-read pin-set pin-set-no-recovery pin-set-refused \
-	pin-set-garbled pin-set-wait selftest idle idle-wait pad-fails engine convert status plain-notice)
+	pin-set-garbled pin-set-wait idle idle-wait pad-fails engine convert status plain-notice)
 mkdir -p "$work"; work=$(cd "$work" && pwd)
 rm -rf "$work/base"; mkdir -p "$work/base"; cd "$work/base"
 
@@ -140,7 +138,7 @@ d=/var/lib/gts9p-arch
 if [ -e $d/vm-clock-step ] && $b mount -o remount,rw /; then
 	case $($b cat $d/vm-clock-step) in
 		1)
-			$b rm -f $d/early-unlock-test.luks
+			$b rm -f $d/vm-clock-file
 			echo 2 > $d/vm-clock-step ;;
 		2)
 			$b rm -f $d/vm-clock-step
@@ -150,13 +148,6 @@ if [ -e $d/vm-clock-step ] && $b mount -o remount,rw /; then
 fi
 [ ! -e $d/set-boot-pin ] || echo "vm-system: the request for a PIN is still there" > /dev/kmsg
 [ ! -e $d/set-boot-pin.result ] || echo "vm-system: PIN: $($b cat $d/set-boot-pin.result)" > /dev/kmsg
-# The self-test's answers for the start after this one.
-if [ -e $d/vm-next-answers ] && $b mount -o remount,rw /; then
-	$b mv $d/vm-next-answers $d/early-unlock-test.answers
-	$b mount -o remount,ro /
-fi
-[ ! -e $d/early-unlock-test.set-pin.result ] ||
-	echo "vm-system: self-test PIN: $($b cat $d/early-unlock-test.set-pin.result)" > /dev/kmsg
 # A second request, for the start after this one.
 if [ -e $d/vm-ask-again ] && [ ! -e $d/set-boot-pin ] && $b mount -o remount,rw /; then
 	$b mv $d/vm-ask-again $d/set-boot-pin
@@ -510,14 +501,6 @@ disk() {
 	rm "$name.part"
 }
 
-#   selftest_volume DIRECTORY   (the self-test's volume)
-selftest_volume() {
-	truncate -s 24M "$1/early-unlock-test.luks"
-	printf %s 'test volume' | cryptsetup luksFormat --batch-mode --type luks2 --sector-size 512 --key-file=- \
-		--pbkdf argon2id --pbkdf-memory 32768 --pbkdf-parallel 1 --pbkdf-force-iterations 4 \
-		"$1/early-unlock-test.luks"
-}
-
 # The LUKS header of a disk's partition, as cryptsetup reads it.
 header() {
 	dd if="$1.img" of=header.part bs=1M skip=1 count=32 status=none
@@ -813,28 +796,23 @@ for scenario in "${scenarios[@]}"; do
 	clock)
 		element
 		clock_files() {
-			truncate -s 24M "$1/early-unlock-test.luks"
-			printf %s 'clock passphrase' | cryptsetup luksFormat --batch-mode --type luks2 --sector-size 512 --key-file=- \
-				--pbkdf argon2id --pbkdf-memory 32768 --pbkdf-parallel 1 --pbkdf-force-iterations 4 \
-				"$1/early-unlock-test.luks"
+			dd if=/dev/urandom of="$1/vm-clock-file" bs=1M count=8 status=none
 			echo 1 > "$1/vm-clock-step"
 		}
 		tree=clock_files
 		disk clock linuxroot plain
 		tree=
-		# The self-test writes and removes its mark; the system then removes
-		# the volume.  Ten minutes into 1970 is earlier than this small file
+		# The system removes a file at a start in 1970.  Ten minutes into 1970 is earlier than this small file
 		# system has inodes, as February 1970 is for the tablet's.
 		rtc=1970-01-01T00:10:00
-		boot clock "$log" "clock passphrase"
+		boot clock "$log"
 		expect "$log" "the clock stood at 1970-01-01; set to where the system left it" \
-			"self-test: opened by a passphrase" "self-test: done" \
 			"vm-system: started; id real; root /dev/vdb1; request gone"
+		never "$log" "THE CLOCK IS IN"
 		# A start with the right time, as the tablet has had many since.
 		rtc=${X810_VM_RTC:-}
 		boot clock "$work/clock-2.log"
 		expect "$work/clock-2.log" "vm-system: started; id real; root /dev/vdb1; request gone"
-		never "$work/clock-2.log" "self-test: asking"
 		# And the request to encrypt, again with the clock in 1970.
 		rtc=1970-01-01T00:10:00
 		boot clock "$work/clock-3.log" "$good" "$good"
@@ -959,87 +937,6 @@ for scenario in "${scenarios[@]}"; do
 		same "pin-set-refused: key slots" "$(header pin-set-refused | grep -cE '^ +[0-9]+: luks2$')" 3
 		boot pin-set-refused "$work/pin-set-refused-2.log" "$pin"
 		expect "$work/pin-set-refused-2.log" "/dev/vdb1 is open, by a pin" "vm-system: started" ;;
-	selftest)
-		element
-		selftest_files() {
-			selftest_volume "$1"
-			printf '%s\n' 'not it' 'test volume' 135790 135790 > "$1/early-unlock-test.answers"
-			printf '%s\n' 314159 135790 > "$1/vm-next-answers"
-		}
-		tree=selftest_files
-		disk selftest linuxroot plain early-unlock-test.set-pin
-		tree=
-		boot selftest "$log"
-		expect "$log" "self-test: opened by a passphrase" "vm-element: a write" "self-test: PIN: set" \
-			"self-test: done" "vm-system: started; id real; root /dev/vdb1; request gone" \
-			"vm-system: self-test PIN: set"
-		never "$log" "vm-unl0kr" "vm-element: a read"
-		boot selftest "$work/selftest-2.log"
-		expect "$work/selftest-2.log" "has a PIN; the secure element answers" "self-test: opened by a pin" \
-			"self-test: done" "vm-system: started; id real; root /dev/vdb1; request gone"
-		# The volume has the engine's layout: it is opened and closed as
-		# such a mapping, also by the PIN's key file.
-		never "$log" "is not opened through" "Device or resource busy"
-		never "$work/selftest-2.log" "is not opened through" "Device or resource busy"
-		never "$work/selftest-2.log" "vm-unl0kr" "vm-element: a write"
-		same "selftest, second start: reads" "$(count "$work/selftest-2.log" "vm-element: a read")" 2
-		# All of it in the tests' slot: the root's slot was not touched.
-		expect "$log" "vm-element: slot 14"
-		same "selftest: the root's slot in the element" "$(element_state)" ""
-		[ -n "$(dd if=element.img bs=512 skip=1 count=1 status=none | tr -d '\000')" ] ||
-			same "selftest: the tests' slot in the element" "empty" "written"
-		# A test volume whose PIN names the root's slot (as the rehearsals'
-		# volumes did) is not asked for by PIN: no read, no try spent.
-		element "$(pin_key "$pin" "$salt" 1 10 1)" "$(printf 'ab%.0s' $(seq 32))" 0 0
-		before=$(element_state)
-		selftest_15() {
-			selftest_files "$1"
-			head -c 32 /dev/urandom > secret.new
-			printf %s 'test volume' | cryptsetup luksAddKey --batch-mode --key-file=- --new-key-slot 5 \
-				--pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$1/early-unlock-test.luks" secret.new
-			printf '{"type":"gts9p-weaver","keyslots":["5"],"slot":15,"salt":"%s","t":1,"m":10,"p":1}' \
-				"$salt" > token.json
-			cryptsetup token import --json-file token.json "$1/early-unlock-test.luks"
-			rm -f secret.new token.json
-			printf '%s\n' 135790 'test volume' > "$1/early-unlock-test.answers"
-			rm -f "$1/vm-next-answers"
-		}
-		tree=selftest_15
-		disk selftest linuxroot plain
-		tree=
-		boot selftest "$work/selftest-15.log"
-		expect "$work/selftest-15.log" "which is not this volume's (14): not asked for by PIN" \
-			"self-test: opened by a passphrase" "self-test: done"
-		never "$work/selftest-15.log" "vm-element: a read" "vm-element: a write" "vm-element: session opened" "opened by a pin"
-		same "selftest with the root's slot named: the element" "$(element_state)" "$before"
-		element
-		# The root has a PIN of its own: the test volume gets none and is
-		# not asked for by one, and the element is left to the root.  (Its
-		# one record holds every slot's state: a PIN set in slot 14 would
-		# take the root's, which the stand-in does as well.)
-		tree=selftest_files
-		disk selftest linuxroot luks-pin early-unlock-test.set-pin
-		tree=
-		before=$(element_state | grep -o 'key=[0-9a-f]* value=[0-9a-f]*')
-		boot selftest "$work/selftest-root-pin.log" "$pin"
-		expect "$work/selftest-root-pin.log" "/dev/vdb1 is open, by a pin" \
-			"self-test: the root has a PIN: the test volume gets none" "self-test: opened by a passphrase" \
-			"self-test: PIN: not set: the root has a PIN" "self-test: done" \
-			"vm-system: started; id real; root /dev/mapper/root; request gone"
-		never "$work/selftest-root-pin.log" "vm-element: slot 14" "vm-element: a write"
-		same "selftest beside the root's PIN: the root's slot" \
-			"$(element_state | grep -o 'key=[0-9a-f]* value=[0-9a-f]*')" "$before"
-		boot selftest "$work/selftest-root-pin-2.log" "$pin"
-		expect "$work/selftest-root-pin-2.log" "/dev/vdb1 is open, by a pin"
-		element
-		# A self-test that did not come to its end is not run again.
-		tree=selftest_files
-		disk selftest linuxroot plain early-unlock-test.running
-		tree=
-		boot selftest "$work/selftest-left.log"
-		expect "$work/selftest-left.log" "self-test: the one before did not come to its end" \
-			"vm-system: started; id real; root /dev/vdb1; request gone"
-		never "$work/selftest-left.log" "self-test: asking" "vm-element" ;;
 	pin-set-garbled)
 		disk pin-set-garbled linuxroot luks-pin set-boot-pin
 		flags=vm-element-garbles
@@ -1095,20 +992,6 @@ for scenario in "${scenarios[@]}"; do
 		expect "$work/idle-begun.log" "$off" "reboot: Power down"
 		never "$work/idle-begun.log" "vm-system" "was interrupted"
 		header idle | grep -q online-reencrypt || same "idle, begun: afterwards" "no reencryption pending" "pending"
-		# The self-test's prompt is given up after its own 90 seconds, on
-		# the number pad as well, and the system starts.
-		element
-		idle_selftest() {
-			selftest_volume "$1"
-			echo 1 > "$1/early-unlock-test.tries"
-		}
-		tree=idle_selftest
-		disk idle linuxroot plain
-		tree=
-		boot idle "$work/idle-selftest.log" "<hang>"
-		expect "$work/idle-selftest.log" "vm-unl0kr: full keyboard, timeout 0" "self-test: not opened" \
-			"self-test: done" "vm-system: started; id real; root /dev/vdb1; request gone"
-		never "$work/idle-selftest.log" "Switching off" "vm-unl0kr: asked 2 times"
 		idle= ;;
 	pin-set-wait)
 		# A wait is pending from wrong PINs, the recovery key opens, and a
@@ -1122,9 +1005,12 @@ for scenario in "${scenarios[@]}"; do
 			"vm-system: started; id real; root /dev/mapper/root; request gone" "vm-system: PIN: set"
 		served=$(when "$log" "the wait was served before the write") written=$(when "$log" "vm-element: a write")
 		[ "$written" -ge "$served" ] || same "pin-set-wait: the write" "before the wait was served" "after it"
-		# (init looks once a second: the first second may be over by then)
-		grep -qE 'vm-status: wait (24|25)\|Setting your PIN\|' "$log" ||
-			same "pin-set-wait: the countdown" "not shown" "wait 24 or 25"
+		# The wait runs down while the recovery key is checked as well, for as
+		# long as that takes this machine; two seconds for looking once a second.
+		open=$(( ($(when "$log" "vm-element: session closed during a wait") - $(when "$log" "vm-element: session opened")) / 100 ))
+		shown=$(sed -nE 's/.*vm-status: wait ([0-9]+)\|Setting your PIN\|.*/\1/p' "$log" | head -n 1)
+		[ "${shown:-99}" -le 25 ] && [ "${shown:-0}" -ge $((23 - open)) ] ||
+			same "pin-set-wait: the countdown" "${shown:-not shown}" "$((23 - open)) to 25"
 		boot pin-set-wait "$work/pin-set-wait-2.log" 135790
 		expect "$work/pin-set-wait-2.log" "/dev/vdb1 is open, by a pin" \
 			"vm-system: started; id real; root /dev/mapper/root; request gone" ;;

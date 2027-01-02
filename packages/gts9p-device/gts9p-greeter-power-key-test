@@ -1,0 +1,71 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""gts9p-greeter-power-key-test PROGRAM: what each press means, without a tablet."""
+import importlib.util, os, sys, tempfile, unittest
+from importlib.machinery import SourceFileLoader
+
+sys.dont_write_bytecode = True
+loader = SourceFileLoader("power_key", sys.argv.pop())
+power_key = importlib.util.module_from_spec(importlib.util.spec_from_loader("power_key", loader))
+loader.exec_module(power_key)
+
+
+class Presses(unittest.TestCase):
+    def setUp(self):
+        self.on, self.slept = True, 0.0
+        self.key = power_key.Key(lambda: self.on, lambda: self.slept)
+
+    def test_display_on_means_sleep_at_the_release(self):
+        self.assertIsNone(self.key.press())
+        self.assertEqual(self.key.release(), "sleep")
+        self.assertIsNone(self.key.release())
+
+    def test_display_off_switches_it_on_and_nothing_else(self):
+        self.on = False
+        self.assertEqual(self.key.press(), "display on")
+        self.on = True  # it comes on before the key is let go
+        self.assertIsNone(self.key.release())
+        self.assertIsNone(self.key.press())
+        self.assertEqual(self.key.release(), "sleep")
+
+    def test_the_press_that_woke_the_tablet_never_sends_it_back(self):
+        self.key.press(), self.key.release()
+        self.slept += 3600
+        self.assertEqual(self.key.press(), "display on")
+        self.assertIsNone(self.key.release())
+        self.key.press()
+        self.assertEqual(self.key.release(), "sleep")
+
+    def test_a_long_press_switches_off_with_the_display_on_or_off(self):
+        for self.on in (True, False):
+            self.key.press()
+            self.assertEqual(self.key.held(), "off")
+            self.assertIsNone(self.key.release())
+
+    def test_a_release_alone_does_nothing(self):
+        self.assertIsNone(self.key.release())
+        self.assertIsNone(self.key.held())
+
+
+class Files(unittest.TestCase):
+    def test_the_panel_and_the_key(self):
+        with tempfile.TemporaryDirectory() as root:
+            def put(path, text):
+                os.makedirs(os.path.dirname(f"{root}/{path}"), exist_ok=True)
+                with open(f"{root}/{path}", "w") as file:
+                    file.write(text)
+
+            self.assertTrue(power_key.display_is_on(root))  # unknown: the usual meaning
+            put("card0-DP-1/dpms", "On\n")
+            put("card0-DSI-1/dpms", "Off\n")
+            self.assertFalse(power_key.display_is_on(root))
+            put("card0-DSI-1/dpms", "On\n")
+            self.assertTrue(power_key.display_is_on(root))
+            self.assertIsNone(power_key.key_path(root))
+            put("event0/device/name", "gpio-keys\n")
+            put("event3/device/name", "pmic_pwrkey\n")
+            self.assertEqual(power_key.key_path(root), "/dev/input/event3")
+
+
+if __name__ == "__main__":
+    unittest.main()

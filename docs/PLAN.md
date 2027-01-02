@@ -89,7 +89,8 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
       off (`msm.commit_thread`), at a limit of 60 frames a second. In Steam 0.6 %
       of the frames are late with normal flicks, 2.0 % with fast ones; the rest is
       KWin handing over a refresh later.
-- [ ] Power key at the login screen while the display is off.
+- [ ] Power key at the login screen while the display is off: built
+      (on the tablet with `gts9p-device` -42), to be seen at the login screen.
 - [ ] The time from the power key to the picture: `gts9p-device` -24 saves 0.6 s
       of about 3 s; not tried with a real press.
 - [ ] A long load on processor and graphics together. The processor zones have
@@ -101,7 +102,8 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
       what they cost.
 - [ ] Overwrite the secure element's old value after a PIN was removed. Needs
       the owner's word first.
-- [ ] Take the self-tests out of the early boot that stays installed.
+- [x] The self-tests are out of the early boot (`gts9p-early-boot` -26, in
+      `linux-gts9p` -75).
 - [ ] See the power-off after five minutes without input at the prompt.
 
 ## Recovery
@@ -127,12 +129,16 @@ under 0.09 % per hour asleep, 45 to 68 mA awake with the screen off.
       its own: 0003, 0004, 0011, 0030, 0053 and one of the Wi-Fi switches (0009).
 - When upstream's RPMs change: new names and hashes in the PKGBUILDs,
   `tools/verify-upstream.sh`, rebuild, `rootfs/check-rootfs.sh`.
-- [ ] The kernel is built on GitHub (`.github/workflows/kernel.yml`), but
-      `tools/bundle-kernel.sh` cannot run there while it takes the Bluetooth
-      firmware from the last image build.
+- GitHub builds the kernel (`.github/workflows/kernel.yml`) and checks every push
+  (`checks.yml`: scripts, recipes and patches, private data, the packages' tests,
+  the guards of the secure element, the Companion's tests). `tools/check.sh` runs
+  the same checks on the computer. The boot images are made here: they hold the
+  tablet's Bluetooth firmware, which is not to be published. The tests in
+  virtual machines run here as well.
+- [ ] `gts9p-fingerprint`: take libfprint by its git commit. GitLab packed the
+      archive anew, and the recipe's checksum no longer fits a fresh download
+      (the content is the same).
 - [ ] Tag what is installed; releases have no git tags so far.
-- [ ] A short automatic check on GitHub: the static checks and the Companion's
-      tests.
 
 ## The move to Linux 7.5
 

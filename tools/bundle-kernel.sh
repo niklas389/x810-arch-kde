@@ -15,7 +15,7 @@
 # in vendor_boot the tools that open an encrypted root, next to the tablet's
 # Bluetooth firmware, and the two modules of this kernel that reach the
 # secure element (qcomtee and the element's rail), for init to load by hand.  That firmware comes from the boot set of the last
-# rootfs build (work/new): it is not in this repository, so this step runs
+# rootfs build (work/new) or of the last bundle (work/kernel-series): it is not in this repository, so this step runs
 # here and not in CI.
 #
 # The kernel command line is ours (packages/linux-gts9p/cmdline.txt):
@@ -37,13 +37,16 @@ done
 [ -f "$in/Image.gz" ] && [ -f "$in/kernel.release" ] || { echo "no series build in $in" >&2; exit 1; }
 up=$repo/work/upstream/kernel-931
 [ -f "$up/scripts/build-android-v4-bundle.sh" ] || { echo "no upstream tree in $up" >&2; exit 1; }
-old=$(ls -d "$repo"/work/new/usr/lib/modules/*/android | head -1)
+old=
+for d in "$repo"/work/new "$repo"/work/kernel-series; do
+	[ -n "$old" ] || [ ! -f "$d"/usr/lib/modules/*/android/vendor_boot.img ] || old=$(echo "$d"/usr/lib/modules/*/android)
+done
 early=$(ls "$repo"/work/out/gts9p-early-boot-[0-9]*.pkg.tar.zst 2>/dev/null | sort -V | tail -1)
 [ -n "$early" ] || { echo "no gts9p-early-boot package in work/out (tools/build-packages.sh)" >&2; exit 1; }
-[ -f "$old/init_boot.img" ] || { echo "no boot set in work/new" >&2; exit 1; }
+[ -n "$old" ] || { echo "no boot set in work/new or work/kernel-series" >&2; exit 1; }
 
 "$repo/tools/rootless-builder.sh" bash -euo pipefail -c '
-in=/x810/$1 res=/x810/$2 old=/new/${3#*/work/new/} early=/out/$4 U=/x810/work/upstream/kernel-931
+in=/x810/$1 res=/x810/$2 old=/x810/$3 early=/out/$4 U=/x810/work/upstream/kernel-931
 export UBUNTU_WORKDIR=/kwork
 [ -f /kwork/tools/mkbootimg.py ] || PMOS_ROOTFS_CHROOT=/ bash $U/scripts/stage-android-tools.sh
 kver=$(cat $in/kernel.release)
@@ -64,6 +67,7 @@ w=/kwork/bundle-series; rm -rf $w; mkdir -p $w/ov $w/early; cd $w
 # Of the last boot set only the Bluetooth firmware.
 unpack_bootimg --boot_img $old/vendor_boot.img --out vb >/dev/null
 (cd ov && lz4 -dc ../vb/vendor_ramdisk00 | cpio -id --quiet "usr/lib/firmware/*")
+[ -n "$(find ov/usr/lib/firmware -type f)" ] || { echo "no Bluetooth firmware in the last boot set" >&2; exit 1; }
 [ -f ov/usr/lib/firmware/qca/hpbtfw21.tlv ] || { echo "no Bluetooth firmware in the last boot set" >&2; exit 1; }
 bsdtar -xf $early -C early usr/lib/gts9p-early-boot
 e=early/usr/lib/gts9p-early-boot
@@ -117,4 +121,4 @@ cp -a $w/android $res/usr/lib/modules/$kver/android
 cp $in/config $res/config
 echo "$kver" > $res/kernel.release
 echo "bundled $kver in ${res#/x810/}"
-' _ "${in#"$repo"/}" "${res#"$repo"/}" "$old" "${early##*/}"
+' _ "${in#"$repo"/}" "${res#"$repo"/}" "${old#"$repo"/}" "${early##*/}"

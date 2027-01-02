@@ -10,7 +10,7 @@ result was found are in the [logs](#logs). Open tasks are in [PLAN.md](PLAN.md).
 |---|---|
 | System | Arch Linux ARM, the only system since 2026-12-28 |
 | Kernel | `linux-gts9p` 7.4.0-74 (build r89), mainline 7.4 with the patch series. Installed and started 2027-01-02; a computer, a USB stick and a monitor were tried with -59, sound not since -57 |
-| Device packages | `gts9p-device` 1.0.982-39, `gts9p-sensors` 0.4.4-5, `gts9p-fingerprint-target` 0.1.0-3, `vulkan-freedreno` 26.3.3-1.1, `qqc2-desktop-style` 6.33.0-1.1 |
+| Device packages | `gts9p-device` 1.0.982-42, `gts9p-sensors` 0.4.4-5, `gts9p-fingerprint-target` 0.1.0-3, `vulkan-freedreno` 26.3.3-1.1, `qqc2-desktop-style` 6.33.0-1.1 |
 | Galaxy Companion | `galaxy-companion-kde` 0.6.5, `galaxy-companion-gts9p` 1.1.0.166-31 |
 | Bootloader | One UI 7's `abl` (`X810XXS5CYG1`), unlocked; never replaced or locked |
 | Other firmware | One UI 9 (`X810XXS6FZL2`); `vbmeta` with verification disabled |
@@ -49,7 +49,7 @@ installation has the same packages.
 | Sound | Speakers with Samsung's tuning, microphones |
 | Cameras | All three, in Snapshot |
 | Fingerprint | Enrolment, lock screen, `sudo` |
-| USB-C | Monitor at 3840x2160 and 60 Hz, sleep with a monitor, USB sticks, network to a computer |
+| USB-C | Monitor at 3840x2160 and 60 Hz, sleep with a monitor, USB sticks. File transfer to a computer after "Allow" on the tablet, as "USB data" in the Companion permits (since 2027-01-02; copying not confirmed yet) |
 | Charging | Fast charging with a PPS charger: 5.5 A, 23 W into the battery; 66 to 90 % in 29 minutes, battery at most 30.9 °C |
 | Storage | 1.6 to 1.8 GB/s for large files, encrypted ([STORAGE-SPEED.md](STORAGE-SPEED.md)) |
 | Memory | 10.88 GiB usable; compressed swap in memory first (zswap), then `super` |

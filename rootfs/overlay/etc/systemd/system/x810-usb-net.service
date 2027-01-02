@@ -1,13 +1,15 @@
 [Unit]
-Description=USB network gadget (ssh to 10.66.0.1)
+Description=USB network for repairs (ssh to 10.66.0.1), in place of file transfer
 After=sys-kernel-config.mount
 Requires=sys-kernel-config.mount
-ConditionPathExists=!/etc/x810/no-usb-net
+Conflicts=gts9p-usb-gadget.service
+After=gts9p-usb-gadget.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/lib/x810/usb-net
+ExecStop=/usr/lib/x810/usb-net stop
 Restart=on-failure
 RestartSec=10
 

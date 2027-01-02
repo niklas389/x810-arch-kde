@@ -23,6 +23,11 @@ for p in "${order[@]}"; do
   # database where the builder has a newer one of a package.
   [ ${#need[@]} = 0 ] || [ -z "${need[0]}" ] || mapfile -t need < <(pacman -T "${need[@]}")
   [ ${#need[@]} = 0 ] || [ -z "${need[0]}" ] || pacman -S --needed --noconfirm "${need[@]}"
+  # Its programs are copied from this system: the keyboard must be our newest.
+  if [ "$p" = gts9p-early-boot ]; then
+    unl0kr=$(ls -v "$out"/unl0kr-[0-9]*.pkg.tar.zst 2>/dev/null | tail -n 1)
+    [ -z "$unl0kr" ] || [ "$(pacman -Qp "$unl0kr")" = "$(pacman -Q unl0kr)" ] || pacman -U --noconfirm "$unl0kr"
+  fi
   rm -rf "${work:?}/$p"; cp -r "$root/packages/$p" "$work/$p"; mkdir -p "$work/out"
   chown -R builder: "$work" "$SRCDEST"
   # The keys a PKGBUILD checks its sources against, kept as Arch keeps them.

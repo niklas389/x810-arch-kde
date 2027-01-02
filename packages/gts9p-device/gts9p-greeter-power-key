@@ -1,0 +1,188 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""The power key at the login screen: with the display off it switches the
+display on, otherwise it sends the tablet to sleep.
+
+At the login screen logind handles the key, and for logind it always means
+"suspend": with the display off and the tablet awake the first press showed
+the picture for a moment and the tablet slept.  In a session Plasma's power
+management decides.  So this takes the key from logind while the login screen
+is in front, and only then; if it ends, logind has the key again.
+
+Held for five seconds the key switches the tablet off, as with logind."""
+import os
+import struct
+import subprocess
+import sys
+import time
+
+KEY_DEVICE = "pmic_pwrkey"
+LONG_PRESS_S = 5.0
+EVENT = struct.Struct("qqHHi")
+EV_KEY, KEY_POWER = 1, 116
+# In a unit of its own, as after a wake: this service cannot see the login
+# screen's own files in /run/user.  If one is at work already, that one does it.
+DISPLAY_ON = ("systemd-run", "--quiet", "--collect", "--no-block", "--unit=gts9p-greeter-wake",
+              "/usr/lib/systemd/system-sleep/gts9p-greeter-wake", "on")
+
+
+def slept():
+    """Seconds this start of the system has spent asleep."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME) - time.clock_gettime(time.CLOCK_MONOTONIC)
+
+
+class Key:
+    """What a press means.  press() and release() give the action, if any;
+    after hold seconds of a press the caller asks held()."""
+
+    def __init__(self, display_is_on, asleep=slept):
+        self._display_is_on, self._asleep = display_is_on, asleep
+        self._slept = asleep()
+        self._pressed = self._for_sleep = False
+
+    def press(self):
+        # The press that woke the tablet arrives here as well.
+        slept, self._slept = self._slept, self._asleep()
+        woke = self._slept - slept > 0.5
+        self._pressed = True
+        self._for_sleep = not woke and self._display_is_on()
+        return None if self._for_sleep else "display on"
+
+    def release(self):
+        sleep = self._pressed and self._for_sleep
+        self._pressed = self._for_sleep = False
+        return "sleep" if sleep else None
+
+    def held(self):
+        pressed, self._pressed, self._for_sleep = self._pressed, False, False
+        return "off" if pressed else None
+
+
+def display_is_on(base="/sys/class/drm"):
+    """The built-in panel, as the kernel reports it; on when it cannot be read,
+    which leaves the key's usual meaning."""
+    found = False
+    for name in sorted(os.listdir(base)):
+        if "-DSI-" in name or "-eDP-" in name:
+            try:
+                with open(f"{base}/{name}/dpms", encoding="ascii") as file:
+                    if file.read().strip() == "On":
+                        return True
+                    found = True
+            except OSError:
+                pass
+    return not found
+
+
+def key_path(base="/sys/class/input"):
+    for name in sorted(os.listdir(base)):
+        if name.startswith("event"):
+            try:
+                with open(f"{base}/{name}/device/name", encoding="utf-8") as file:
+                    if file.read().strip() == KEY_DEVICE:
+                        return f"/dev/input/{name}"
+            except OSError:
+                pass
+    return None
+
+
+def act(action):
+    command = {"display on": DISPLAY_ON, "sleep": ("systemctl", "suspend"),
+               "off": ("systemctl", "poweroff")}.get(action)
+    if command:
+        print(f"power key: {action}", flush=True)
+        subprocess.Popen(command, stdin=subprocess.DEVNULL)
+
+
+def main():
+    from gi.repository import Gio, GLib
+
+    path = key_path()
+    if path is None:
+        print("no power key found", file=sys.stderr)
+        return 1
+    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    login = ("org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager")
+    properties = "org.freedesktop.DBus.Properties"
+    seat = "/org/freedesktop/login1/seat/seat0"
+    state = {"key": None, "input": None, "lock": None, "watch": 0, "timer": 0}
+
+    def greeter_in_front():
+        try:
+            _name, session = bus.call_sync(
+                login[0], seat, properties, "Get",
+                GLib.Variant("(ss)", ("org.freedesktop.login1.Seat", "ActiveSession")),
+                None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+            return bus.call_sync(
+                login[0], session, properties, "Get",
+                GLib.Variant("(ss)", ("org.freedesktop.login1.Session", "Class")),
+                None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0] == "greeter"
+        except GLib.Error:
+            return False
+
+    def stop_timer():
+        if state["timer"]:
+            GLib.source_remove(state["timer"])
+            state["timer"] = 0
+
+    def held():
+        state["timer"] = 0
+        act(state["key"].held())
+        return GLib.SOURCE_REMOVE
+
+    def readable(fd, _condition):
+        try:
+            data = os.read(fd, EVENT.size * 64)
+        except BlockingIOError:
+            return GLib.SOURCE_CONTINUE
+        for _sec, _usec, kind, code, value in EVENT.iter_unpack(data):
+            if (kind, code) != (EV_KEY, KEY_POWER) or value == 2:
+                continue
+            stop_timer()
+            if value:
+                state["timer"] = GLib.timeout_add(int(LONG_PRESS_S * 1000), held)
+                act(state["key"].press())
+            else:
+                act(state["key"].release())
+        return GLib.SOURCE_CONTINUE
+
+    def take():
+        # Open first: without the key nothing may be taken from logind.
+        state["input"] = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            _index, fds = bus.call_with_unix_fd_list_sync(
+                *login, "Inhibit",
+                GLib.Variant("(ssss)", ("handle-power-key", "Login screen",
+                                        "The power key switches the display on first", "block")),
+                GLib.VariantType("(h)"), Gio.DBusCallFlags.NONE, 5000, None, None)
+            state["lock"] = fds.get(0)
+        except BaseException:
+            os.close(state["input"])
+            raise
+        state["key"] = Key(display_is_on)
+        state["watch"] = GLib.unix_fd_add_full(
+            GLib.PRIORITY_HIGH, state["input"], GLib.IOCondition.IN, readable)
+
+    def give_back():
+        stop_timer()
+        GLib.source_remove(state["watch"])
+        os.close(state["input"])
+        os.close(state["lock"])
+        state.update(input=None, lock=None, watch=0, key=None)
+
+    def look(*_arguments):
+        wanted = greeter_in_front()
+        if wanted and state["lock"] is None:
+            take()
+        elif not wanted and state["lock"] is not None:
+            give_back()
+
+    bus.signal_subscribe(login[0], properties, "PropertiesChanged", seat, None,
+                         Gio.DBusSignalFlags.NONE, look)
+    look()
+    GLib.MainLoop().run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

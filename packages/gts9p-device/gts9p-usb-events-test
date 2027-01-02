@@ -1,0 +1,86 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""gts9p-usb-events-test GADGET MTP: waiting for a change, and the file
+transfer service leaving at once when it is not wanted."""
+import importlib.util, subprocess, sys, tempfile, threading, time, unittest
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+MTP = sys.argv.pop()
+loader = SourceFileLoader("gadget", sys.argv.pop())
+gadget = importlib.util.module_from_spec(importlib.util.spec_from_loader("gadget", loader))
+loader.exec_module(gadget)
+
+
+class Waiting(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name) / "switch"
+        self.changes = gadget.Changes([self.folder])
+
+    def test_nothing_changes(self):
+        begin = time.monotonic()
+        self.assertFalse(self.changes.wait(0.3))
+        self.assertGreaterEqual(time.monotonic() - begin, 0.3)
+
+    def test_the_switch_is_noticed_both_ways_and_once(self):
+        flag = self.folder / "data-disabled"
+        for act in (flag.touch, flag.unlink):
+            timer = threading.Timer(0.2, act)
+            timer.start()
+            self.assertTrue(self.changes.wait(10))
+            timer.join()
+            self.changes.wait(0.1)
+            self.assertFalse(self.changes.wait(0.1))
+
+    def test_a_change_from_before_the_wait_counts(self):
+        (self.folder / "data-disabled").touch()
+        self.assertTrue(self.changes.wait())
+
+    def test_writing_the_lock_again_is_no_change(self):
+        (self.folder / "lock").touch()
+        self.changes.wait(0.1)
+        with open(self.folder / "lock", "w"):
+            pass
+        self.assertFalse(self.changes.wait(0.2))
+
+
+class Lost(unittest.TestCase):
+    """When a function is made again."""
+
+    def setUp(self):
+        gadget._was_ready.clear()
+        gadget._unready_since.clear()
+        gadget._made.clear()
+
+    def test_a_daemon_that_starts_gets_its_time(self):
+        self.assertFalse(gadget.stale("mtp", False, 100))
+        self.assertFalse(gadget.stale("mtp", False, 100 + gadget.STALE_SECONDS))
+        self.assertTrue(gadget.stale("mtp", False, 101 + gadget.STALE_SECONDS))
+        self.assertFalse(gadget.stale("mtp", False, 102 + gadget.STALE_SECONDS))
+
+    def test_a_connection_that_was_lost_is_made_again_at_once_and_once(self):
+        self.assertFalse(gadget.stale("mtp", True, 100))
+        self.assertTrue(gadget.stale("mtp", False, 102))
+        self.assertFalse(gadget.stale("mtp", False, 104))
+
+    def test_one_that_was_made_anew_gets_its_time_again(self):
+        self.assertFalse(gadget.stale("mtp", True, 100, 1))
+        self.assertFalse(gadget.stale("mtp", False, 102, 2))
+        self.assertTrue(gadget.stale("mtp", False, 103 + gadget.STALE_SECONDS, 2))
+
+
+class Transfer(unittest.TestCase):
+    def test_it_leaves_at_once_when_it_is_not_wanted(self):
+        text = Path(MTP).read_text()
+        self.assertIn("FFS=/dev/usb-ffs/mtp\n", text)
+        self.assertIn("[ -e /run/gts9p-usb/mtp ]", text)
+        text = text.replace("FFS=/dev/usb-ffs/mtp\n", "FFS=/nonexistent/mtp\n")
+        text = text.replace("/run/gts9p-usb/mtp", "/nonexistent/wanted")
+        self.assertEqual(subprocess.run(["sh", "-c", text], timeout=30).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

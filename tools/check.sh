@@ -108,6 +108,14 @@ gnss_assist() {
 	python3 "$src/gts9p-gnss-assist-test" "$src/usr/libexec/gts9p-gnssd" "$src/gts9p-gnss-assist"
 }
 
+usb_events() {
+	local src=$t/usb
+	sources gts9p-device "$src" '/gts9p-device-[0-9]'
+	bsdtar -xf "$src"/gts9p-device-[0-9]*.rpm -C "$src" ./usr/libexec/gts9p-usb-gadget ./usr/libexec/gts9p-mtp
+	patch -d "$src" -Np1 < "$src/gts9p-usb-events.patch"
+	python3 "$src/gts9p-usb-events-test" "$src/usr/libexec/gts9p-usb-gadget" "$src/usr/libexec/gts9p-mtp"
+}
+
 speaker() {     # its recipe's build() runs the test
 	srcdir=$t/speaker
 	sources gts9p-speaker-dsp "$srcdir" '^$'
@@ -119,6 +127,8 @@ packages() {
 	local p=$root/packages
 	try auto-brightness python3 "$p/gts9p-device/gts9p-auto-brightness-test" "$p/gts9p-device/gts9p-auto-brightness"
 	try gnss-assist gnss_assist
+	try usb-events usb_events
+	try greeter-power-key python3 "$p/gts9p-device/gts9p-greeter-power-key-test" "$p/gts9p-device/gts9p-greeter-power-key"
 	try battery-age python3 "$p/gts9p-battery-health/gts9p-battery-age-test" "$p/gts9p-battery-health/gts9p-battery-age"
 	try early-boot busybox sh "$p/gts9p-early-boot/test-init" "$p/gts9p-early-boot/init"
 	try encryption bash "$p/linux-gts9p/test-encryption" "$p/linux-gts9p/gts9p-encryption"

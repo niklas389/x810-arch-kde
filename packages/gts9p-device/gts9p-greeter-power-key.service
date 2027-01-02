@@ -1,0 +1,14 @@
+[Unit]
+Description=Power key at the login screen: display on first, then sleep
+After=systemd-logind.service dbus.service
+
+[Service]
+ExecStart=/usr/libexec/gts9p-greeter-power-key
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes

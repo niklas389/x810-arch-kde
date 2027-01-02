@@ -324,8 +324,6 @@ status_hide() { echo "hide" >> "$t/said"; }
 log() { echo "log: $*" >> "$t/said"; }
 ask_conf=$t/ask.conf
 idle_status=3
-ask_seconds=
-ask_answers=
 unl0kr() {
 	echo "$*" >> "$t/said"
 	tr '\n' ' ' < "$3" >> "$t/said"
@@ -386,9 +384,6 @@ asked "the number pad fails" 271828 \
 	pin "139" "0 271828"
 asked "a PIN after that" 271828 "keyboard: M, full, 300|" pin "0 271828"
 ask_pad=yes
-ask_seconds=90
-asked "the self-test, given up" "" "keyboard: M, pin, 0|" pin "0"
-ask_seconds=
 
 # element_waits, on the lines of a Weaver tool that has said them already.
 . "$t/element_waits"

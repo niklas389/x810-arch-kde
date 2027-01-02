@@ -157,10 +157,11 @@ the script says what else it cannot show.
 
 ## Access without screen or Wi-Fi
 
-Connect the tablet to a computer by USB. The computer gets an address by DHCP;
-then `ssh USER@10.66.0.1`. `touch /etc/x810/no-usb-net` on the tablet turns this
-off. It replaces upstream's adb and MTP gadget, because the tablet has only one
-USB device controller.
+USB is for file transfer. For repairs the tablet can offer a network over the
+cable instead, for it has only one USB device controller:
+`sudo systemctl disable --now gts9p-usb-gadget` and
+`sudo systemctl enable --now x810-usb-net` on the tablet, before it is needed.
+The computer gets an address by DHCP; then `ssh USER@10.66.0.1`.
 
 ## A recovery for One UI 8 and 9 firmware
 

@@ -78,7 +78,7 @@ echo LANG=en_US.UTF-8 > "$new/etc/locale.conf"; echo KEYMAP=de > "$new/etc/vcons
 # firstboot would wait forever on a console nobody can see (no keyboard).
 ln -sf /dev/null "$new/etc/systemd/system/systemd-firstboot.service"
 inroot systemctl enable NetworkManager.service bluetooth.service plasmalogin.service tuned.service tuned-ppd.service systemd-timesyncd.service x810-pacman-init.service \
-  sshd.service systemd-networkd.service x810-usb-net.service
+  sshd.service systemd-networkd.service
 # The root file system is mounted without "discard": freed blocks are told
 # to the flash storage once a week instead.
 inroot systemctl enable fstrim.timer

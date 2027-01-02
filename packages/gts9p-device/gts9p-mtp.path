@@ -1,0 +1,9 @@
+[Unit]
+Description=Start file transfer over USB when it is wanted
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Path]
+# Made by gts9p-usb-gadget for the active session, unless USB data is off
+# (Galaxy Companion > System).
+PathExists=/run/gts9p-usb/mtp

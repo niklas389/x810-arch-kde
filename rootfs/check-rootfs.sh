@@ -78,6 +78,11 @@ grep -q 'kept its connection through sleep' "$new/usr/bin/NetworkManager" || err
 # tablet's video decoder through it (the text is of its last patch).
 grep -q 'buffers are still with the user' "$new"/usr/lib/libavcodec.so.[0-9]* || err "ffmpeg is not the patched build (packages/ffmpeg)"
 ls -d "$new"/var/lib/pacman/local/qqc2-desktop-style-[0-9]*.1 >/dev/null 2>&1 || err "qqc2-desktop-style is not the patched build (packages/qqc2-desktop-style)"
+[ -x "$new/usr/libexec/gts9p-greeter-power-key" ] && [ -e "$new/usr/lib/systemd/system/multi-user.target.wants/gts9p-greeter-power-key.service" ] || err "the power key at the login screen always means sleep"
+# File transfer over USB has the port, not the USB network for repairs.
+[ -L "$new/etc/systemd/system/multi-user.target.wants/gts9p-usb-gadget.service" ] && [ "$(readlink "$new/etc/systemd/system/gts9p-usb-gadget.service")" != /dev/null ] || err "no file transfer over USB: gts9p-usb-gadget.service is off"
+[ ! -L "$new/etc/systemd/system/multi-user.target.wants/x810-usb-net.service" ] || err "the USB network would take the port from file transfer"
+[ -e "$new/usr/lib/systemd/user/graphical-session.target.wants/gts9p-mtp.path" ] && grep -q '^class Changes' "$new/usr/libexec/gts9p-usb-gadget" || err "the USB services would look for changes all the time"
 [ -x "$new/usr/libexec/gts9p-gnss-assist" ] && [ -e "$new/usr/lib/systemd/system/multi-user.target.wants/gts9p-gnss-assist.path" ] && grep -q '^class Assist' "$new/usr/libexec/gts9p-gnssd" || err "GPS gets no time and no orbits"
 grep -q '^RequiredForOnline=no' "$new/usr/lib/systemd/network/50-x810-usb.network.d/10-gts9p-online.conf" || err "without a computer attached timesyncd would take the tablet for offline"
 [ -x "$new/usr/libexec/gts9p-still-rate" ] && [ -e "$new/usr/lib/systemd/system/multi-user.target.wants/gts9p-still-rate.service" ] || err "the choice for the screen's 60 Hz is not applied at the start"
